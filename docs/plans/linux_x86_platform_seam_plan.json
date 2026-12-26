@@ -1,0 +1,510 @@
+{
+  "_schema_version": "1.0",
+  "_description": "CodingPlan Track A Blueprint for iDroid Linux x86_64 Port — Milestone 1: SOLID Platform Seam Refactor & Cross-Platform Host Unit Tests (L0/L1 Boundary).",
+  "project": {
+    "name": "IdroidPlatformSeamModule",
+    "language": "cpp20",
+    "architecture_style": "clean-hexagonal",
+    "source_root": "kernel/platform",
+    "test_root": "tests/host/platform"
+  },
+  "requirements": {
+    "summary": "Introduce a clean SOLID L0/L1 platform seam inside ikernel separating XNU trap context, Apple 24 MHz timebase calculation, target CPU capability profiles, and TBI-aware guest memory access from AArch64-specific host primitives, enabling portable x86_64 host unit tests and paving the way for QEMU arm64 MicroVM + native x86_64 GPU/UI and future hybrid JIT.",
+    "actors": [
+      "IkernelTrapDispatcher",
+      "IkernelCommpageInitializer",
+      "HostUnitTestRunner"
+    ],
+    "functional_requirements": [
+      "FR-01: Represent AArch64 guest CPU state (x0-x30, sp, pc, pstate, tpidr_el0, tpidrro_el0) independently of Linux ucontext_t.",
+      "FR-02: Encode Darwin BSD and Mach syscall return conventions (x0/x1 outputs, PSTATE carry bit 29 on errno, EINTR restart frame preservation) through an abstract GuestExecutionContextPort.",
+      "FR-03: Compute Apple 24 MHz mach_absolute_time and saturating nanosecond deadlines from any host monotonic counter frequency via HostCounterPort and Q64.64 fixed-point scaling.",
+      "FR-04: Support explicit target GuestCpuFeatureProfile independent of host AT_HWCAP, driving Darwin cpu_capabilities64 bitmasks and fwprep rewrite flags (-nopauth, -ldar, -nolse2).",
+      "FR-05: Support pluggable TaggedPointerMaskingPolicy (Hybrid: hardware passthrough for arm64 TBI or Linux 6.4+ Intel LAM/AMD UAI vs software bit [63:56] stripping) applied before guest memory bounds checks."
+    ],
+    "non_functional_requirements": [
+      "NFR-01: Zero Linux or AArch64-only headers inside kernel/platform/domain/ and kernel/platform/application/ so the semantic core compiles and tests natively on x86_64 hosts.",
+      "NFR-02: Zero heap allocations on hot trap and timebase paths (no exceptions, no RTTI, compatible with -fno-exceptions -fno-rtti).",
+      "NFR-03: Preserve 100% compatibility with existing Android arm64 and native Linux arm64 builds.",
+      "NFR-04: Every new source file carries SPDX-License-Identifier: GPL-3.0-or-later on line 1."
+    ],
+    "domain_invariants": [
+      "INV-01: GuestMemoryRange bounds must be 16 KiB (0x4000) page-aligned with start >= 0x100000000 and end <= 0x3000000000, and address+length must never wrap uint64_t.",
+      "INV-02: HardwareCounterScale rejects zero host frequency and saturates tick-to-nanosecond conversions at UINT64_MAX instead of wrapping.",
+      "INV-03: GuestRegisterBank enforces register index < 31 and isolates PSTATE carry flag (bit 29) without corrupting other condition flags.",
+      "INV-04: CopyGuestMemoryUseCase always strips/normalizes top-byte tags via TaggedPointerMaskingPolicy before validating GuestMemoryRange membership."
+    ],
+    "edge_cases": [
+      "Address+length integer overflow near UINT64_MAX in CopyGuestMemoryUseCase must be rejected cleanly with false (EFAULT).",
+      "Tagged pointers with non-zero top byte (e.g. 0xB400000180000000) must normalize to 0x0000000180000000 under SoftwareTaggedPointerMaskingPolicy and pass bounds checks.",
+      "Zero-length memory copies inside valid guest memory succeed without dereferencing null host pointers; zero-length copies outside guest memory fail.",
+      "Host counter frequency equal to 0 or backward counter sample (current < boot) must not underflow or divide by zero.",
+      "BSD EINTR on restartable syscalls rolls back restartPc to pc - 4 and snapshots original x0, x16, and pstate."
+    ]
+  },
+  "clarifications": {
+    "open_questions": [],
+    "resolved_decisions": [
+      {
+        "question": "Guest CPU execution architecture for Linux x86_64?",
+        "decision": "MicroVM / QEMU System arm64 running unmodified ikernel arm64 with native x86_64 GPU/UI first, keeping platform seam open for future in-process JIT.",
+        "impacted_units": [
+          "GuestCpuFeatureProfile",
+          "PlatformSeamContainer"
+        ]
+      },
+      {
+        "question": "Milestone 1 delivery scope?",
+        "decision": "Platform Seam SOLID Refactor + Host Unit Tests first: extract platform ports, GuestExecutionContextPort, HostCounterPort, and keep arm64 100% intact.",
+        "impacted_units": [
+          "GuestExecutionContextPort",
+          "HostCounterPort",
+          "ApplySyscallResultToGuestContextUseCase",
+          "ComputeGuestAbsoluteTimeUseCase"
+        ]
+      },
+      {
+        "question": "Top-Byte Ignore (TBI) & Pointer Auth strategy on x86_64?",
+        "decision": "Hybrid strategy: fwprep -nopauth plus software TBI masking with automatic upgrade to hardware passthrough when arm64 TBI or Intel LAM / AMD UAI is active.",
+        "impacted_units": [
+          "GuestCpuFeatureProfile",
+          "TaggedPointerMaskingPolicy",
+          "SoftwareTaggedPointerMaskingPolicy",
+          "PassthroughTaggedPointerMaskingPolicy",
+          "PlatformSeamContainer"
+        ]
+      },
+      {
+        "question": "Initial GPU and Display presenter strategy for Linux x86_64?",
+        "decision": "Panel Link (panel.py / web-panel.py) + gpu-host Shared Surface RAM (Clause G5) first, upgrading to Wayland DMA-BUF in a later milestone.",
+        "impacted_units": [
+          "GuestCpuFeatureProfile"
+        ]
+      }
+    ]
+  },
+  "architecture_units": [
+    {
+      "unit_id": "DOM-VO-01",
+      "layer": "domain",
+      "sub_role": "value_object",
+      "symbol_name": "GuestRegisterBank",
+      "file_path": "kernel/platform/domain/value_objects/guest_register_bank.hpp",
+      "single_responsibility": "Store AArch64 guest general-purpose registers, stack pointer, program counter, condition flags, and thread-pointer registers with bounds-safe accessors.",
+      "implements_ports": [],
+      "injected_dependencies": [],
+      "public_methods": [
+        "generalRegister(std::size_t index) const",
+        "setGeneralRegister(std::size_t index, std::uint64_t value)",
+        "stackPointer() const",
+        "setStackPointer(std::uint64_t value)",
+        "programCounter() const",
+        "setProgramCounter(std::uint64_t value)",
+        "processorState() const",
+        "setProcessorState(std::uint64_t value)",
+        "setCarryFlag(bool enabled)",
+        "hasCarryFlag() const",
+        "threadPointerEl0() const",
+        "setThreadPointerEl0(std::uint64_t value)",
+        "threadPointerReadOnlyEl0() const",
+        "setThreadPointerReadOnlyEl0(std::uint64_t value)"
+      ],
+      "target_test_file": "tests/host/platform/unit/domain/guest_register_bank_test.cpp",
+      "planned_test_cases": [
+        "shouldReadAndWriteAllGeneralRegistersWithinBounds",
+        "shouldIgnoreOutOfRangeRegisterIndicesSafely",
+        "shouldToggleCarryFlagBit29WithoutMutatingOtherProcessorStateBits"
+      ]
+    },
+    {
+      "unit_id": "DOM-VO-02",
+      "layer": "domain",
+      "sub_role": "value_object",
+      "symbol_name": "GuestMemoryRange",
+      "file_path": "kernel/platform/domain/value_objects/guest_memory_range.hpp",
+      "single_responsibility": "Enforce iOS/macOS guest virtual address bounds, 16 KiB guest page alignment, and overflow-safe range membership validation.",
+      "implements_ports": [],
+      "injected_dependencies": [],
+      "public_methods": [
+        "forIosDefault()",
+        "forMacOs()",
+        "createChecked(std::uint64_t lowerBound, std::uint64_t upperBound)",
+        "containsAddress(std::uint64_t address) const",
+        "containsRange(std::uint64_t address, std::uint64_t length) const",
+        "roundUpToGuestPage(std::uint64_t value)",
+        "roundDownToGuestPage(std::uint64_t value)"
+      ],
+      "target_test_file": "tests/host/platform/unit/domain/guest_memory_range_test.cpp",
+      "planned_test_cases": [
+        "shouldValidateDefaultIosAndMacOsAddressRanges",
+        "shouldRejectOverflowingRangesNearUint64Max",
+        "shouldRoundAddressesTo16KiBGuestPageBoundaries"
+      ]
+    },
+    {
+      "unit_id": "DOM-VO-03",
+      "layer": "domain",
+      "sub_role": "value_object",
+      "symbol_name": "GuestCpuFeatureProfile",
+      "file_path": "kernel/platform/domain/value_objects/guest_cpu_feature_profile.hpp",
+      "single_responsibility": "Represent target guest CPU features and TBI hardware mode independently of host AT_HWCAP, deriving Darwin cpu_capabilities64 and fwprep rewrite flags.",
+      "implements_ports": [],
+      "injected_dependencies": [],
+      "public_methods": [
+        "forQemuArm64MicroVm(std::uint32_t cpuCount)",
+        "forHybridX86Jit(std::uint32_t cpuCount, bool hostSupportsHardwareTaggedPointers)",
+        "requiresSoftwareTaggedPointerMasking() const",
+        "requiresFwprepNoPauthRewrite() const",
+        "requiresFwprepLdarRewrite() const",
+        "computeDarwinCapabilities64() const"
+      ],
+      "target_test_file": "tests/host/platform/unit/domain/guest_cpu_feature_profile_test.cpp",
+      "planned_test_cases": [
+        "shouldSelectSoftwareTbiMaskingWhenHybridX86HostLacksHardwareLamOrUai",
+        "shouldSelectHardwarePassthroughWhenHybridX86HostSupportsLamOrUai",
+        "shouldComputeAccurateDarwinCpuCapabilities64Bitmask"
+      ]
+    },
+    {
+      "unit_id": "DOM-VO-04",
+      "layer": "domain",
+      "sub_role": "value_object",
+      "symbol_name": "HardwareCounterScale",
+      "file_path": "kernel/platform/domain/value_objects/hardware_counter_scale.hpp",
+      "single_responsibility": "Provide Q64.64 fixed-point conversion from arbitrary host monotonic counter frequencies to the 24 MHz Apple A15 timebase and saturating nanoseconds.",
+      "implements_ports": [],
+      "injected_dependencies": [],
+      "public_methods": [
+        "fromHostFrequencyHz(std::uint64_t hostFrequencyHz)",
+        "isValid() const",
+        "scaleElapsedTicks(std::uint64_t elapsedHostTicks) const",
+        "ticksToNanosecondsSaturating(std::uint64_t appleTimebaseTicks)"
+      ],
+      "target_test_file": "tests/host/platform/unit/domain/hardware_counter_scale_test.cpp",
+      "planned_test_cases": [
+        "shouldScaleOneGHzHostCounterTo24MHzAppleTimebaseAccurately",
+        "shouldRejectZeroHostFrequencyWithoutDivisionByZero",
+        "shouldSaturateNanosecondsAtUint64MaxOnExtremeDeadlines"
+      ]
+    },
+    {
+      "unit_id": "DOM-POL-01",
+      "layer": "domain",
+      "sub_role": "policy",
+      "symbol_name": "TaggedPointerMaskingPolicy",
+      "file_path": "kernel/platform/domain/policies/tagged_pointer_masking_policy.hpp",
+      "single_responsibility": "Define the Open/Closed strategy contract for normalizing guest data addresses under Arm64 Top-Byte Ignore semantics.",
+      "implements_ports": [],
+      "injected_dependencies": [],
+      "public_methods": [
+        "normalizeGuestAddress(std::uint64_t rawGuestAddress) const",
+        "isHardwareBacked() const"
+      ],
+      "target_test_file": "tests/host/platform/unit/domain/tagged_pointer_masking_policy_test.cpp",
+      "planned_test_cases": [
+        "shouldStripTopByteTagBitsInSoftwarePolicy",
+        "shouldPreserveAddressUnchangedInHardwarePassthroughPolicy"
+      ]
+    },
+    {
+      "unit_id": "DOM-POL-02",
+      "layer": "domain",
+      "sub_role": "policy",
+      "symbol_name": "SoftwareTaggedPointerMaskingPolicy",
+      "file_path": "kernel/platform/domain/policies/software_tagged_pointer_masking_policy.hpp",
+      "single_responsibility": "Strip top-byte tag bits [63:56] in software for x86_64 hosts without Intel LAM or AMD UAI.",
+      "implements_ports": [
+        "TaggedPointerMaskingPolicy"
+      ],
+      "injected_dependencies": [
+        "TaggedPointerMaskingPolicy"
+      ],
+      "public_methods": [
+        "normalizeGuestAddress(std::uint64_t rawGuestAddress) const",
+        "isHardwareBacked() const"
+      ],
+      "target_test_file": "tests/host/platform/unit/domain/tagged_pointer_masking_policy_test.cpp",
+      "planned_test_cases": [
+        "shouldStripTopByteTagBitsInSoftwarePolicy"
+      ]
+    },
+    {
+      "unit_id": "DOM-POL-03",
+      "layer": "domain",
+      "sub_role": "policy",
+      "symbol_name": "PassthroughTaggedPointerMaskingPolicy",
+      "file_path": "kernel/platform/domain/policies/passthrough_tagged_pointer_masking_policy.hpp",
+      "single_responsibility": "Pass guest addresses through unchanged when hardware Arm64 TBI, Intel LAM, or AMD UAI handles top-byte masking.",
+      "implements_ports": [
+        "TaggedPointerMaskingPolicy"
+      ],
+      "injected_dependencies": [
+        "TaggedPointerMaskingPolicy"
+      ],
+      "public_methods": [
+        "normalizeGuestAddress(std::uint64_t rawGuestAddress) const",
+        "isHardwareBacked() const"
+      ],
+      "target_test_file": "tests/host/platform/unit/domain/tagged_pointer_masking_policy_test.cpp",
+      "planned_test_cases": [
+        "shouldPreserveAddressUnchangedInHardwarePassthroughPolicy"
+      ]
+    },
+    {
+      "unit_id": "DOM-PORT-01",
+      "layer": "domain",
+      "sub_role": "port",
+      "symbol_name": "GuestExecutionContextPort",
+      "file_path": "kernel/platform/domain/ports/guest_execution_context_port.hpp",
+      "single_responsibility": "Define the narrow platform port for inspecting and mutating guest execution registers and syscall restart snapshots.",
+      "implements_ports": [],
+      "injected_dependencies": [
+        "GuestRegisterBank"
+      ],
+      "public_methods": [
+        "readGeneralRegister(std::size_t index) const",
+        "writeGeneralRegister(std::size_t index, std::uint64_t value)",
+        "readProgramCounter() const",
+        "writeProgramCounter(std::uint64_t value)",
+        "readProcessorState() const",
+        "writeProcessorState(std::uint64_t value)",
+        "setCarryFlag(bool enabled)",
+        "recordSyscallRestartFrame(std::uint64_t restartProgramCounter, std::uint64_t originalX0, std::uint64_t originalX16, std::uint64_t originalProcessorState)"
+      ],
+      "target_test_file": "tests/host/platform/integration/infrastructure/in_memory_guest_execution_context_adapter_test.cpp",
+      "planned_test_cases": [
+        "shouldReadWriteRegistersAndRecordRestartFrame"
+      ]
+    },
+    {
+      "unit_id": "DOM-PORT-02",
+      "layer": "domain",
+      "sub_role": "port",
+      "symbol_name": "HostCounterPort",
+      "file_path": "kernel/platform/domain/ports/host_counter_port.hpp",
+      "single_responsibility": "Define the narrow platform port for reading monotonic host hardware or OS counter ticks and frequency.",
+      "implements_ports": [],
+      "injected_dependencies": [],
+      "public_methods": [
+        "readCurrentTicks() const",
+        "frequencyHz() const"
+      ],
+      "target_test_file": "tests/host/platform/integration/infrastructure/portable_monotonic_host_counter_adapter_test.cpp",
+      "planned_test_cases": [
+        "shouldReportPositiveFrequencyAndNonDecreasingTicks"
+      ]
+    },
+    {
+      "unit_id": "DOM-PORT-03",
+      "layer": "domain",
+      "sub_role": "port",
+      "symbol_name": "GuestMemoryAccessPort",
+      "file_path": "kernel/platform/domain/ports/guest_memory_access_port.hpp",
+      "single_responsibility": "Define the narrow platform port for transferring bytes between host buffers and validated guest virtual addresses.",
+      "implements_ports": [],
+      "injected_dependencies": [],
+      "public_methods": [
+        "readGuestBytes(std::uint64_t normalizedGuestAddress, void* destinationBuffer, std::size_t byteCount) const",
+        "writeGuestBytes(std::uint64_t normalizedGuestAddress, const void* sourceBuffer, std::size_t byteCount)"
+      ],
+      "target_test_file": "tests/host/platform/integration/infrastructure/direct_guest_memory_access_adapter_test.cpp",
+      "planned_test_cases": [
+        "shouldReadAndWriteMappedGuestRegionAccurately"
+      ]
+    },
+    {
+      "unit_id": "APP-CON-01",
+      "layer": "application",
+      "sub_role": "contract",
+      "symbol_name": "DarwinSyscallDispatchResult",
+      "file_path": "kernel/platform/application/contracts/darwin_syscall_dispatch_result.hpp",
+      "single_responsibility": "Represent the immutable outcome of a BSD or Mach trap dispatch including errno, dual return registers, and EINTR restart eligibility.",
+      "implements_ports": [],
+      "injected_dependencies": [],
+      "public_methods": [
+        "bsdSuccess(std::uint64_t primaryValue, std::uint64_t secondaryValue)",
+        "bsdError(std::int32_t darwinErrno, bool allowRestartOnEintr)",
+        "machReturn(std::uint64_t kernReturnCode)"
+      ],
+      "target_test_file": "tests/host/platform/unit/application/apply_syscall_result_to_guest_context_use_case_test.cpp",
+      "planned_test_cases": [
+        "shouldApplyBsdSuccessClearingCarryAndWritingX0AndX1"
+      ]
+    },
+    {
+      "unit_id": "APP-UC-01",
+      "layer": "application",
+      "sub_role": "use_case",
+      "symbol_name": "ApplySyscallResultToGuestContextUseCase",
+      "file_path": "kernel/platform/application/use_cases/apply_syscall_result_to_guest_context_use_case.hpp",
+      "single_responsibility": "Apply a DarwinSyscallDispatchResult onto a GuestExecutionContextPort following XNU arm64 ABI rules including EINTR restart frame preservation.",
+      "implements_ports": [],
+      "injected_dependencies": [
+        "GuestExecutionContextPort",
+        "DarwinSyscallDispatchResult"
+      ],
+      "public_methods": [
+        "execute(GuestExecutionContextPort& guestContext, const DarwinSyscallDispatchResult& result, std::uint64_t originalX0, std::uint64_t originalX16, std::uint64_t originalProcessorState) const"
+      ],
+      "target_test_file": "tests/host/platform/unit/application/apply_syscall_result_to_guest_context_use_case_test.cpp",
+      "planned_test_cases": [
+        "shouldApplyBsdSuccessClearingCarryAndWritingX0AndX1",
+        "shouldSetCarryFlagAndRecordRestartFrameOnRestartableEintr",
+        "shouldWriteMachReturnCodeToX0WithoutMutatingCarryFlag"
+      ]
+    },
+    {
+      "unit_id": "APP-UC-02",
+      "layer": "application",
+      "sub_role": "use_case",
+      "symbol_name": "ComputeGuestAbsoluteTimeUseCase",
+      "file_path": "kernel/platform/application/use_cases/compute_guest_absolute_time_use_case.hpp",
+      "single_responsibility": "Compute monotonic 24 MHz Apple guest absolute time from HostCounterPort using a validated HardwareCounterScale anchored at boot.",
+      "implements_ports": [],
+      "injected_dependencies": [
+        "HostCounterPort",
+        "HardwareCounterScale"
+      ],
+      "public_methods": [
+        "execute() const",
+        "bootCounterTicks() const"
+      ],
+      "target_test_file": "tests/host/platform/unit/application/compute_guest_absolute_time_use_case_test.cpp",
+      "planned_test_cases": [
+        "shouldReturnBaseFrequencyAtBootAndAdvanceProportionally",
+        "shouldGuardAgainstBackwardCounterDriftWithoutUnderflow"
+      ]
+    },
+    {
+      "unit_id": "APP-UC-03",
+      "layer": "application",
+      "sub_role": "use_case",
+      "symbol_name": "CopyGuestMemoryUseCase",
+      "file_path": "kernel/platform/application/use_cases/copy_guest_memory_use_case.hpp",
+      "single_responsibility": "Normalize tagged guest addresses, validate GuestMemoryRange bounds, and execute copyIn/copyOut via GuestMemoryAccessPort.",
+      "implements_ports": [],
+      "injected_dependencies": [
+        "GuestMemoryRange",
+        "TaggedPointerMaskingPolicy",
+        "GuestMemoryAccessPort"
+      ],
+      "public_methods": [
+        "copyIn(void* hostDestination, std::uint64_t rawGuestSource, std::size_t byteCount) const",
+        "copyOut(std::uint64_t rawGuestDestination, const void* hostSource, std::size_t byteCount) const"
+      ],
+      "target_test_file": "tests/host/platform/unit/application/copy_guest_memory_use_case_test.cpp",
+      "planned_test_cases": [
+        "shouldStripTopByteTagAndCopyBytesWithinGuestRange",
+        "shouldRejectOutOfRangeOrOverflowingGuestAddresses",
+        "shouldAllowZeroLengthCopyInsideValidGuestRange"
+      ]
+    },
+    {
+      "unit_id": "INFRA-ADP-01",
+      "layer": "infrastructure",
+      "sub_role": "adapter",
+      "symbol_name": "InMemoryGuestExecutionContextAdapter",
+      "file_path": "kernel/platform/infrastructure/adapters/in_memory_guest_execution_context_adapter.hpp",
+      "single_responsibility": "Implement GuestExecutionContextPort over an in-memory GuestRegisterBank for host unit tests and x86_64 execution engines.",
+      "implements_ports": [
+        "GuestExecutionContextPort"
+      ],
+      "injected_dependencies": [
+        "GuestExecutionContextPort",
+        "GuestRegisterBank"
+      ],
+      "public_methods": [
+        "readGeneralRegister(std::size_t index) const",
+        "writeGeneralRegister(std::size_t index, std::uint64_t value)",
+        "readProgramCounter() const",
+        "writeProgramCounter(std::uint64_t value)",
+        "readProcessorState() const",
+        "writeProcessorState(std::uint64_t value)",
+        "setCarryFlag(bool enabled)",
+        "recordSyscallRestartFrame(std::uint64_t restartProgramCounter, std::uint64_t originalX0, std::uint64_t originalX16, std::uint64_t originalProcessorState)",
+        "hasRecordedRestartFrame() const"
+      ],
+      "target_test_file": "tests/host/platform/integration/infrastructure/in_memory_guest_execution_context_adapter_test.cpp",
+      "planned_test_cases": [
+        "shouldReadWriteRegistersAndRecordRestartFrame"
+      ]
+    },
+    {
+      "unit_id": "INFRA-ADP-02",
+      "layer": "infrastructure",
+      "sub_role": "adapter",
+      "symbol_name": "PortableMonotonicHostCounterAdapter",
+      "file_path": "kernel/platform/infrastructure/adapters/portable_monotonic_host_counter_adapter.hpp",
+      "single_responsibility": "Implement HostCounterPort using CNTVCT_EL0/CNTFRQ_EL0 on AArch64 and std::chrono::steady_clock nanoseconds on x86_64/portable hosts.",
+      "implements_ports": [
+        "HostCounterPort"
+      ],
+      "injected_dependencies": [
+        "HostCounterPort"
+      ],
+      "public_methods": [
+        "readCurrentTicks() const",
+        "frequencyHz() const"
+      ],
+      "target_test_file": "tests/host/platform/integration/infrastructure/portable_monotonic_host_counter_adapter_test.cpp",
+      "planned_test_cases": [
+        "shouldReportPositiveFrequencyAndNonDecreasingTicks"
+      ]
+    },
+    {
+      "unit_id": "INFRA-ADP-03",
+      "layer": "infrastructure",
+      "sub_role": "adapter",
+      "symbol_name": "DirectGuestMemoryAccessAdapter",
+      "file_path": "kernel/platform/infrastructure/adapters/direct_guest_memory_access_adapter.hpp",
+      "single_responsibility": "Implement GuestMemoryAccessPort over a contiguous host-mapped guest backing region with strict offset validation.",
+      "implements_ports": [
+        "GuestMemoryAccessPort"
+      ],
+      "injected_dependencies": [
+        "GuestMemoryAccessPort"
+      ],
+      "public_methods": [
+        "readGuestBytes(std::uint64_t normalizedGuestAddress, void* destinationBuffer, std::size_t byteCount) const",
+        "writeGuestBytes(std::uint64_t normalizedGuestAddress, const void* sourceBuffer, std::size_t byteCount)"
+      ],
+      "target_test_file": "tests/host/platform/integration/infrastructure/direct_guest_memory_access_adapter_test.cpp",
+      "planned_test_cases": [
+        "shouldReadAndWriteMappedGuestRegionAccurately",
+        "shouldRejectAccessOutsideBackedWindow"
+      ]
+    },
+    {
+      "unit_id": "COMP-ROOT-01",
+      "layer": "composition",
+      "sub_role": "composition_root",
+      "symbol_name": "PlatformSeamContainer",
+      "file_path": "kernel/platform/composition/platform_seam_container.hpp",
+      "single_responsibility": "Assemble concrete platform adapters, Hybrid TBI policy selection from GuestCpuFeatureProfile, and platform application use cases.",
+      "implements_ports": [],
+      "injected_dependencies": [
+        "GuestCpuFeatureProfile",
+        "GuestMemoryRange",
+        "SoftwareTaggedPointerMaskingPolicy",
+        "PassthroughTaggedPointerMaskingPolicy",
+        "PortableMonotonicHostCounterAdapter",
+        "DirectGuestMemoryAccessAdapter",
+        "ApplySyscallResultToGuestContextUseCase",
+        "ComputeGuestAbsoluteTimeUseCase",
+        "CopyGuestMemoryUseCase"
+      ],
+      "public_methods": [
+        "taggedPointerMaskingPolicy() const",
+        "syscallResultUseCase() const",
+        "absoluteTimeUseCase() const",
+        "copyGuestMemoryUseCase() const"
+      ],
+      "target_test_file": "tests/host/platform/integration/composition/platform_seam_container_test.cpp",
+      "planned_test_cases": [
+        "shouldWireSoftwareTbiPolicyWhenProfileRequiresSoftwareMasking",
+        "shouldWirePassthroughTbiPolicyWhenProfileHasHardwareTbiSupport",
+        "shouldExecuteEndToEndTimebaseAndMemoryCopyThroughContainer"
+      ]
+    }
+  ]
+}
