@@ -3,29 +3,34 @@
 #pragma once
 #include <cstdint>
 
+#include "platform/domain/value_objects/hardware_counter_scale.hpp"
+
 namespace idroid::commpage {
 // Maps and fills both commpages. Call after vm::reserve_all().
 void install();
 // mach_timebase_info: ticks * numer / denom = nanoseconds.
-inline constexpr uint64_t kTimebaseNumer = 125, kTimebaseDenom = 3;
-inline constexpr uint64_t kFrequency = 24000000;
+inline constexpr uint64_t kTimebaseNumer =
+    platform::domain::HardwareCounterScale::kAppleTimebaseNumerator;
+inline constexpr uint64_t kTimebaseDenom =
+    platform::domain::HardwareCounterScale::kAppleTimebaseDenominator;
+inline constexpr uint64_t kFrequency =
+    platform::domain::HardwareCounterScale::kAppleTimebaseFrequencyHz;
 // Nanoseconds in `ticks` timebase ticks, held at UINT64_MAX (about 584 years) instead of
 // wrapping, so a far-away deadline never turns into a short sleep.
 constexpr uint64_t ticks_to_ns_saturating(uint64_t ticks) {
-  const __uint128_t ns = static_cast<__uint128_t>(ticks) * kTimebaseNumer / kTimebaseDenom;
-  return ns > UINT64_MAX ? UINT64_MAX : static_cast<uint64_t>(ns);
+  return platform::domain::HardwareCounterScale::ticksToNanosecondsSaturating(ticks);
 }
 struct Scale {
   uint64_t mul_int;
   uint64_t mul_frac;
 };
 constexpr Scale make_scale(uint64_t rate) {
-  if (!rate) return {0, 0};
-  return {kFrequency / rate,
-          static_cast<uint64_t>((static_cast<__uint128_t>(kFrequency % rate) << 64) / rate)};
+  const auto scale = platform::domain::HardwareCounterScale::fromHostFrequencyHz(rate);
+  return {scale.integerMultiplier(), scale.fractionalMultiplier()};
 }
 constexpr uint64_t scale_ticks(uint64_t elapsed, Scale s) {
-  const uint64_t frac = static_cast<uint64_t>((static_cast<__uint128_t>(elapsed) * s.mul_frac) >> 64);
+  __extension__ using UnsignedInt128 = unsigned __int128;
+  const uint64_t frac = static_cast<uint64_t>((static_cast<UnsignedInt128>(elapsed) * s.mul_frac) >> 64);
   return elapsed * s.mul_int + frac;
 }
 uint64_t frequency();

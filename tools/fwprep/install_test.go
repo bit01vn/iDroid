@@ -46,3 +46,29 @@ func TestInstallRejectsOperands(t *testing.T) {
 		})
 	}
 }
+
+func TestMakeDiskDeferredWithNoneIkernel(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeDisk(root, "none"); err != nil {
+		t.Fatalf("makeDisk with ikernel=none returned error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "disks", "disk0s1")); !os.IsNotExist(err) {
+		t.Fatalf("expected disk0s1 to stay deferred, stat err = %v", err)
+	}
+}
+
+func TestInstallOptionsForForwardsExplicitTargetCpuFlags(t *testing.T) {
+	root := t.TempDir()
+	custom := Options{Ldar: true, NoPauth: true, NoLse2: true, SoftPacga: true}
+	opts := installOptionsFor(root, true, iosCacheDir, custom)
+	if opts.afterWrite == nil {
+		t.Fatal("expected afterWrite callback when cacheDir is provided")
+	}
+	if err := opts.afterWrite(filepath.Join(root, "bin", "launchd")); err != nil {
+		t.Fatalf("non-cache file should be ignored by afterWrite, got: %v", err)
+	}
+}

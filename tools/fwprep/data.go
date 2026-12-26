@@ -558,6 +558,12 @@ func markMigrated(root, v string) error {
 // directory, not in the image: the image is what a raw read of the disk sees, which is what
 // the boot-time fsck checks.
 func makeDisk(root, ikernel string) error {
+	if ikernel == "none" {
+		// Cross-ISA host preparation (e.g. Linux x86_64 preparing a root for an ARM64 MicroVM):
+		// defer formatting disks/disk0s1 until `fwprep data -root DIR -ikernel PATH` runs
+		// against the ARM64 substrate.
+		return nil
+	}
 	disks := filepath.Join(filepath.Dir(root), "disks")
 	image := filepath.Join(disks, "disk0s1")
 	// An interrupted run can leave a full-size sparse image before newfs_apfs runs.

@@ -14,12 +14,51 @@
 #include "gen/trap_names.inc"
 #include "launch_boost.h"
 #include "log.h"
+#include "platform/application/contracts/darwin_syscall_dispatch_result.hpp"
+#include "platform/application/use_cases/apply_syscall_result_to_guest_context_use_case.hpp"
+#include "platform/infrastructure/adapters/linux_arm64_ucontext_adapter.hpp"
 #include "signals.h"
 #include "proc.h"
 #include "vm.h"
 
 namespace idroid::trap {
 namespace {
+
+bool is_restartable_bsd_syscall(int n) noexcept {
+  switch (n) {
+    case gen::B_read: case gen::B_read_nocancel:
+    case gen::B_write: case gen::B_write_nocancel:
+    case gen::B_pread: case gen::B_pread_nocancel:
+    case gen::B_pwrite: case gen::B_pwrite_nocancel:
+    case gen::B_readv: case gen::B_readv_nocancel:
+    case gen::B_writev: case gen::B_writev_nocancel:
+    case gen::B_wait4: case gen::B_wait4_nocancel:
+    case gen::B_waitid: case gen::B_waitid_nocancel:
+    case gen::B_accept: case gen::B_accept_nocancel:
+    case gen::B_recvfrom: case gen::B_recvfrom_nocancel:
+    case gen::B_recvmsg: case gen::B_recvmsg_nocancel:
+    case gen::B_sendto: case gen::B_sendto_nocancel:
+    case gen::B_sendmsg: case gen::B_sendmsg_nocancel:
+    case gen::B_flock:
+      return true;
+    default:
+      return false;
+  }
+}
+
+void record_thread_restart_frame(void* opaque_thread,
+                                 uint64_t restart_pc,
+                                 uint64_t orig_x0,
+                                 uint64_t orig_x16,
+                                 uint64_t orig_pstate) noexcept {
+  auto* th = static_cast<ThreadHost*>(opaque_thread);
+  if (!th) return;
+  th->restart_pc = restart_pc;
+  th->restart_x0 = orig_x0;
+  th->restart_x16 = orig_x16;
+  th->restart_pstate = orig_pstate;
+  th->can_restart = 1;
+}
 
 // The guest's return addresses: lr, then the frame-pointer chain (frames are in guest
 // memory, which is this process's memory).
@@ -101,7 +140,10 @@ static void call(ucontext_t* uc) {
     ILOG(kTrap, "[%d] mach %s(%#llx, %#llx, %#llx, %#llx) = %#llx", c.th ? c.th->host_tid : 0,
          mach_name(n), (unsigned long long)a[0], (unsigned long long)a[1],
          (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)kr);
-    x[0] = kr;
+    platform::infrastructure::LinuxArm64UcontextAdapter guest_ctx(uc);
+    constexpr platform::application::ApplySyscallResultToGuestContextUseCase apply_result;
+    apply_result.execute(
+        guest_ctx, platform::application::DarwinSyscallDispatchResult::machReturn(kr), 0, 0, 0);
     return;
   }
   int n = static_cast<int>(num);
@@ -119,6 +161,9 @@ static void call(ucontext_t* uc) {
   ILOG(kEnter, "[%d] > %s(%#llx, %#llx, %#llx, %#llx)", c.th ? c.th->host_tid : 0, bsd_name(n),
        (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3]);
   if (log_on(Log::kTrap) && log_on(Log::kCaller)) log_frames(c.th ? c.th->host_tid : 0, uc);
+  platform::infrastructure::LinuxArm64UcontextAdapter guest_ctx(
+      uc, record_thread_restart_frame, c.th);
+  constexpr platform::application::ApplySyscallResultToGuestContextUseCase apply_result;
   if (__builtin_expect(n == gen::B_sigreturn, 0)) {
     int err = 0;
     if (guest_sigreturn(c.th, uc, a[0], static_cast<int>(a[1]), &err)) {
@@ -127,15 +172,10 @@ static void call(ucontext_t* uc) {
            (unsigned long long)uc->uc_mcontext.pc);
       return;
     }
-    constexpr uint64_t kCarry = 1ull << 29;
-    if (err) {
-      x[0] = static_cast<uint64_t>(err);
-      uc->uc_mcontext.pstate |= kCarry;
-    } else {
-      x[0] = 0;
-      x[1] = 0;
-      uc->uc_mcontext.pstate &= ~kCarry;
-    }
+    const auto sigreturn_res =
+        err ? platform::application::DarwinSyscallDispatchResult::bsdError(err, false)
+            : platform::application::DarwinSyscallDispatchResult::bsdSuccess(0, 0);
+    apply_result.execute(guest_ctx, sigreturn_res, orig_x0, orig_x16, orig_pstate);
     return;
   }
   Sys r = bsd(c, n, a);
@@ -143,41 +183,12 @@ static void call(ucontext_t* uc) {
        bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
        (unsigned long long)a[3], r.err ? "errno " : "",
        (unsigned long long)(r.err ? static_cast<uint64_t>(r.err) : r.v0));
-  constexpr uint64_t kCarry = 1ull << 29;
-  if (__builtin_expect(r.err != 0, 0)) {
-    if (__builtin_expect(r.err == darwin::EINTR_ && c.th != nullptr, 0)) {
-      switch (n) {
-        case gen::B_read: case gen::B_read_nocancel:
-        case gen::B_write: case gen::B_write_nocancel:
-        case gen::B_pread: case gen::B_pread_nocancel:
-        case gen::B_pwrite: case gen::B_pwrite_nocancel:
-        case gen::B_readv: case gen::B_readv_nocancel:
-        case gen::B_writev: case gen::B_writev_nocancel:
-        case gen::B_wait4: case gen::B_wait4_nocancel:
-        case gen::B_waitid: case gen::B_waitid_nocancel:
-        case gen::B_accept: case gen::B_accept_nocancel:
-        case gen::B_recvfrom: case gen::B_recvfrom_nocancel:
-        case gen::B_recvmsg: case gen::B_recvmsg_nocancel:
-        case gen::B_sendto: case gen::B_sendto_nocancel:
-        case gen::B_sendmsg: case gen::B_sendmsg_nocancel:
-        case gen::B_flock:
-          c.th->restart_pc = uc->uc_mcontext.pc - 4;
-          c.th->restart_x0 = orig_x0;
-          c.th->restart_x16 = orig_x16;
-          c.th->restart_pstate = orig_pstate;
-          c.th->can_restart = 1;
-          break;
-        default:
-          break;
-      }
-    }
-    x[0] = static_cast<uint64_t>(r.err);
-    uc->uc_mcontext.pstate |= kCarry;
-  } else {
-    x[0] = r.v0;
-    x[1] = r.v1;
-    uc->uc_mcontext.pstate &= ~kCarry;
-  }
+  const auto dispatch_res =
+      __builtin_expect(r.err != 0, 0)
+          ? platform::application::DarwinSyscallDispatchResult::bsdError(
+                r.err, c.th != nullptr && is_restartable_bsd_syscall(n))
+          : platform::application::DarwinSyscallDispatchResult::bsdSuccess(r.v0, r.v1);
+  apply_result.execute(guest_ctx, dispatch_res, orig_x0, orig_x16, orig_pstate);
 }
 
 // Every system call of the guest. A thread of a process that ends, by another one's doing, neither

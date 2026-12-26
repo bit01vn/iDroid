@@ -124,10 +124,13 @@ func installEntries(system bool, cacheDir string) entryFilter {
 // Rebase and rewrite each subcache while its pages are still hot. Waiting for the
 // entire volume to be written can cost a second read of several GB on a phone.
 func installOptions(dest string, system bool, cacheDir string) extractOptions {
+	return installOptionsFor(dest, system, cacheDir, HostOptions())
+}
+
+func installOptionsFor(dest string, system bool, cacheDir string, host Options) extractOptions {
 	opts := extractOptions{filter: installEntries(system, cacheDir)}
 	if cacheDir != "" {
 		prefix := filepath.Join(dest, cacheDir) + "/"
-		host := HostOptions()
 		opts.afterWrite = func(path string) error {
 			if name, ok := strings.CutPrefix(path, prefix); ok && cacheFileName.MatchString(name) {
 				return prepareCacheFile(path, host, false)
@@ -196,6 +199,11 @@ func install(args []string) error {
 	socket := fl.String("local-ipsw-socket", "", "private Unix socket for IPSW descriptor")
 	keep := fl.Bool("keep", false, "keep the images afterwards")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
+	targetOpts := HostOptions()
+	fl.BoolVar(&targetOpts.Ldar, "ldar", targetOpts.Ldar, "rewrite LDAPR to LDAR for a target substrate without RCpc")
+	fl.BoolVar(&targetOpts.SoftPacga, "softpacga", targetOpts.SoftPacga, "compute PACGA in software for a target substrate")
+	fl.BoolVar(&targetOpts.NoPauth, "nopauth", targetOpts.NoPauth, "rewrite authenticated branches and loads for a target without PAuth")
+	fl.BoolVar(&targetOpts.NoLse2, "nolse2", targetOpts.NoLse2, "guard objc_msgSend cache reads for a target without LSE2")
 	fl.Parse(args)
 	if *firmware == "" || *root == "" || *ikernel == "" || fl.NArg() != 0 {
 		usage()
@@ -269,9 +277,9 @@ func install(args []string) error {
 		systemCache = iosCacheDir
 	}
 	if fw.ota != "" {
-		err = extractOTA(im, fw.deviceTree, treePath, *root, otaInstallOptions(*root), progressBytes)
+		err = extractOTA(im, fw.deviceTree, treePath, *root, otaInstallOptionsFor(*root, targetOpts), progressBytes)
 	} else {
-		err = extract(im, "", *root, installOptions(*root, true, systemCache), progressBytes)
+		err = extract(im, "", *root, installOptionsFor(*root, true, systemCache, targetOpts), progressBytes)
 	}
 	im.Close()
 	if err != nil {
@@ -294,7 +302,7 @@ func install(args []string) error {
 			cryptexCache = macCacheDir
 		}
 		if err = mkdirInRoot(*root, cryptexRoot); err == nil {
-			err = extract(im, "", cryptexRoot, installOptions(cryptexRoot, false, cryptexCache), progressBytes)
+			err = extract(im, "", cryptexRoot, installOptionsFor(cryptexRoot, false, cryptexCache, targetOpts), progressBytes)
 		}
 		im.Close()
 		if err != nil {
