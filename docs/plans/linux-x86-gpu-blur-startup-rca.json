@@ -1,0 +1,90 @@
+{
+  "issue": {
+    "id": "LINUX-X86-GPU-BLUR-STARTUP",
+    "title": "Linux GPU startup omits the established render-pass blur policy",
+    "reported_symptom": "Closing any app can turn the app-switcher backdrop green or striped at 1488x2266.",
+    "reproduction_steps": [
+      "Launch Linux GPU session on NVIDIA GTX 1660 Ti with its existing default command.",
+      "Open Files, return Home, enter the app switcher and swipe its card upward.",
+      "Observe corrupt raw panel pixels and the BGR10XR snapshot surface; repeat with four existing CA blur policy variables."
+    ],
+    "expected_behavior": "The Linux GPU composition root selects the existing GPU render-pass blur implementation for every guest process, preserving blur, animations and resolution.",
+    "actual_behavior": "The default Linux command omits the four system environment variables that boot-gpu.sh already supplies; it runs backdrop/imageblock compute paths and reproduces corruption. Four-variable diagnostic launches render the same transition correctly."
+  },
+  "clarifications": {
+    "open_questions": [],
+    "resolved_decisions": [
+      {
+        "question": "Can resolution be reduced?",
+        "decision": "Keep 1488x2266, as requested. Keep RenderBox and pipeline choices unchanged; select GPU render passes for blur."
+      }
+    ]
+  },
+  "root_cause_analysis": {
+    "failure_layer": "composition",
+    "immediate_failure_point": "scripts/idroid-x86::_session-run GPU branch",
+    "five_whys_chain": [
+      "The bad backdrop is upstream of JPEG: identical old/new JPEG encoders reproduce the same raw corruption.",
+      "The compositor samples a BGR10XR IOSurface whose shared RAM already contains the corrupt pixels; increasing the surface pool does not repair them.",
+      "Linux startup runs CA backdrop and blur compute kernels because its GPU branch does not pass the established compatibility environment from boot-gpu.sh.",
+      "A controlled four-variable trial replaces those compute stages with GPU fragment render passes and preserves the backdrop when closing fresh Files. The launcher had no test for this command-line contract."
+    ],
+    "true_root_cause": "The Linux GPU composition root omitted the existing render-pass blur compatibility policy. This integration fix selects the already supported rendering path. The instruction-level cause inside the compute snapshot path remains unresolved and is not claimed fixed.",
+    "bug_category": "missing_runtime_compatibility_contract",
+    "blast_radius_scan": {
+      "searched_patterns": [
+        "CA_DISABLE_COMPUTE_BLUR",
+        "CA_DISABLE_BACKDROP_COMPUTE",
+        "CA_DISABLE_COMPUTE_COPY_BASE_MIP",
+        "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR",
+        "IDROID_GPU_SOCKET"
+      ],
+      "sibling_locations_checked": [
+        {
+          "file_path": "scripts/boot-gpu.sh",
+          "affected": false,
+          "action_taken": "Verified the four settings already select render-pass blur there."
+        },
+        {
+          "file_path": "scripts/idroid-x86",
+          "affected": true,
+          "action_taken": "Add these settings only in the existing GPU composition branch."
+        },
+        {
+          "file_path": "tools/linux_x86/linux_session.py",
+          "affected": false,
+          "action_taken": "Verified lifecycle invokes _session-run for GPU and leaves the software branch separate."
+        }
+      ]
+    }
+  },
+  "red_phase_tests": [
+    {
+      "test_file": "tests/host/linux_x86/integration/test_gpu_blur_startup.py",
+      "test_case_name": "test_gpu_startup_routes_blur_through_render_passes_for_all_guest_processes",
+      "observed_red_failure_summary": "Ran before production change: 3 tests, 4 subtest failures, each required CA blur environment value missing from the actual executed argument list. Evidence: build/performance/current-error/render-blurs-guest/startup-red.log."
+    }
+  ],
+  "solid_fix_plan": {
+    "anti_band_aid_justification": "Select the supported blur backend at the session composition root, matching the existing development GPU boot. Preserve effects and dimensions; do not filter corrupt frames, change pixel data, fake Vulkan capabilities or route the whole compositor to CPU. The firmware-free argument regression covers this startup contract; live visual trials cover the reported symptom.",
+    "modified_or_added_units": [
+      {
+        "file_path": "scripts/idroid-x86",
+        "symbol_name": "_session-run",
+        "layer": "composition",
+        "change_summary": "Supply the four existing CA blur variables as --system-env only for GPU sessions."
+      },
+      {
+        "file_path": "tests/host/linux_x86/integration/test_gpu_blur_startup.py",
+        "symbol_name": "GpuBlurStartupTest",
+        "layer": "tests",
+        "change_summary": "Exercise the real shell composition branch with a recording translator, verify global scope, software isolation and unchanged RenderBox/pipeline policies."
+      }
+    ]
+  },
+  "verification": {
+    "reproduction_test_command": "python3 tests/host/linux_x86/integration/test_gpu_blur_startup.py",
+    "full_regression_test_command": "python3 -c \"import pathlib,subprocess,sys; files=sorted(pathlib.Path('tests/host/linux_x86').rglob('test_*.py')); sys.exit(subprocess.call([sys.executable,'-m','unittest',*[str(p) for p in files]]))\"",
+    "static_check_command": "sh -n scripts/idroid-x86 && python3 -m py_compile tests/host/linux_x86/integration/test_gpu_blur_startup.py"
+  }
+}

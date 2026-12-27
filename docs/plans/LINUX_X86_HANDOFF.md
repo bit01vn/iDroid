@@ -4,6 +4,30 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Triển khai policy blur vào launcher Linux GPU
+
+- Cô lập chỉ 4 cờ CA chọn render-pass blur (không đổi RenderBox, precompiled
+  pipelines, compressed CG images hay vibrancy): Files mở có thanh điều
+  hướng, thumbnail Files hiện nội dung; vuốt đóng vẫn giữ nền đúng.
+  Phiên 302678/302676; ảnh/log ở render-blurs-guest. Trace không có backdrop
+  compute, có blur fragment passes. Đây vẫn là blur trên GPU.
+- Đã sửa scripts/idroid-x86::_session-run để truyền 4 cờ qua --system-env
+  cho GPU session. Software branch giữ policy cũ. Giữ 1488×2266, không bỏ
+  frame xanh hay che lỗi bằng ảnh cũ. Không sửa shader/Vulkan capabilities.
+- Test mới thực thi shell launcher qua translator ghi argv: trước sửa
+  4 subtest thiếu flag đều RED; sau sửa 3 test GREEN, gồm scope toàn guest,
+  software isolation và giữ nguyên lựa chọn RenderBox/pipelines khác.
+- Full suite Python Linux x86 qua; shell syntax, Python compile, CodingPlan
+  Issue Fix Gate qua. Audit test mới: 1 file, 0 errors/0 warnings; shell không
+  được parser SOLID hỗ trợ nên chỉ ghi nhận sh -n, không gọi files=0 là đã
+  audit toàn source. RCA/plan: linux-x86-gpu-blur-startup-rca.json.
+- Giới hạn: chưa xác định lỗi instruction-level bên trong compute blur;
+  bản sửa này khôi phục policy tương thích bị bỏ sót ở composition root.
+  Các widget/thumbnail đen và ASTC unsupported còn tồn tại. Chưa có bằng
+  chứng hết watchdog hoặc cải thiện latency theo nhân quả.
+- Tiếp theo restart runtime qua launcher đã sửa, bỏ wrapper/trace/validation
+  để kiểm tra hành vi thật và đo cadence; chưa coi bước deploy này hoàn tất.
+
 ## So sánh nhóm compatibility CA/RB: tín hiệu tích cực
 
 - Phiên 8 cờ CA/RB đóng thẻ Files, Settings khôi phục vẫn giữ nền mờ đúng.

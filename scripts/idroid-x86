@@ -208,7 +208,13 @@ case "${1:-}" in
       set -- "$@" --gpu-bundle "$IDROID_SESSION_GPU_BUNDLE"
     fi
     if [ -n "${IDROID_GPU_SOCKET:-}" ]; then
-      set -- "$@" --root "$ROOT_ARG" --scratch "$SCRATCH_ARG" --gpu "$IDROID_GPU_SOCKET"
+      # Match boot-gpu.sh's GPU render-pass blur policy. The default imageblock
+      # compute path corrupts app-switcher snapshots on the Linux GPU runtime.
+      set -- "$@" --root "$ROOT_ARG" --scratch "$SCRATCH_ARG" --gpu "$IDROID_GPU_SOCKET" \
+        --system-env CA_DISABLE_COMPUTE_BLUR=1 \
+        --system-env CA_DISABLE_BACKDROP_COMPUTE=1 \
+        --system-env CA_DISABLE_COMPUTE_COPY_BASE_MIP=1 \
+        --system-env CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1
     else
       set -- "$@" --root "$ROOT_ARG" --scratch "$SCRATCH_ARG" --guest-env CA_DISABLE_ASYNCHRONOUS=1
     fi
