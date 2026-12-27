@@ -10,7 +10,8 @@ The Linux checkpoint is `port/linux-x86` at `5f41acb8`.
 
 The synchronization merges 23 upstream commits into the existing 43-commit Linux
 history with a merge commit. It does not rebase Linux work or publish changes to
-`main`. The first publication of `linux` is pending authentication at this checkpoint.
+`main`. Merge commit `a2d7e95c` was published successfully to `fork/linux`; local `linux`
+tracks `fork/linux`. The fork's `main` was not pushed or modified by this work.
 
 ## Conflict resolutions and compatibility
 

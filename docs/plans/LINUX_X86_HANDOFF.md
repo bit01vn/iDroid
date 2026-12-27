@@ -21,8 +21,10 @@ firmware, ảnh/log guest hoặc build artifacts vào commit.
   header shared-memory mới; chưa coi default GPU-host build hoặc toàn bộ GPU
   suite là xanh. Chưa build/deploy Rust GPU library mới hay restart guest.
   Các số đo runtime bên dưới thuộc binary trước merge, không phải kết quả đo lại.
-- Đang hoàn tất commit merge; lần push đầu đang chờ credential GitHub được
-  nhận diện trong terminal của agent. Không push `main` hoặc ghi đè branch.
+- Đã tạo commit merge có Signed-off-by **`a2d7e95c`** (hai parent:
+  `5f41acb8` và `e3aeb396`), push thành công lên
+  [bit01vn/iDroid:linux](https://github.com/bit01vn/iDroid/tree/linux). Local
+  `linux` đã track `fork/linux`. Không push `main` hoặc ghi đè branch.
 - Chi tiết xung đột, kiểm thử, giới hạn và quy trình sync tiếp theo:
   [LINUX_X86_BRANCH.md](LINUX_X86_BRANCH.md).
 
