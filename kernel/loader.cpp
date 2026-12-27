@@ -115,7 +115,7 @@ bool needs_metal() {
 // window server uses Metal. Its private app patches must not cross exec.
 bool g_cache_cpu_apps = false;
 bool needs_cpu_apps() {
-  return identity::phone() && (!gpu::present() || gpu::kept_from_here());
+  return identity::ios() && (!gpu::present() || gpu::kept_from_here());
 }
 bool g_cache_overflow = false;
 std::vector<readahead::CacheImage> g_cache_index;

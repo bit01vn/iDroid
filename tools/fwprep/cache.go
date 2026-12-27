@@ -155,13 +155,13 @@ var codePatches = []codePatch{
 	// outputs to an 8-bit framebuffer anyway. GPU boots never load idroid-cpu.
 	// - -[CALayer setContentsFormat:] and -[CAContext setContentsFormat:]: map RGBAh (1)
 	//   and RGBA10XR (2) to RGBA8 (0); keep A8, Gray8, and Automatic.
-	{addr: 0x1843BA9B8, cpuSubcache: ".01", sum: "2c8870d72f1e0a0cf3d194f6fa218f26f0f9a0ae77a8a335efc7aa752e52c153",
+	{addr: 0x1843BA9B8, cpuSubcache: ".01", padCPU: true, sum: "2c8870d72f1e0a0cf3d194f6fa218f26f0f9a0ae77a8a335efc7aa752e52c153",
 		words: []uint32{0x52800005}},
-	{addr: 0x1843BA9D4, cpuSubcache: ".01", sum: "147a04645f5a40bf4d5a84eebf022aa160ae1c5b325c7a1ef69493c6a130983a",
+	{addr: 0x1843BA9D4, cpuSubcache: ".01", padCPU: true, sum: "147a04645f5a40bf4d5a84eebf022aa160ae1c5b325c7a1ef69493c6a130983a",
 		words: []uint32{0x52800005}},
-	{addr: 0x1846BCAD0, cpuSubcache: ".01", sum: "13aceca952f6f4e04032aff97fae374cadec753577c92bdbefabfd9faf545c24",
+	{addr: 0x1846BCAD0, cpuSubcache: ".01", padCPU: true, sum: "13aceca952f6f4e04032aff97fae374cadec753577c92bdbefabfd9faf545c24",
 		words: []uint32{0x52800014}},
-	{addr: 0x1846BCAEC, cpuSubcache: ".01", sum: "5a7693a0a597a8865b91806a3d6315e532018f70d18673d358bd13284013856f",
+	{addr: 0x1846BCAEC, cpuSubcache: ".01", padCPU: true, sum: "5a7693a0a597a8865b91806a3d6315e532018f70d18673d358bd13284013856f",
 		words: []uint32{0x52800014}},
 	// - CABackingStoreUpdate_ (Automatic format): select 8-bit ARGB8 (1) / opaque XRGB8 (3)
 	//   instead of RGBA16/RGBAh/RGBA10XR when wide/deep colors are drawn, while keeping
@@ -211,7 +211,7 @@ var codePatches = []codePatch{
 		words: []uint32{0x52800002}},
 	// +[PUIImageOnDiskFormat defaultFormat]: use the framework's png
 	// format. The software compositor cannot display ASTC snapshots.
-	{addr: 0x1B409055C, cpuSubcache: ".13", sum: "bcd421e838a0c4da10dfe6fbc5722e0402ce81a3eac35dee0ded37210d008096",
+	{addr: 0x1B409055C, cpuSubcache: ".13", padCPU: true, sum: "bcd421e838a0c4da10dfe6fbc5722e0402ce81a3eac35dee0ded37210d008096",
 		words: []uint32{branch(0x1B409055C, 0x1B40E8F5C)}},
 	// PRSCodableImage: use UTTypePNG instead of UTTypeHEIC for a new bitmap.
 	// HEVC encoding fails with -12782, leaving Settings with no image to decode: "Unable to
@@ -256,9 +256,9 @@ var codePatches = []codePatch{
 	// takes its disabled path. Weather keeps the gradient instead of submitting
 	// a VFXLoadRequest. Removal requests still reach executeRequests: after
 	// clearing pendingRequests, release the batch as for an empty queue.
-	{addr: 0x204EF2CE0, cpuSubcache: ".28", cpuApp: true, sum: "c693e1a59039b59acf290d351674b8d49d6a2a0bd8383f90ef41b2c1e19295e6",
+	{addr: 0x204EF2CE0, cpuSubcache: ".28", cpuApp: true, padCPU: true, sum: "c693e1a59039b59acf290d351674b8d49d6a2a0bd8383f90ef41b2c1e19295e6",
 		words: []uint32{branch(0x204EF2CE0, 0x204EF2CF8)}},
-	{addr: 0x204EB8A9C, cpuSubcache: ".28", cpuApp: true, sum: "6d2dac4a3f443bf3f00716095fc9b3f727c4d05a7c23a3dc9fb19eed7c73f78e",
+	{addr: 0x204EB8A9C, cpuSubcache: ".28", cpuApp: true, padCPU: true, sum: "6d2dac4a3f443bf3f00716095fc9b3f727c4d05a7c23a3dc9fb19eed7c73f78e",
 		words: []uint32{branch(0x204EB8A9C, 0x204EB9110)}},
 	// Even with no animation, Weather calls WeatherConditionBackgroundManager
 	// pause at launch. Both play and pause force its lazy VFXScene, whose
@@ -266,9 +266,9 @@ var codePatches = []codePatch{
 	// (#1911). Use MicaBackgroundAnimation's non-VFX play. For pause, finish
 	// synchronously: call the optional completion in x21 with its Swift
 	// context (x19) in x20, then take the manager's usual return path.
-	{addr: 0x2051E8F9C, cpuSubcache: ".28", cpuApp: true, sum: "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb",
+	{addr: 0x2051E8F9C, cpuSubcache: ".28", cpuApp: true, padCPU: true, sum: "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb",
 		words: []uint32{branch(0x2051E8F9C, 0x2051EC290)}},
-	{addr: 0x2051E9018, cpuSubcache: ".28", cpuApp: true, sum: "a20231b72d9e2596f8afb88225d3536fefd9c5d03073462ebd9d91c488213c55",
+	{addr: 0x2051E9018, cpuSubcache: ".28", cpuApp: true, padCPU: true, sum: "a20231b72d9e2596f8afb88225d3536fefd9c5d03073462ebd9d91c488213c55",
 		words: []uint32{cbz64(0x2051E9018, 21, 0x2051E9050), 0xAA1303F4, 0xD63F02A0, branch(0x2051E9024, 0x2051E9050)}},
 	// ChronoServices IconStore: HEVC encoding fails with -12782, leaving
 	// chronod with empty temporary files to discard on every boot. Take
@@ -1148,11 +1148,8 @@ func saveCPUOverlay(dir string) error {
 	if err != nil || (id != phoneCacheUUID && id != padCacheUUID) {
 		return nil
 	}
-	if id == phoneCacheUUID {
-		return errors.Join(saveCPUFile(main, dir, id, cpuFile), saveCPUFile(main, dir, id, cpuAppsFile),
-			saveCPUFile(main, dir, id, alwaysFile))
-	}
-	return errors.Join(saveCPUFile(main, dir, id, cpuFile), saveCPUFile(main, dir, id, alwaysFile))
+	return errors.Join(saveCPUFile(main, dir, id, cpuFile), saveCPUFile(main, dir, id, cpuAppsFile),
+		saveCPUFile(main, dir, id, alwaysFile))
 }
 
 // The file a patch with cpuSubcache goes to.

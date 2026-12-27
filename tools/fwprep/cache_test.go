@@ -1627,3 +1627,44 @@ func TestMacHFPDelay(t *testing.T) {
 		text[i] ^= 1
 	}
 }
+
+func TestPadCPUOverlayIncludesWallpaperAndAppFallbacks(t *testing.T) {
+	wantCPU := map[uint64]bool{
+		0x1B409055C: false, // +[PUIImageOnDiskFormat defaultFormat] -> PNG
+		0x1843BA9B8: false, // -[CALayer setContentsFormat:] -> RGBA8
+		0x1843BA9D4: false,
+		0x1846BCAD0: false, // -[CAContext setContentsFormat:] -> RGBA8
+		0x1846BCAEC: false,
+	}
+	wantApps := map[uint64]bool{
+		0x204EF2CE0: false, // WeatherUI non-VFX fallback
+		0x204EB8A9C: false,
+		0x2051E8F9C: false,
+		0x2051E9018: false,
+	}
+	for _, p := range codePatches {
+		if p.cpuSubcache == "" || !p.padCPU {
+			continue
+		}
+		switch overlayFile(p) {
+		case cpuFile:
+			if _, ok := wantCPU[p.addr]; ok {
+				wantCPU[p.addr] = true
+			}
+		case cpuAppsFile:
+			if _, ok := wantApps[p.addr]; ok {
+				wantApps[p.addr] = true
+			}
+		}
+	}
+	for addr, seen := range wantCPU {
+		if !seen {
+			t.Errorf("padCPU overlay %s missing %#x", cpuFile, addr)
+		}
+	}
+	for addr, seen := range wantApps {
+		if !seen {
+			t.Errorf("padCPU overlay %s missing %#x", cpuAppsFile, addr)
+		}
+	}
+}
