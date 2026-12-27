@@ -11,6 +11,50 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Live guest verification of `--p-cores-apps` and `gpu-host` P-core placement
+
+- Staged the newly built `ikernel` and `fwprep` via `./scripts/idroid-x86 install-runtime`
+  and verified live Mach-O smoke (`./scripts/idroid-x86 smoke` →
+  `IDROID_HOST_KERNEL_MACHO_OK pid=100`, `cpu_topo: 20 CPUs (12 P, 8 E)`).
+- Inspected the previous pre-deploy session before stopping: `gpu-host` PID `312569`
+  had `Cpus_allowed_list: 0-19` and `ikernel` PID `312573` had hardcoded
+  `--p-cores SpringBoard,backboardd,Preferences,Files`.
+- Started the new live GPU session (`--gpu --translation-cache-mib 256 --surface-ram 256`,
+  NVIDIA ICD, 1488×2266, `cpp` encoder):
+  - Confirmed `gpu-host` pinned to **`0-11`** (`taskset -cp` and `idroid-x86 status`:
+    `GPU-host P-cores: 0-11`), `SpringBoard` and `backboardd` on **`0-11`**, and
+    `chronod`/`WorldClockWidget`/`StocksWidget`/`WidgetRenderer_` on **`12-19`**.
+  - Verified automatic `--p-cores-apps` placement (with no app names in `--p-cores`)
+    and rendered UI across four distinct apps, with `dropped_frames=0` and panel
+    median encode ~`4.15–4.78 ms` / queue ~`0.053–0.059 ms`:
+    - **Calculator** (session 1, PID `393810`): `cpus_allowed=0-11`, first-change
+      `205.0 ms`, rendered full UI (`20×30 = 600`).
+    - **Settings / Preferences** (session 1, PID `394824`): `cpus_allowed=0-11`,
+      first-change `203.8 ms`, full `Cài đặt chung` UI settled at `17.14 s`
+      (`121` frames).
+    - **Files** (session 2, PID `404187`): `cpus_allowed=0-11`, first-change
+      `203.1 ms`, full UI settled at `12.90 s` (`138` frames); warm reopen:
+      first-change `202.8 ms`, settled at `2.93 s` (`68` frames).
+    - **Notes / MobileNotes** (session 2, PID `404618`): `cpus_allowed=0-11`,
+      first-change `204.1 ms`, full UI settled at `9.88 s` (`89` frames).
+  - Background daemons spawned during launches (`splashboardd`, `diskarbitrationd`,
+    `localspeechrecognition`, `DesktopServicesHelper`, `contentlinkingd`,
+    `findmylocated`, `accountsd`) remained on `0-19` as intended.
+- **Observed issues & open follow-ups**:
+  - In session 1 (`388521`/`388519`), sending `/api/key {"name":"home"}` while
+    leaving Settings stalled frame delivery at frame `997` (guest stack dump
+    showed `SpringBoard` main thread and a `backboardd` thread both in
+    `mach_msg2_trap`). Restarted cleanly into session 2 (`399740`/`399738`);
+    using bottom-edge swipe-to-Home worked cleanly through Files, Notes, and
+    warm Files (`1079` frames, live on port `8080`).
+  - Several `.appex` widget extensions not in `--e-cores` (`PhotosPosterProvider`,
+    `FindMyWidgetItems`, `TipsWidget`, `RemindersWidget`, `CalendarWidgetExtension`,
+    `PhotosReliveWidget`, `WeatherWidget`, `GeneralMapsWidget`) still ran on
+    `0-19`; a general widget/extension E-core policy is a natural next step.
+  - These are post-deploy observations without a matched pre-change A/B run; no
+    percentage speedup is claimed. Screenshots/artifacts remain ignored under
+    `build/performance/pcore-apps-test/`.
+
 ## App-launch smoothness: general P-core placement for foreground apps & `gpu-host` (`56e7f868`)
 
 - **General foreground-app P-core placement (`--p-cores-apps`)**: Previously,
