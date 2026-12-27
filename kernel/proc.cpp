@@ -2071,8 +2071,10 @@ ShedLevels shed_levels(long total_kb) {
   ShedLevels l{12, 12, 6, 3};
   if (total_kb <= 0) return l;
   // Floors in bytes: with a MemTotal of 10 GB or more, 12% and 6% are already above them.
+  // Cap ondemand_pct at 18% so 4 GiB devices (iPad14,1) do not shed widgets/posters at 28% free.
   constexpr long kOndemandFloorKb = 1200L * 1024, kSevereFloorKb = 600L * 1024;
-  l.ondemand_pct = std::max(l.ondemand_pct, (kOndemandFloorKb * 100 + total_kb - 1) / total_kb);
+  l.ondemand_pct = std::min(
+      18L, std::max(l.ondemand_pct, (kOndemandFloorKb * 100 + total_kb - 1) / total_kb));
   // Kept under the interactive level, so a helper of the page in use goes after Share.appex.
   l.severe_pct = std::min(l.interactive_pct - 1,
                           std::max(l.severe_pct, (kSevereFloorKb * 100 + total_kb - 1) / total_kb));
