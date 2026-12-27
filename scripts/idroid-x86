@@ -166,13 +166,12 @@ cmd_status() {
   cmd_session_lifecycle status
 }
 cmd_show_ui() {
-  PANEL_PORT="$(cat "$STATE_DIR/panel.port" 2>/dev/null || echo 27042)"
   WEB_PORT="$(cat "$STATE_DIR/web.port" 2>/dev/null || echo 8080)"
-  if [ "${1:-}" = "--web" ] || [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-    echo "Open iDroid UI in browser: http://127.0.0.1:$WEB_PORT"
-    exit 0
+  URL="http://127.0.0.1:$WEB_PORT"
+  echo "Open iDroid UI in browser: $URL"
+  if [ "${1:-}" != "--web" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$URL" >/dev/null 2>&1 &
   fi
-  exec python3 "$ROOT/tools/panel.py" 127.0.0.1 "$PANEL_PORT"
 }
 
 cmd_session_stop() {

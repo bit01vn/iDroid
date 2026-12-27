@@ -183,6 +183,102 @@ class SessionLifecycleTest(unittest.TestCase):
             except ProcessLookupError:
                 pass
 
+    def test_gpu_session_prefers_nvidia_icd_over_software_llvmpipe(self):
+        icd_dir = self.directory / "icd.d"
+        icd_dir.mkdir()
+        nvidia_icd = icd_dir / "nvidia_icd.json"
+        llvmpipe_icd = icd_dir / "lvp_icd.json"
+        nvidia_icd.write_text('{"file_format_version": "1.0.0"}')
+        llvmpipe_icd.write_text('{"file_format_version": "1.0.0"}')
+        captured_icd = self.directory / "captured-icd"
+        fake_gpu_host = self.directory / "fake-gpu-host"
+        fake_gpu_host.write_text(
+            '#!/bin/sh\n'
+            f'printf "%s" "${{VK_ICD_FILENAMES:-}}" > "{captured_icd}"\n'
+            'sock=""\n'
+            'for arg in "$@"; do sock="$arg"; done\n'
+            'touch "$sock"\n'
+            'exec sleep 60\n'
+        )
+        fake_gpu_host.chmod(0o755)
+        self.environment.pop("VK_ICD_FILENAMES", None)
+        self.environment["IDROID_GPU_HOST"] = str(fake_gpu_host)
+        self.environment["IDROID_VULKAN_ICD_DIRS"] = str(icd_dir)
+
+        result = self.command(
+            "session", "start", "--root", str(self.root), "--web-port", "0", "--gpu"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(captured_icd.read_text(), str(nvidia_icd))
+
+    def test_gpu_session_falls_back_to_llvmpipe_when_no_hardware_icd_exists(self):
+        icd_dir = self.directory / "icd-sw.d"
+        icd_dir.mkdir()
+        llvmpipe_icd = icd_dir / "lvp_icd.json"
+        llvmpipe_icd.write_text('{"file_format_version": "1.0.0"}')
+        captured_icd = self.directory / "captured-sw-icd"
+        fake_gpu_host = self.directory / "fake-gpu-host-sw"
+        fake_gpu_host.write_text(
+            '#!/bin/sh\n'
+            f'printf "%s" "${{VK_ICD_FILENAMES:-}}" > "{captured_icd}"\n'
+            'sock=""\n'
+            'for arg in "$@"; do sock="$arg"; done\n'
+            'touch "$sock"\n'
+            'exec sleep 60\n'
+        )
+        fake_gpu_host.chmod(0o755)
+        self.environment.pop("VK_ICD_FILENAMES", None)
+        self.environment["IDROID_GPU_HOST"] = str(fake_gpu_host)
+        self.environment["IDROID_VULKAN_ICD_DIRS"] = str(icd_dir)
+
+        result = self.command(
+            "session", "start", "--root", str(self.root), "--web-port", "0", "--gpu"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(captured_icd.read_text(), str(llvmpipe_icd))
+
+    def test_gpu_session_respects_explicit_vk_icd_filenames_override(self):
+        captured_icd = self.directory / "captured-explicit-icd"
+        fake_gpu_host = self.directory / "fake-gpu-host-explicit"
+        fake_gpu_host.write_text(
+            '#!/bin/sh\n'
+            f'printf "%s" "${{VK_ICD_FILENAMES:-}}" > "{captured_icd}"\n'
+            'sock=""\n'
+            'for arg in "$@"; do sock="$arg"; done\n'
+            'touch "$sock"\n'
+            'exec sleep 60\n'
+        )
+        fake_gpu_host.chmod(0o755)
+        self.environment["IDROID_GPU_HOST"] = str(fake_gpu_host)
+        self.environment["VK_ICD_FILENAMES"] = "/custom/path/my_icd.json"
+
+        result = self.command(
+            "session", "start", "--root", str(self.root), "--web-port", "0", "--gpu"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(captured_icd.read_text(), "/custom/path/my_icd.json")
+
+    def test_show_full_ui_opens_web_url_instead_of_invalid_panel_args(self):
+        (self.state / "web.port").write_text("8080")
+        fake_bin = self.directory / "bin"
+        fake_bin.mkdir()
+        opened_url = self.directory / "opened-url"
+        xdg_open = fake_bin / "xdg-open"
+        xdg_open.write_text(f'#!/bin/sh\nprintf "%s" "$1" > "{opened_url}"\n')
+        xdg_open.chmod(0o755)
+        self.environment["DISPLAY"] = ":0"
+        self.environment["PATH"] = f"{fake_bin}:{self.environment.get('PATH', '')}"
+
+        result = self.command("show-full-ui")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("http://127.0.0.1:8080", result.stdout)
+        self.assertNotIn("Talks to ikernel's panel link", result.stdout)
+        import time
+        deadline = time.monotonic() + 1.0
+        while not opened_url.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(opened_url.read_text(), "http://127.0.0.1:8080")
+
 
 if __name__ == "__main__":
     unittest.main()
