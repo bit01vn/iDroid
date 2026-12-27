@@ -4,6 +4,28 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## So sánh nhóm compatibility CA/RB: tín hiệu tích cực
+
+- Phiên 8 cờ CA/RB đóng thẻ Files, Settings khôi phục vẫn giữ nền mờ đúng.
+  Đã mở lại Settings, chờ đến khi thấy đầy đủ Cài đặt chung, về Home, vào
+  đa nhiệm và đóng chính Settings vừa mở: close-reopened-settings.jpg nền
+  vẫn đúng. Chưa coi một phiên/ba thao tác là chứng minh hết corruption.
+- Trace backboardd đã đổi sang narrow_blur_*_frag_lph, downsample_4_frag_lph,
+  variable_blur_downsample_frag_lph, không còn backdrop_capture_compute và
+  variable_blur_downsample_compute. Đây là render passes trên GPU, vẫn giữ
+  hiệu ứng blur và resolution, không tắt animation.
+- Widget và thumbnail đa nhiệm vẫn có ô đen, ASTC toàn màn hình vẫn bị từ
+  chối. Settings khởi động chậm hơn 10 giây; chưa có phép đo latency hợp lệ.
+  Chưa tuyên bố sửa watchdog hay app-opening performance.
+- Tiếp theo cô lập 4 cờ chọn blur/backdrop/copy-mip/downsample render passes,
+  bỏ 4 cờ còn lại khỏi wrapper thử để tránh chuyển RenderBox sang CPU nếu
+  không cần. Chỉ tích hợp launcher sau khi phép thử này được kiểm chứng.
+- Test NVIDIA bổ sung: heap_alias 9/9 và attachment_views qua. Surface
+  suite 14 qua/3 lỗi: 2 ca fault-injection báo vkSignalSemaphore lặp value
+  (VUID-03258), 1 ca đếm external-image 3 thay vì 2. Không sửa expectation,
+  không liên hệ các lỗi này với corruption khi chưa có bằng chứng. Logs ở
+  gpu-test/surface-validated.log; runner dừng trước các suite còn lại.
+
 ## Phép thử compatibility env trên Linux GPU
 
 - Chỉ thêm CA_DISABLE_COMPRESSED_CG_IMAGES=1 qua wrapper QEMU chẩn đoán,
