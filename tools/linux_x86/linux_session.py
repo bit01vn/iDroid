@@ -66,10 +66,58 @@ class LinuxSession:
         except ProcessLookupError:
             return
 
+    def _terminate_scratch_processes(self):
+        scratch = self.directory / "scratch"
+        targets = {str(scratch), str(scratch.resolve())}
+        uid = os.getuid()
+        self_pid = os.getpid()
+        matched = {}
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid <= 1 or pid == self_pid:
+                continue
+            try:
+                if entry.stat().st_uid != uid:
+                    continue
+                args = (entry / "cmdline").read_bytes().split(b"\x00")
+            except OSError:
+                continue
+            decoded = [a.decode("utf-8", "replace") for a in args if a]
+            is_session_scratch = any(
+                decoded[i] == "--scratch" and i + 1 < len(decoded) and decoded[i + 1] in targets
+                for i in range(len(decoded))
+            )
+            if not is_session_scratch:
+                continue
+            identity = self.identity(pid)
+            if identity is not None:
+                matched[pid] = identity
+        if not matched:
+            return
+        for pid in matched:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if not any(self.identity(pid) == ident for pid, ident in matched.items()):
+                return
+            time.sleep(0.05)
+        for pid, ident in matched.items():
+            if self.identity(pid) == ident:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
     def stop(self, state):
         for name in ("web-panel", "ikernel", "gpu-host"):
             self.terminate(state.get(name))
             (self.directory / f"{name}.pid").unlink(missing_ok=True)
+        self._terminate_scratch_processes()
         (self.directory / "gpu.sock").unlink(missing_ok=True)
         shutil.rmtree(self.directory / "scratch" / ".ikernel-shm", ignore_errors=True)
         self.record.unlink(missing_ok=True)

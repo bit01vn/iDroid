@@ -182,7 +182,13 @@ cmd_session_stop() {
 case "${1:-}" in
   _session-run)
     shift
-    stage_native_runtime 0
+    if [ -n "${IDROID_SESSION_TRANSLATOR:-}" ]; then
+      TRANSLATOR="$IDROID_SESSION_TRANSLATOR"
+      IKERNEL="${IDROID_SESSION_IKERNEL:-$IKERNEL}"
+      HELPER="${IDROID_SESSION_HELPER:-$HELPER}"
+    else
+      stage_native_runtime 0
+    fi
     if [ -n "${IDROID_GPU_SOCKET:-}" ]; then
       exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
         --syscall-user-dispatch --exec-validation-helper "$HELPER" \
