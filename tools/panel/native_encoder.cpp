@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <jpeglib.h>
 
+#include "bilinear_row.h"
+
 namespace {
 struct JpegError {
   jpeg_error_mgr manager;
@@ -43,6 +45,7 @@ extern "C" int idroid_encode_rgba(const uint8_t* pixels, size_t length,
     right[x] = std::min(left[x] + 1, width - 1);
     weight[x] = static_cast<unsigned>((position - left[x]) * 256 + 0.5);
   }
+  const auto resample = idroid::panel::choose_bilinear_row();
   // Keep libjpeg's setjmp boundary separate from the resampling configuration.
   auto compress = [&]() -> int {
     jpeg_compress_struct state{};
@@ -73,15 +76,8 @@ extern "C" int idroid_encode_rgba(const uint8_t* pixels, size_t length,
       const unsigned vertical = static_cast<unsigned>((position - top) * 256 + 0.5);
       const auto* first = pixels + static_cast<size_t>(top) * width * 4;
       const auto* second = pixels + static_cast<size_t>(bottom) * width * 4;
-      for (unsigned x = 0; x < state.image_width; ++x) {
-        for (unsigned channel = 0; channel < 3; ++channel) {
-          const unsigned a = first[left[x] * 4 + channel] * (256 - weight[x]) +
-                             first[right[x] * 4 + channel] * weight[x];
-          const unsigned b = second[left[x] * 4 + channel] * (256 - weight[x]) +
-                             second[right[x] * 4 + channel] * weight[x];
-          row[x * 3 + channel] = (a * (256 - vertical) + b * vertical + 32768) >> 16;
-        }
-      }
+      resample(row.data(), first, second, left.data(), right.data(), weight.data(),
+               vertical, state.image_width);
       JSAMPROW scanline = row.data();
       jpeg_write_scanlines(&state, &scanline, 1);
     }

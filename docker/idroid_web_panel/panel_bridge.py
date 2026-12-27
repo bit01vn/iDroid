@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Panel-link TCP transport, latest frame state, and serialized input delivery."""
 from collections import deque
+import logging
 import socket
 import struct
 import threading
 import time
 from .frame_encoder import FrameEncoder
+
+LOGGER = logging.getLogger(__name__)
 
 INPUT_TIME = 0x4d544449  # IDTM, host monotonic nanoseconds.
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
@@ -52,7 +55,7 @@ class PanelBridge:
         self._last_frame_ns: int | None = None
         self._frame_metrics: deque[dict[str, float | int]] = deque(maxlen=256)
         self._encode_cond = threading.Condition()
-        self._pending_frame: tuple[int, int, int, bytearray, float] | None = None
+        self._pending_frame: tuple[int, int, int, bytearray, float, int] | None = None
         self._connection_gen = 0
         self.dropped_frames = 0
 
@@ -72,7 +75,7 @@ class PanelBridge:
             try:
                 s.shutdown(socket.SHUT_RDWR)
             except OSError:
-                pass
+                LOGGER.debug("Panel socket shutdown failed", exc_info=True)
 
     def _encode_loop(self) -> None:
         while not self.stopped.is_set():
@@ -85,41 +88,44 @@ class PanelBridge:
                 self._pending_frame = None
             if item is None:
                 continue
-            conn_gen, width, height, rgba, recv_ms = item
+            conn_gen, width, height, rgba, recv_ms, received_ns = item
             encode_start_ns = time.monotonic_ns()
             try:
                 jpg = self.encoder.encode(width, height, rgba)
             except Exception:
                 continue
             done_ns = time.monotonic_ns()
+            # Validate and publish under one generation guard. Reconnect must
+            # either clear this publication afterwards or invalidate it first.
             with self._encode_cond:
-                still_current = (conn_gen == self._connection_gen)
-            if not still_current:
-                continue
-            with self.cond:
-                if not self.connected:
+                if conn_gen != self._connection_gen:
                     continue
-                interval_ms = (
-                    (done_ns - self._last_frame_ns) / 1_000_000.0
-                    if self._last_frame_ns is not None
-                    else None
-                )
-                self._last_frame_ns = done_ns
-                self.width = width
-                self.height = height
-                self.frames += 1
-                self.frame_revision += 1
-                self.jpeg = jpg
-                entry: dict[str, float | int] = {
-                    "monotonic_ns": done_ns,
-                    "frame": self.frames,
-                    "recv_ms": recv_ms,
-                    "encode_ms": (done_ns - encode_start_ns) / 1_000_000.0,
-                }
-                if interval_ms is not None:
-                    entry["frame_interval_ms"] = interval_ms
-                self._frame_metrics.append(entry)
-                self.cond.notify_all()
+                with self.cond:
+                    if not self.connected:
+                        continue
+                    interval_ms = (
+                        (done_ns - self._last_frame_ns) / 1_000_000.0
+                        if self._last_frame_ns is not None
+                        else None
+                    )
+                    self._last_frame_ns = done_ns
+                    self.width = width
+                    self.height = height
+                    self.frames += 1
+                    self.frame_revision += 1
+                    self.jpeg = jpg
+                    entry: dict[str, float | int] = {
+                        "monotonic_ns": done_ns,
+                        "frame": self.frames,
+                        "recv_ms": recv_ms,
+                        "encode_ms": (done_ns - encode_start_ns) / 1_000_000.0,
+                        "queue_ms": (encode_start_ns - received_ns) / 1_000_000.0,
+                        "receive_to_encode_done_ms": (done_ns - received_ns) / 1_000_000.0,
+                    }
+                    if interval_ms is not None:
+                        entry["frame_interval_ms"] = interval_ms
+                    self._frame_metrics.append(entry)
+                    self.cond.notify_all()
 
     def _loop(self) -> None:
         while not self.stopped.is_set():
@@ -145,11 +151,12 @@ class PanelBridge:
                             raise ValueError(f"invalid panel frame dimensions: {a}x{b}")
                         recv_start_ns = time.monotonic_ns()
                         rgba = recv_exact(s, a * b * 4)
-                        recv_ms = (time.monotonic_ns() - recv_start_ns) / 1_000_000.0
+                        received_ns = time.monotonic_ns()
+                        recv_ms = (received_ns - recv_start_ns) / 1_000_000.0
                         with self._encode_cond:
                             if self._pending_frame is not None:
                                 self.dropped_frames += 1
-                            self._pending_frame = (conn_gen, a, b, rgba, recv_ms)
+                            self._pending_frame = (conn_gen, a, b, rgba, recv_ms, received_ns)
                             self._encode_cond.notify()
                     elif magic == POWER:
                         with self.lock:
@@ -176,8 +183,8 @@ class PanelBridge:
                 if s is not None:
                     try:
                         s.close()
-                    except Exception:
-                        pass
+                    except OSError:
+                        LOGGER.debug("Panel socket close failed", exc_info=True)
                 self.stopped.wait(1.0)
 
     def metrics_snapshot(self) -> dict:
@@ -188,7 +195,7 @@ class PanelBridge:
                 "connected": self.connected,
                 "frames": self.frames,
                 "dropped_frames": dropped,
-                "encoder": getattr(self.encoder, "name", "pillow"),
+                "encoder": self.encoder.backend,
                 "recent_frames": list(self._frame_metrics),
             }
 

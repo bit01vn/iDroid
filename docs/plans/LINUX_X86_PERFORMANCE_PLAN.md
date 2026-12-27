@@ -20,6 +20,35 @@ RGBA/encode hiện chỉ khoảng 3.55/5.44 ms ở trung vị, trong khi proxy p
 JPEG khoảng 308 ms. Chưa đủ căn cứ đổi presenter hoặc giảm chất lượng ảnh.
 Cần đo lặp ít nhất ba lượt và chạy bền trước khi đổi mặc định cache.
 
+## Triển khai resampling SIMD và review lifecycle
+
+Prototype xen kẽ 32 lần mỗi bản trên 1488×2266 cho cùng JPEG từng byte,
+median gradient 4.26 → 3.02 ms, noise 6.18 → 4.92 ms. Chỉ tối ưu thuật toán
+bilinear nguyên hiện có, giữ kích thước guest/viewer, quality=82 và rounding.
+
+| File | Trách nhiệm |
+| --- | --- |
+| `tools/panel/bilinear_row.h` | Resample một hàng RGB, scalar reference và SSE4.1; chọn bằng CPU capability |
+| `tools/panel/native_encoder.cpp` | Chuẩn bị maps rồi gọi resampler, giữ nguyên ABI và libjpeg lifecycle |
+| `tests/host/linux_x86/native_panel_resample_test.cpp` | So byte toàn buffer có guards, chiều lẻ, cạnh ảnh, weights 0–256 |
+| `scripts/test_native_panel_encoder.py` | Compile/chạy fixture và test ABI/JPEG hiện có |
+| `docker/idroid_web_panel/panel_bridge.py` | Publication atomically theo connection generation và nhãn backend chính xác |
+
+Phụ thuộc encoder → resampling thuần, không phụ thuộc guest/kernel. Contract
+row function nhận hai hàng RGBA, các map left/right/weight, vertical và số
+pixel đầu ra; ghi đúng width×3 byte, bỏ alpha, không đọc ngoài pixel RGBA.
+SSE4.1 chỉ chạy khi CPU hỗ trợ, các kiến trúc khác dùng scalar. Queue metrics
+đo từ nhận xong RGBA tới bắt đầu/kết thúc encode bằng cùng monotonic clock. Sau test unit,
+compile -Werror và audit, stage viewer rồi đo animation/chuyển app trên cùng
+guest đang chạy. Tách số đo stage server khỏi input-to-glass của browser.
+
+Lượt live sau stage chưa đủ điều kiện kết luận A/B animation vì locale đang
+khởi tạo lại app và có watchdog Settings. Lượt tiếp theo phải có cửa sổ input
+độc quyền, kiểm tra đúng cảnh từng bước và chờ app-ready thực trước input kế
+(tối đa timeout ghi rõ), không dùng fixed 3 giây. Thu thêm runnable-wait, QoS
+và stack của guest đang chạy để chọn tối ưu ở kernel thay vì chỉ encode.
+
+
 ## 1. Căn cứ và quyết định ban đầu
 
 Đo một lượt trên host ở `a7caa90f` cùng thay đổi chưa commit, session STOPPED.

@@ -1,5 +1,102 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Lỗi vỡ hình vừa được báo lại
+
+- Người dùng báo lỗi, đã đọc trực tiếp viewer, không gửi input. Ảnh
+  `build/performance/current-error/screen.jpg` xác nhận nền đa nhiệm bị vỡ
+  thành ô xanh/hoa văn lặp. Không coi lỗi đồ họa này là đã xử lý.
+- Viewer vẫn connected, encoder cpp, dropped_frames=0; encode ~4 ms và
+  queue ~0.04–0.06 ms ở snapshot. GPU vẫn có pipeline refused của WidgetRenderer_
+  primitive_color_fragment và command-buffers-failed-invalid-resource tăng.
+  Chưa đủ bằng chứng để gán đúng lỗi nền đa nhiệm cho pipeline widget đó.
+- Đã lấy RGBA trực tiếp qua panel TCP, encode cùng buffer bằng thư viện cũ/mới,
+  JPEG giống từng byte. Tuy nhiên lúc lấy raw, guest đã về Home và hình không
+  còn vỡ. Kết quả này xác minh codec trên frame Home, chưa chứng minh tầng gây
+  corruption ở thời điểm đa nhiệm. Cần bắt raw ngay trong trạng thái lỗi.
+- Theo yêu cầu mới, tạo commit có DCO sau mỗi lần cập nhật theo mốc công việc.
+  Commit đầu đóng gói các sửa viewer đã kiểm chứng và ghi rõ giới hạn trên;
+  không đưa log, ảnh, firmware hay artifacts build vào git.
+
+## Review animation và chuyển app
+
+- Mốc đầu lượt này là HEAD 193eaf44 (M24), working tree sạch, guest kernel
+  233980/gpu-host 233977, cache 256 MiB, NVIDIA, guest giữ 1488×2266.
+- Review PanelBridge phát hiện TOCTOU giữa kiểm tra connection generation và
+  publication JPEG. Reconnect có thể chen vào, khiến frame cũ được công bố
+  trong phiên mới. Test barrier tái hiện RED frames=1 thay vì 0. Đã giữ
+  generation guard xuyên suốt publication, GREEN cùng toàn bộ 20 test panel.
+- Metrics dùng encoder.name không có trong FrameEncoder, khiến C++ bị gắn
+  nhãn pillow. Test so status/metrics RED cpp khác pillow, đã sửa dùng backend.
+- perf bị host từ chối (perf_event_paranoid=4). Không đổi giới hạn host.
+  Chưa có thêm profile đủ để quy lỗi hot loop guest cho một hàm cụ thể.
+- Prototype SIMD đã giữ JPEG giống từng byte. Đã triển khai resampling SSE4.1
+  theo CPU capability, scalar fallback giữ nguyên trên ARM/CPU khác. Header
+  bilinear_row.h tách thuật toán khỏi libjpeg. Bản final đo xen kẽ 32 lần mỗi
+  bản, gradient median 4.24 → 3.26 ms, noise 5.92 → 5.02 ms (1488×2266).
+  Không đổi kích thước, quality hoặc rounding. Đây là stage encode, chưa phải
+  bằng chứng giảm input-to-glass hay tăng tốc luồng chính guest.
+- Test resampler 240 trường hợp có guard, cạnh/chiều lẻ/weights 0–256 qua
+  native, ASan+UBSan ngoài sandbox và scalar ARM64/QEMU. Native ABI/JPEG
+  6/6 qua, tổng suite panel/receive/encoder 30/30 qua. Audit CodingPlan source
+  resampling, bridge và test bridge đều không lỗi/cảnh báo, diff check qua.
+- Bổ sung queue_ms và receive_to_encode_done_ms để đo riêng chờ encoder,
+  dùng chung CLOCK_MONOTONIC với encode_ms. Test timestamp giả xác nhận
+  queue 2 ms, encode 5 ms, receive-to-done 7 ms. Các lỗi cleanup socket có
+  debug log, chỉ bắt OSError thay vì nuốt mọi exception. CodingPlan Issue Fix
+  Gate qua cả RED/GREEN race + backend, full panel regression và static check.
+- Suite Linux x86 mới qua 58/58, hai test browser ownership/recovery qua.
+- Người dùng tạm dừng input để đo. Guest đang hoàn tất đổi sang tiếng Việt
+  theo thao tác người dùng trước đó. Các lượt sai cảnh/đang đổi ngôn ngữ đã
+  loại và giữ riêng before-wrong-scene, before-language-switch. Baseline mới
+  bắt đầu sau khi Home tiếng Việt hiển thị, chờ thêm 30 giây. Widget còn đen
+  và log WidgetRenderer_ có primitive_color_fragment status 1 từ trước bản
+  viewer này, chưa quy được nguyên nhân đầy đủ, không coi đó là lỗi đã sửa.
+  Đã stage viewer PID 252601 bằng LinuxSession identity/lock, kernel/gpu-host
+  không restart. Chỉ stage panel package + native encoder. Backup tại
+  build/performance/animation-review/viewer-backup, metadata staged-viewer.json.
+- Lượt live encoder median/p95 7.40/10.88 → 5.61/7.89 ms. Queue median/p95
+  0.070/0.164 ms, receive-to-encode-done 5.69/8.10 ms. Raw recv 4.78/8.77 →
+  4.34/7.95 ms. Chưa có bằng chứng encoder là nguyên nhân chính của giật.
+- Lượt vuốt trước 10/10 có proxy p50/p95 368/793 ms; sau 9/10, p50/p95
+  311/1006 ms, một timeout. Số frame sau thấp hơn rõ. Không công bố đây là
+  cải thiện end-to-end. Các transition 3 giây chưa đảm bảo app hiện xong trước
+  hành động tiếp theo, nhiều ảnh còn Home/placeholder. Bộ này chỉ giữ để chẩn
+  đoán, không dùng làm benchmark thời gian mở app.
+- Đổi ngôn ngữ làm SpringBoard restart sang PID 244828 và app khởi tạo lại.
+  Settings PID 250924 bị watchdog namespace 0xa/code 0x8badf00d. Đây là lỗi
+  runtime còn tồn tại, không coi là đã sửa. Host MemAvailable ~7.8 GiB, PSI
+  memory avg10=0, avg60~0.02; chưa có bằng chứng host swap là nút thắt chính.
+- Sample CPU 2 giây có BackgroundShortcutRunner ~194%, SpringBoard ~128%,
+  Preferences ~111%, Files ~103%, JournalWidgets/WeatherWidget ~100% mỗi bên.
+  BackgroundShortcutRunner được phép 0–19; các UI chính 0–11. Log kernel ghi
+  QoS niceness off vì RLIMIT_NICE=0, nên không thể phân tầng nice rồi restore
+  không đặc quyền. Không thay đổi RLIMIT_NICE hay perf_event_paranoid.
+  Stack helper nền giữ ở background-stacks.log. Chưa quy CPU-bound vào một
+  hàm guest cụ thể, cần sample guest-running trước khi sửa thuật toán kernel.
+
+### Kết luận và trạng thái cuối lượt review
+
+- Đã triển khai native encoder mới và PanelBridge sửa lifecycle vào viewer
+  PID 252601. Kernel/gpu-host giữ 233980/233977. Guest vẫn 1488×2266, encoder
+  C++ được cả status và metrics báo đúng, dropped_frames=0 tại snapshot cuối.
+- Microbenchmark xen kẽ cùng pixels xác nhận encode giảm ~15–23% tùy dữ liệu,
+  JPEG đầu ra giống từng byte. Đây là cải thiện stage viewer, chưa chứng minh
+  tăng FPS/giảm giật của guest. File live-summary.json giữ số đo thô, không
+  dùng làm kết luận A/B animation vì guest đổi ngôn ngữ, restart app và các
+  transition chưa ổn định. Các ảnh kiểm tra có lúc sai cảnh, nên cũng chưa
+  công bố thời gian app-ready cho lượt này. Không dùng HTTP 204 thay nghiệm thu.
+- Cuối lượt thấy Photo Booth với dialog dịch vụ vị trí thay vì Home dự kiến.
+  Đã ngừng gửi input, giữ nguyên màn hình/quyết định dialog, không ép về Home.
+  Chưa xác định hết input ngoài kịch bản và các sự kiện đang xếp hàng.
+- Đã qua 58 test Linux x86, 30 test panel/encoder, 2 test browser. C++ -Werror,
+  scalar ARM64/QEMU, ASan+UBSan và audit strict các file đổi đều qua.
+  CodingPlan Issue Fix Gate qua, manifest reconnect-rca.json và fix-gate.log.
+- Ưu tiên tiếp theo là đo QoS/runnable wait và stack guest-running khi bị
+  tranh CPU, rồi sửa chính sách tổng quát theo QoS/capability nếu có bằng
+  chứng. Không thêm danh sách ghim tên app hoặc tăng cache hàng loạt để che
+  watchdog. Cần điều tra riêng pipeline widget primitive_color_fragment và
+  Settings watchdog sau đổi locale. Bản này chưa giải quyết hai vấn đề đó.
+
 ## Trạng thái hiện tại — GPU và CPU topology
 
 - **M24 (P-core/E-core placement + async 1-slot PanelBridge encoder + `TCP_NODELAY` trên `/stream.mjpg`):**

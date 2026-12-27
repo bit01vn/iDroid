@@ -3,10 +3,13 @@
 import io
 import ctypes
 import json
+import os
 from pathlib import Path
 import statistics
+import subprocess
 import sys
 import time
+import tempfile
 import unittest
 
 from PIL import Image
@@ -35,6 +38,16 @@ class NativePanelEncoderTest(unittest.TestCase):
         for width, height, data in ((0, 1, b""), (2, 2, b"short"), (-1, 1, b""), (20000, 1, b"")):
             with self.assertRaises(ValueError):
                 self.encoder.encode(width, height, data)
+
+    def test_resampling_matches_scalar_at_edges_and_odd_widths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = str(Path(temporary) / "resample-test")
+            subprocess.run([os.environ.get("CXX_HOST", "c++"), "-std=c++20", "-O2",
+                "-Wall", "-Wextra", "-Werror", str(ROOT /
+                "tests/host/linux_x86/native_panel_resample_test.cpp"), "-o", executable],
+                check=True, capture_output=True, text=True)
+            result = subprocess.run([executable], check=True, capture_output=True, text=True)
+            self.assertIn("NATIVE_PANEL_RESAMPLE_OK 240 guarded cases", result.stdout)
 
     def test_native_abi_rejects_invalid_input_before_reading(self):
         for width, height, length in ((2, 2, 3), (0, 1, 4), (16384, 16384, 0)):

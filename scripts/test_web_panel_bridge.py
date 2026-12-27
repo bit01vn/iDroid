@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import PropertyMock, patch
 
 from PIL import Image
 
@@ -84,6 +85,34 @@ class PanelBridgeIntegration(unittest.TestCase):
         self.wait_for(lambda: self.bridge.connected)
         with self.bridge.lock:
             self.assertEqual(self.bridge.sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 1)
+
+    def test_metrics_report_the_encoder_backend_used_by_status(self):
+        with patch.object(type(self.bridge.encoder), "backend", new_callable=PropertyMock,
+                          return_value="cpp"):
+            status = json.loads(self.request("/api/status")[1])
+            metrics = self.bridge.metrics_snapshot()
+        self.assertEqual(metrics["encoder"], status["encoder"])
+
+    def test_metrics_separate_encode_queue_wait_from_encode_work(self):
+        bridge = panel.PanelBridge("unused", 0)
+        bridge.connected = True
+        bridge._connection_gen = 1
+        bridge._pending_frame = (1, 2, 2, bytearray(16), 1.5, 1_000_000)
+
+        class OneFrameEncoder:
+            backend = "timed-test"
+
+            def encode(self, width, height, rgba):
+                bridge.stopped.set()
+                return b"encoded-frame"
+
+        bridge.encoder = OneFrameEncoder()
+        with patch.object(time, "monotonic_ns", side_effect=[3_000_000, 8_000_000]):
+            bridge._encode_loop()
+        frame = bridge.metrics_snapshot()["recent_frames"][0]
+        self.assertEqual(frame["queue_ms"], 2.0)
+        self.assertEqual(frame["encode_ms"], 5.0)
+        self.assertEqual(frame["receive_to_encode_done_ms"], 7.0)
 
     def test_copied_docker_panel_runs_outside_repository(self):
         docker = Path(__file__).resolve().parents[1] / "docker"
@@ -244,6 +273,61 @@ class PanelBridgeIntegration(unittest.TestCase):
         self.assertEqual(encoded_colors, [(255, 0, 0, 255), (0, 0, 255, 255)])
         metrics = self.bridge.metrics_snapshot()
         self.assertGreaterEqual(metrics.get("dropped_frames", 0), 1)
+
+    def test_reconnect_is_atomic_with_encoded_frame_publication(self):
+        bridge = panel.PanelBridge("unused", 0)
+        bridge.connected = True
+        bridge._connection_gen = 1
+        bridge._pending_frame = (1, 2, 2, bytearray((255, 0, 0, 255) * 4), 0.0, time.monotonic_ns())
+        original = bridge.cond
+        entering_publication = threading.Event()
+        allow_publication = threading.Event()
+        finished_publication = threading.Event()
+
+        class PausedPublication:
+            def __enter__(self):
+                entering_publication.set()
+                if not allow_publication.wait(3):
+                    raise TimeoutError("publication was not released")
+                return original.__enter__()
+
+            def __exit__(self, *arguments):
+                result = original.__exit__(*arguments)
+                finished_publication.set()
+                return result
+
+            def notify_all(self):
+                original.notify_all()
+
+        bridge.cond = PausedPublication()
+        worker = threading.Thread(target=bridge._encode_loop)
+        worker.start()
+        try:
+            self.assertTrue(entering_publication.wait(2))
+            acquired = bridge._encode_cond.acquire(blocking=False)
+            if not acquired:
+                # Correct synchronization finishes the old publication before
+                # allowing reconnect to clear that connection's state.
+                allow_publication.set()
+                acquired = bridge._encode_cond.acquire(timeout=2)
+            self.assertTrue(acquired)
+            try:
+                bridge._connection_gen += 1
+                with original:
+                    bridge.frames = 0
+                    bridge.jpeg = None
+                    bridge.connected = True
+            finally:
+                bridge._encode_cond.release()
+            allow_publication.set()
+            self.assertTrue(finished_publication.wait(2))
+            with original:
+                self.assertEqual(bridge.frames, 0, "old connection published into the new connection")
+                self.assertIsNone(bridge.jpeg)
+        finally:
+            allow_publication.set()
+            bridge.stop()
+            worker.join(timeout=3)
 
     def test_disconnect_discards_pending_unencoded_frame(self):
         first_started = threading.Event()
