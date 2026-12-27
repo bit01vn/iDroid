@@ -1,0 +1,150 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Waydroid-style host-kernel CLI for running iDroid on Linux x86_64 (including WSL 2)
+# without a separate ARM64 VM:
+#   scripts/idroid-x86 smoke
+#   scripts/idroid-x86 session start --root /path/on/linux/ext4/root [--panel-port 27042] [--web-port 8080]
+#   scripts/idroid-x86 status
+#   scripts/idroid-x86 show-full-ui [--web | --native]
+#   scripts/idroid-x86 session stop
+set -eu
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+TRANSLATOR="${IDROID_QEMU_AARCH64:-$ROOT/build/host-kernel-tools/qemu-user-build/qemu-aarch64}"
+IKERNEL="${IDROID_IKERNEL:-$ROOT/build/linux-arm64/ikernel}"
+HELPER="${IDROID_EXEC_HELPER:-$ROOT/build/native-exec-validation/exec-validation-helper}"
+STATE_DIR="${IDROID_X86_STATE:-${XDG_RUNTIME_DIR:-/tmp}/idroid-x86-session}"
+
+require_bins() {
+  for b in "$TRANSLATOR" "$IKERNEL" "$HELPER"; do
+    if [ ! -x "$b" ]; then
+      echo "idroid-x86: missing executable: $b" >&2
+      exit 2
+    fi
+  done
+}
+
+cmd_smoke() {
+  require_bins
+  SMOKE_DIR="/tmp/idroid-x86-smoke-$$"
+  trap 'rm -rf "$SMOKE_DIR"' EXIT
+  mkdir -p "$SMOKE_DIR/root" "$SMOKE_DIR/scratch"
+  PYTHONPATH="$ROOT" python3 -m tools.linux_x86.main \
+    --mode create-smoke-root --guest-root "$SMOKE_DIR/root" >/dev/null
+  OUT="$(timeout 20s "$TRANSLATOR" -cpu max,pauth=off "$IKERNEL" \
+    --syscall-user-dispatch \
+    --exec-validation-helper "$HELPER" \
+    --root "$SMOKE_DIR/root" \
+    --scratch "$SMOKE_DIR/scratch" \
+    --panel-port 0 \
+    /bin/hello)"
+  printf '%s\n' "$OUT"
+  case "$OUT" in
+    *"IDROID_HOST_KERNEL_MACHO_OK pid=100"*)
+      echo "[OK] Live arm64e Mach-O guest executed end-to-end on Linux x86_64 host kernel."
+      ;;
+    *)
+      echo "idroid-x86: unexpected smoke output" >&2
+      exit 1
+      ;;
+  esac
+}
+
+cmd_session_start() {
+  require_bins
+  GUEST_ROOT=""
+  PANEL_PORT=27042
+  WEB_PORT=8080
+  PROGRAM="/sbin/launchd"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --root) GUEST_ROOT="$2"; shift 2 ;;
+      --panel-port) PANEL_PORT="$2"; shift 2 ;;
+      --web-port) WEB_PORT="$2"; shift 2 ;;
+      --program) PROGRAM="$2"; shift 2 ;;
+      *) echo "idroid-x86 session start: unknown arg $1" >&2; exit 2 ;;
+    esac
+  done
+  if [ -z "$GUEST_ROOT" ] || [ ! -d "$GUEST_ROOT" ]; then
+    echo "idroid-x86 session start: --root DIR (on Linux ext4 filesystem) is required" >&2
+    exit 2
+  fi
+  mkdir -p "$STATE_DIR/scratch"
+  if [ -f "$STATE_DIR/ikernel.pid" ] && kill -0 "$(cat "$STATE_DIR/ikernel.pid")" 2>/dev/null; then
+    echo "Session already running (PID $(cat "$STATE_DIR/ikernel.pid"))"
+    exit 0
+  fi
+  nohup "$TRANSLATOR" -cpu max,pauth=off "$IKERNEL" \
+    --syscall-user-dispatch \
+    --exec-validation-helper "$HELPER" \
+    --root "$GUEST_ROOT" \
+    --scratch "$STATE_DIR/scratch" \
+    --panel-port "$PANEL_PORT" \
+    "$PROGRAM" >"$STATE_DIR/ikernel.log" 2>&1 &
+  echo $! >"$STATE_DIR/ikernel.pid"
+  echo "$PANEL_PORT" >"$STATE_DIR/panel.port"
+  echo "$WEB_PORT" >"$STATE_DIR/web.port"
+  if [ "$WEB_PORT" != "0" ] && [ -f "$ROOT/docker/web-panel.py" ]; then
+    nohup python3 "$ROOT/docker/web-panel.py" \
+      --panel-host 127.0.0.1 --panel-port "$PANEL_PORT" \
+      --listen-host 127.0.0.1 --listen-port "$WEB_PORT" >"$STATE_DIR/web-panel.log" 2>&1 &
+    echo $! >"$STATE_DIR/web-panel.pid"
+  fi
+  echo "Session:        RUNNING"
+  echo "ikernel PID:    $(cat "$STATE_DIR/ikernel.pid")"
+  echo "Panel TCP:      127.0.0.1:$PANEL_PORT"
+  [ "$WEB_PORT" != "0" ] && echo "Web UI:         http://127.0.0.1:$WEB_PORT"
+}
+
+cmd_status() {
+  if [ -f "$STATE_DIR/ikernel.pid" ] && kill -0 "$(cat "$STATE_DIR/ikernel.pid")" 2>/dev/null; then
+    echo "Session:        RUNNING"
+    echo "ikernel PID:    $(cat "$STATE_DIR/ikernel.pid")"
+    echo "Panel TCP:      127.0.0.1:$(cat "$STATE_DIR/panel.port" 2>/dev/null || echo 27042)"
+    if [ -f "$STATE_DIR/web-panel.pid" ] && kill -0 "$(cat "$STATE_DIR/web-panel.pid")" 2>/dev/null; then
+      echo "Web UI:         http://127.0.0.1:$(cat "$STATE_DIR/web.port" 2>/dev/null || echo 8080)"
+    fi
+  else
+    echo "Session:        STOPPED"
+  fi
+}
+
+cmd_show_ui() {
+  PANEL_PORT="$(cat "$STATE_DIR/panel.port" 2>/dev/null || echo 27042)"
+  WEB_PORT="$(cat "$STATE_DIR/web.port" 2>/dev/null || echo 8080)"
+  if [ "${1:-}" = "--web" ] || [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    echo "Open iDroid UI in browser: http://127.0.0.1:$WEB_PORT"
+    exit 0
+  fi
+  exec python3 "$ROOT/tools/panel.py" 127.0.0.1 "$PANEL_PORT"
+}
+
+cmd_session_stop() {
+  for pf in "$STATE_DIR/web-panel.pid" "$STATE_DIR/ikernel.pid"; do
+    if [ -f "$pf" ]; then
+      PID="$(cat "$pf")"
+      kill "$PID" 2>/dev/null || true
+      rm -f "$pf"
+    fi
+  done
+  echo "Session:        STOPPED"
+}
+
+case "${1:-}" in
+  smoke) shift; cmd_smoke "$@" ;;
+  status) cmd_status ;;
+  show-full-ui) shift; cmd_show_ui "$@" ;;
+  session)
+    shift
+    case "${1:-}" in
+      start) shift; cmd_session_start "$@" ;;
+      stop) cmd_session_stop ;;
+      *) echo "usage: $0 session {start|stop}" >&2; exit 2 ;;
+    esac
+    ;;
+  *)
+    echo "usage: $0 {smoke|status|show-full-ui|session start|session stop}" >&2
+    exit 2
+    ;;
+esac
