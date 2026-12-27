@@ -471,7 +471,9 @@ class Host {
     if (display) {
       window.mode_width = static_cast<uint16_t>(display->width());
       window.mode_height = static_cast<uint16_t>(display->height());
+#ifdef __ANDROID__
       rvg_android_set_native_window(display->window());
+#endif
       config.window = &window;
     }
     if (ram_size_) config.memory_map = &ram_map;
@@ -4003,7 +4005,7 @@ class Host {
       } else {
         const uint64_t request = 1;
         // Best effort. A full eventfd already has a request pending.
-        (void)write(placement_fd_, &request, sizeof request);
+        if (write(placement_fd_, &request, sizeof request) < 0) {}
       }
     }
     if (actual_ns && period_ns && g_frame_hint)

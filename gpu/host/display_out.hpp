@@ -12,10 +12,12 @@
 // run as the app's user carries the packets: `relay` is its command line, to which the number
 // of the inherited socket is appended.
 #pragma once
+#ifdef __ANDROID__
 #include <android/data_space.h>
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <media/NdkImageReader.h>
+#endif
 #include <reims_vgpu.h>
 
 #include <dlfcn.h>
@@ -53,6 +55,33 @@ class DisplayOut {
   // `say` writes a line of the host's log.
   explicit DisplayOut(void (*say)(const char* fmt, ...)) : say_(say) {}
 
+#ifndef __ANDROID__
+  bool start(uint32_t, uint32_t, const std::string&) {
+    say_("the display: Android AImageReader display output is unavailable on this host; frames go the panel link's way");
+    return false;
+  }
+  uint32_t width() const { return 0; }
+  uint32_t height() const { return 0; }
+  int64_t display_period_ns() const { return 0; }
+  bool showing() const { return true; }
+  bool wait_until_showing(std::chrono::milliseconds) { return true; }
+  void set_release_callback(DisplayPace::ReleaseFn, void*, DisplayPace::AdmitFn = nullptr) {}
+  using ShowingFn = void (*)(void* ctx, bool showing);
+  void set_showing_callback(ShowingFn, void*) {}
+  bool defer_release(uint64_t, uint64_t, uint64_t) { return false; }
+  void begin_unname(uint64_t) {}
+  void end_unname(uint64_t) {}
+  void note_presented(uint32_t, uint64_t = 0) {}
+  void forget_presented(uint32_t) {}
+  void note_drawn(uint32_t) {}
+  using Shown = idroid::gpulink::Shown;
+  int take_shown(Shown*, int, uint64_t, unsigned) { return 0; }
+  void hide() {}
+
+ private:
+  void (*say_)(const char* fmt, ...);
+};
+#else
   bool start(uint32_t width, uint32_t height, const std::string& relay) {
     width_ = width, height_ = height, relay_ = relay;
     const char* drv = getenv("IDROID_VULKAN_DRIVER_NAME");
@@ -718,3 +747,4 @@ class DisplayOut {
   uint32_t frames_ = 0, presented_ = 0, released_ = 0, dropped_ = 0, waited_ = 0, failures_ = 0;
   int panvk_polling_ = 0;
 };
+#endif

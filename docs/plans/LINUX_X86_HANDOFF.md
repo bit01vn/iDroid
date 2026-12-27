@@ -1,5 +1,27 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+> Chẩn đoán tiếp theo xác nhận **Preferences bị watchdog**: RunningBoard gọi
+> `terminate_with_payload(370, 0xa, 0x8badf00d, 0)`. Stack cho thấy luồng chính
+> chờ ulock/libdispatch trong khởi tạo UIKit và luồng khác chờ IPC
+> BoardServices/UIKitServices. Chưa xác định nguyên nhân khiến yêu cầu không
+> hoàn tất; chưa có bản sửa mở app được xác minh. Đã sửa C++ để log thường giữ
+> namespace/code thay vì chỉ “signal 9”, test native/ARM64 và build kernel qua,
+> nhưng chưa áp dụng kernel vào phiên đang chạy. Xem
+> [app-watchdog-diagnosis.md](app-watchdog-diagnosis.md). Mọi cấu hình log tạm đã
+> được khôi phục và viewer 8081 đang hiển thị Home.
+
+> Kiểm tra tiếp nối trên phiên chạy lúc 06:55–07:02 UTC cho thấy thông tin
+> “0 fault / mở app bình thường” bên dưới chưa đủ để kết luận trạng thái hiện tại.
+> Viewer mới xác nhận ban đầu là logo Apple, sau đó Home xuất hiện. Settings và
+> Files đều tạo tiến trình nhưng không hiện cửa sổ rồi bị RunningBoard kết thúc
+> bằng signal 9. Chưa xác định nguyên nhân render/watchdog/cache.
+>
+> Đã sửa đóng gói viewer ext4 (package Python, HTML, C++ library), thay file nguyên
+> tử và lỗi tùy chọn cache bị lệnh cuối ép về 16 MiB. Viewer phụ 8081, PID 54113,
+> đang chạy từ ext4 và báo `encoder=cpp`. Mặc định cache vẫn 16 MiB. Xem
+> [panel-runtime-packaging.md](panel-runtime-packaging.md) cho test, ảnh và sự cố
+> test staging đã được khôi phục. Phiên guest không khởi động lại trong lượt này.
+
 - **Branch:** `port/linux-x86` (tách từ `main`)
 - **Kiến trúc hiện tại:** Chạy trực tiếp `ikernel` (`arm64`) trên **host Linux `x86_64` kernel (Ubuntu 24.04 WSL 2)** thông qua patched `qemu-aarch64` (user-mode, **không cần ARM64 VM**) + Pre-thread native `x86_64` `exec-validation-helper`, đi kèm CLI kiểu Waydroid ([idroid-x86](../../scripts/idroid-x86)). Toàn bộ runtime binaries được tự động stage sang **WSL native ext4** (`~/.local/share/idroid-x86/runtime/bin`) để tránh hoàn toàn độ trễ 9P/DrvFs của `/mnt/c`.
 - **Chuẩn code:** `CodingPlan` Clean Architecture + SOLID (`audit_solid_and_completeness.py --strict --fail-on-warn`: 0 errors, 0 warnings), mọi commit có DCO `Signed-off-by:`.
@@ -19,7 +41,8 @@
 | **M6** | `fabc1af6` | Thêm [idroid-x86-ikernel](../../scripts/idroid-x86-ikernel) + `idroid-x86 init --ipsw`; fix QEMU 10.2.0 `plugins/core.c:292` bằng `--disable-plugins` và `-cpu max,pauth=off` | Cài IPSW `iPad14,1` (`24B156`) trong `1m16s` (chạy `/sbin/newfs_apfs` thật trong `1.225s`); boot `launchd` → `fsck` → 20+ daemons |
 | **M7** | `87198869` | Fix 2 root causes chặn boot GUI bằng 2 patch QEMU 10.2.0 ([qemu-10.2-process-vm-rw.patch](../../tools/linux_x86/patches/qemu-10.2-process-vm-rw.patch) + [qemu-10.2-dcz-64.patch](../../tools/linux_x86/patches/qemu-10.2-dcz-64.patch)) + 2 regression tests (`translated_process_vm_rw_test.c`, `translated_dcz_blocksize_test.c`) | **ZERO FAULTS** toàn hệ thống iPadOS 27.2.1; `backboardd` mở `127.0.0.1:27042` và đẩy live Home Screen **1488×2266** (1,463+ frames) lên `http://127.0.0.1:8080` |
 | **M8** | `ec1fcc50` | Đồng bộ `_COMM_PAGE_MEMORY_SIZE` (`0x038`) về `4 GiB` thật (`identity::physical_memory_bytes()`), thêm `device_memory::effective_pressure_kb`, và siết `-tb-size 16` (16 MiB TCG JIT cache/tiến trình) | `DEVICE_MEMORY_PROFILE_OK` + `smoke` PASS; RAM thực tế giảm từ **11.33 GiB** xuống **3.15–3.68 GiB** (swap `75 MiB`) |
-| **M9** | *(this commit)* | Tự động stage toàn bộ runtime binaries (`qemu-aarch64`, `ikernel`, `exec-validation-helper`, `fwprep`, `web-panel.py`) sang WSL native ext4 (`~/.local/share/idroid-x86/runtime/bin`, lệnh `idroid-x86 install-runtime`); fix jetsam level-0 thrashing trong `kernel/proc.cpp` (scale áp lực 4 GiB theo tỷ lệ host availability thay vì cộng gộp overhead JIT QEMU làm `avail_kb = 0` và giết `containermanagerd_system` / chặn mở app) | 100% tiến trình chạy từ `/home/bit01/.local/share/idroid-x86/runtime/bin`; **0 fault, 0 jetsam thrash**, Total PSS **3.68 GiB** (78 tiến trình), host WSL còn `11 GiB` available |
+| **M9** | `ae8b2f4b` | Tự động stage toàn bộ runtime binaries (`qemu-aarch64`, `ikernel`, `exec-validation-helper`, `fwprep`, `web-panel.py`) sang WSL native ext4 (`~/.local/share/idroid-x86/runtime/bin`, lệnh `idroid-x86 install-runtime`); fix jetsam level-0 thrashing trong `kernel/proc.cpp` (scale áp lực 4 GiB theo tỷ lệ host availability thay vì cộng gộp overhead JIT QEMU làm `avail_kb = 0` và giết `containermanagerd_system` / chặn mở app) | 100% tiến trình chạy từ `/home/bit01/.local/share/idroid-x86/runtime/bin`; **0 fault, 0 jetsam thrash**, Total PSS **3.68 GiB** (78 tiến trình), host WSL còn `11 GiB` available |
+| **M10** | *(this commit)* | Port & build host GPU stack cho Linux `x86_64`: `libreims_vgpu.so` (188M, fix sysroot `EGL` + `libdecor-0` cho `sdl3-sys`), `reims-vgpu-compile` (14M), và [gpu-host](../../gpu/host/gpu-host.cpp) (6.2M, tách `#ifdef __ANDROID__` khỏi [display_out.hpp](../../gpu/host/display_out.hpp)) qua [build-linux-gpu-host.sh](../../scripts/build-linux-gpu-host.sh) | `reims-device-direct` (`REIMS_CREATE status=0`) và `gpu-host -v --surface-ram 128` (`wire 3, region 1024 MiB, listening`) PASS trên `llvmpipe` (Vulkan 1.4.318). **Blocker còn lại để bật `--gpu` live:** (1) Mesa Dozen `dzn` (`GTX 1660 Ti`) hiện chỉ báo Vulkan `1.2.363` < floor `1.3` của `metal2vulkan-runtime`; (2) thiếu guest bundle `reims-graphics.bundle` (`arm64e` iOS Mach-O, cần Xcode/iOS SDK hoặc trích từ APK release) |
 
 ---
 

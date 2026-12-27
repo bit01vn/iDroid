@@ -27,7 +27,13 @@ sync_runtime_file() {
   mode="$3"
   [ -f "$src" ] || return 0
   if [ ! -f "$dst" ] || ! cmp -s "$src" "$dst" 2>/dev/null; then
-    install -m "$mode" "$src" "$dst"
+    staged_temporary="$(mktemp "$dst.XXXXXX")"
+    if install -m "$mode" "$src" "$staged_temporary" && mv -f "$staged_temporary" "$dst"; then
+      :
+    else
+      rm -f "$staged_temporary"
+      return 1
+    fi
   fi
 }
 
@@ -39,12 +45,15 @@ stage_native_runtime() {
       *) return 0 ;;
     esac
   fi
-  mkdir -p "$RUNTIME_DIR/bin"
+  mkdir -p "$RUNTIME_DIR/bin" "$RUNTIME_DIR/lib"
   sync_runtime_file "$TRANSLATOR" "$RUNTIME_DIR/bin/qemu-aarch64" 0755
   sync_runtime_file "$IKERNEL" "$RUNTIME_DIR/bin/ikernel" 0755
   sync_runtime_file "$HELPER" "$RUNTIME_DIR/bin/exec-validation-helper" 0755
   sync_runtime_file "$FWPREP" "$RUNTIME_DIR/bin/fwprep" 0755
-  sync_runtime_file "$ROOT/docker/web-panel.py" "$RUNTIME_DIR/bin/web-panel.py" 0644
+  sync_runtime_file "$ROOT/build/linux-gpu/host/bin/gpu-host" "$RUNTIME_DIR/bin/gpu-host" 0755
+  sync_runtime_file "$ROOT/build/linux-gpu/host/bin/reims-vgpu-compile" "$RUNTIME_DIR/bin/reims-vgpu-compile" 0755
+  sync_runtime_file "$ROOT/build/linux-gpu/host/lib/libreims_vgpu.so" "$RUNTIME_DIR/lib/libreims_vgpu.so" 0755
+  python3 "$ROOT/tools/linux_x86/panel_runtime.py" "$ROOT" "$RUNTIME_DIR"
   [ -x "$RUNTIME_DIR/bin/qemu-aarch64" ] && TRANSLATOR="$RUNTIME_DIR/bin/qemu-aarch64"
   [ -x "$RUNTIME_DIR/bin/ikernel" ] && IKERNEL="$RUNTIME_DIR/bin/ikernel"
   [ -x "$RUNTIME_DIR/bin/exec-validation-helper" ] && HELPER="$RUNTIME_DIR/bin/exec-validation-helper"
@@ -133,6 +142,9 @@ cmd_smoke() {
 }
 
 cmd_session_lifecycle() {
+  if [ -f "$RUNTIME_DIR/bin/idroid_web_panel/__init__.py" ]; then
+    export IDROID_SESSION_PANEL="$RUNTIME_DIR/bin/web-panel.py"
+  fi
   export IDROID_SESSION_TRANSLATOR="$TRANSLATOR"
   export IDROID_SESSION_IKERNEL="$IKERNEL"
   export IDROID_SESSION_HELPER="$HELPER"
@@ -167,7 +179,7 @@ case "${1:-}" in
   _session-run)
     shift
     stage_native_runtime 0
-    exec "$TRANSLATOR" -cpu max,pauth=off -tb-size 16 "$IKERNEL" \
+    exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
       --syscall-user-dispatch --exec-validation-helper "$HELPER" \
       --root "$1" --scratch "$2" --guest-env CA_DISABLE_ASYNCHRONOUS=1 \
       --panel-port "$3" "$4"
