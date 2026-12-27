@@ -4,6 +4,28 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Đồng bộ upstream vào branch `linux`
+
+- Đã tạo branch `linux` từ checkpoint `port/linux-x86` (`5f41acb8`).
+  Upstream dùng `main`, không có `master`; local `main` đã fast-forward tới
+  `e3aeb396`. Merge giữ lịch sử Linux riêng và đã xử lý đủ 7 conflict.
+  Remote đích là `fork` → `bit01vn/iDroid`; chỉ push branch `linux`.
+- Giữ Linux syscall dispatch/register adapters cùng pthread cancellation mới,
+  Android guards và GPU RPC/shared pool upstream. Dọn nhiễu CRLF/LF; giữ patch
+  dual-source cuối series và tăng runtime cache lên **2719** sau upstream 2718.
+- Đã qua: build kernel ARM64 + Mach-O smoke, 14 platform tests, pthread cancel
+  test bằng Clang, 121 Python tests, 2 Node scripts, fwprep test/vet/build,
+  58 GPU floor tests và kiểm tra lại cả hai GPU patch series. Hai fixture lỗi
+  thời điểm merge đã sửa và kiểm chứng lại; CodingPlan audit đều qua.
+- GPU-host syntax qua Clang. GCC `-Werror` còn vướng `class-memaccess` trong
+  header shared-memory mới; chưa coi default GPU-host build hoặc toàn bộ GPU
+  suite là xanh. Chưa build/deploy Rust GPU library mới hay restart guest.
+  Các số đo runtime bên dưới thuộc binary trước merge, không phải kết quả đo lại.
+- Đang hoàn tất commit merge; lần push đầu đang chờ credential GitHub được
+  nhận diện trong terminal của agent. Không push `main` hoặc ghi đè branch.
+- Chi tiết xung đột, kiểm thử, giới hạn và quy trình sync tiếp theo:
+  [LINUX_X86_BRANCH.md](LINUX_X86_BRANCH.md).
+
 ## Kết quả runtime thường sau commit 50382a65
 
 - Đã restart bằng launcher chính, không wrapper QEMU/GPU-host, không trace

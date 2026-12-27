@@ -443,14 +443,14 @@ func TestMalformedCacheHeader(t *testing.T) {
 		{"rebase chain link out of its mapping", func(b []byte) {
 			le.PutUint32(b[0x138:], 0x80)
 			le.PutUint32(b[0x13c:], 1)
-			le.PutUint64(b[0x80+8:], 0x100)   // mapping size
-			le.PutUint64(b[0x80+24:], 0x180)  // slide info offset
-			le.PutUint64(b[0x80+32:], 0x40)   // slide info size
-			le.PutUint32(b[0x180:], 5)        // version
-			le.PutUint32(b[0x180+4:], 0x100)  // page size
-			le.PutUint32(b[0x180+8:], 1)      // pages
-			le.PutUint16(b[0x180+24:], 0x20)  // first pointer inside the mapping
-			le.PutUint64(b[0x20:], 32<<52)    // next link 256 bytes past the mapping
+			le.PutUint64(b[0x80+8:], 0x100)  // mapping size
+			le.PutUint64(b[0x80+24:], 0x180) // slide info offset
+			le.PutUint64(b[0x80+32:], 0x40)  // slide info size
+			le.PutUint32(b[0x180:], 5)       // version
+			le.PutUint32(b[0x180+4:], 0x100) // page size
+			le.PutUint32(b[0x180+8:], 1)     // pages
+			le.PutUint16(b[0x180+24:], 0x20) // first pointer inside the mapping
+			le.PutUint64(b[0x20:], 32<<52)   // next link 256 bytes past the mapping
 		}},
 		{"slide info zero page size", func(b []byte) {
 			le.PutUint32(b[0x138:], 0x80)
@@ -470,8 +470,8 @@ func TestMalformedCacheHeader(t *testing.T) {
 			le.PutUint32(b[0x180:], 5)        // version
 			le.PutUint32(b[0x180+4:], 0x1000) // page size
 			le.PutUint32(b[0x180+8:], 1)      // pages
-			le.PutUint16(b[0x180+24:], 0x1F8) // a chain entry with 8 bytes...
-			le.PutUint64(b[0x1F8:], 1<<52)    // ...whose next is 8 bytes past the file
+			le.PutUint16(b[0x180+24:], 0x1F8) // chain entry occupies the final 8 bytes
+			le.PutUint64(b[0x1F8:], 1<<52)    // next entry points 8 bytes past the file
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1178,7 +1178,7 @@ func TestCPUOverlay(t *testing.T) {
 	codePatches = []codePatch{
 		{cpuSubcache: ".36", addr: 0x10040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x11110000}},
 		{cpuSubcache: ".17", padCPU: true, addr: 0x30040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x22220000}},
-		{cpuSubcache: ".28", cpuApp: true, addr: 0x40040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x33330000}},
+		{cpuSubcache: ".28", cpuApp: true, padCPU: true, addr: 0x40040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x33330000}},
 		{cpuSubcache: ".36", always: true, padCPU: true, addr: 0x10040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x44440000}},
 		{cpuSubcache: ".44", always: true, addr: 0x50040, sum: hex.EncodeToString(sum[:]), words: []uint32{0x55550000}},
 	}
@@ -1245,6 +1245,9 @@ func TestCPUOverlay(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, alwaysFile)); !os.IsNotExist(err) {
 		t.Fatal("stale always overlay remains")
 	}
+	// CPU app overlays are shared by the supported iOS phone and pad.
+	le.PutUint64(unchanged[0x40:], 0x40000)
+	write(main+".28", unchanged)
 	id, _ = hex.DecodeString(padCacheUUID)
 	copy(header[0x58:], id)
 	write(main, header)
@@ -1254,8 +1257,20 @@ func TestCPUOverlay(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || string(got) != "uuid "+padCacheUUID+"\n30040 22220000\nend\n" {
 		t.Fatalf("pad must only get shared targets: %q, %v", got, err)
 	}
+	if got, err := os.ReadFile(apps); err != nil || string(got) != "uuid "+padCacheUUID+"\n40040 33330000\nend\n" {
+		t.Fatalf("pad must get its verified CPU app patches: %q, %v", got, err)
+	}
+	le.PutUint64(b[0x40:], 0x40000)
+	write(main+".28", b)
+	if saveCPUOverlay(dir) == nil {
+		t.Fatal("accepted changed pad app code")
+	}
 	if _, err := os.Stat(apps); !os.IsNotExist(err) {
-		t.Fatal("app overlay written for pad UUID")
+		t.Fatal("stale pad CPU app overlay remains")
+	}
+	write(main+".28", unchanged)
+	if err := saveCPUOverlay(dir); err != nil {
+		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(filepath.Join(dir, alwaysFile)); err != nil || string(got) != "uuid "+padCacheUUID+"\n10040 44440000\nend\n" {
 		t.Fatalf("pad must get the always patches verified for it: %q, %v", got, err)
