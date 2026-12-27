@@ -1,5 +1,61 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Kế hoạch cải thiện độ mượt
+
+Xem [kế hoạch đo và tối ưu Linux x86](LINUX_X86_PERFORMANCE_PLAN.md).
+Đã đo trên host tại `a7caa90f` cùng working tree hiện tại. Trung vị encode
+C++ 4,283 ms, Pillow 16,292 ms. Probe mã lặp QEMU cho thấy cache 64 MiB có
+lợi khi chạy lại cùng khối mã, tăng PSS khoảng 18,5 MiB so với 16 MiB trong
+một tiến trình thử. Chưa có số đo tương tác guest. Phiên đang dừng, chưa đổi
+cache mặc định, kernel, runtime hay rootfs.
+
+**Mốc kế tiếp** — Kiểm tra đúng bản runtime và encoder đang nạp, đo Home
+với cache 16 MiB rồi tái hiện riêng việc mở Settings và Files. Ghi số liệu
+trước và sau mỗi thay đổi vào mục này.
+
+## Review Linux x86 tại `a7caa90f` và các thay đổi chưa commit
+
+- Tại thời điểm review, `./scripts/idroid-x86 status` báo **STOPPED**. Rootfs
+  `~/idroid-ipad/root` tồn tại nhưng thiếu `System/Library/Extensions/reims-graphics.bundle`.
+  Chưa xác minh Metal từ guest hay việc mở app trong lượt này.
+- Khi triển khai, cập nhật mục này sau mỗi mốc với thay đổi, lệnh kiểm thử,
+  kết quả và phần chưa xác minh. Ghi riêng kết quả trên host và trong guest.
+
+### Phát hiện khi review (chưa sửa mã)
+
+1. **P1 — Chọn sai driver có thể chặn GPU.** Với thư mục tạm chỉ chứa
+   `asahi_icd.json` và `lvp_icd.json` từ máy này, [bộ chọn ICD](../../tools/linux_x86/application/use_cases/select_linux_vulkan_icd_use_case.py#L104)
+   chọn Asahi theo tên và [session](../../tools/linux_x86/linux_session.py#L223)
+   ép `VK_ICD_FILENAMES` về một file. Kiểm tra riêng từng file bằng
+   `env -u DISPLAY -u WAYLAND_DISPLAY VK_ICD_FILENAMES="$file" vulkaninfo --summary`
+   cho thấy Asahi trả `ERROR_INITIALIZATION_FAILED`, LVP thấy llvmpipe.
+   Fallback M15 chỉ xét tên file. Cần test máy có nhiều ICD, xác minh thiết bị
+   thực trước khi ép driver và giữ lựa chọn tường minh của người dùng.
+2. **P2 — Viewer có thể thoát khi cài lại.** Trong thư mục tạm, stage với
+   `libidroid-panel-encoder.so` giả chứa ba byte `old`, rồi stage lại khi
+   nguồn đã bỏ thư viện. [PanelRuntime.stage](../../tools/linux_x86/panel_runtime.py#L32)
+   trả `None` cho encoder nhưng vẫn giữ file đích. [LinuxSession](../../tools/linux_x86/linux_session.py#L248)
+   truyền file này qua `--native-encoder`. Viewer thoát mã 1 với `file too short`.
+   Cần test nâng cấp từ bản có encoder sang bản chỉ dùng Pillow.
+3. **P2 — Thiếu 18 test trong lệnh build.** [Bước 5](../../scripts/build-linux-x86.sh#L42)
+   liệt kê thủ công, bỏ qua 15 test lifecycle và 3 test panel runtime.
+   Nên chạy đủ hai suite này trong build.
+
+### Kiểm chứng trên host
+
+- `PYTHONPATH=. python3 -m unittest $(find tests/host/linux_x86 -name 'test_*.py' | sort)` qua 46/46.
+- `ctest --test-dir build/linux-x86_64/platform-tests --output-on-failure` qua 14/14 trên binary có sẵn.
+- `python3 -m unittest scripts/test_{web_panel,web_panel_bridge,frame_encoder,native_panel_encoder,panel_receive}.py`
+  qua 23/23 khi chạy ngoài sandbox do socket bị chặn trong sandbox.
+  Hai test Node `test_web_panel_browser.js` và `test_web_panel_recovery.js` đều qua.
+- CodingPlan `audit_solid_and_completeness.py --target tools/linux_x86 --strict --fail-on-warn`
+  kiểm tra 29 file, 0 lỗi, 0 cảnh báo. Chưa build lại hoặc boot guest.
+- Trước khi commit, kiểm tra `git diff --ignore-space-at-eol --stat` và
+  `git status --short`. Nhiều file chỉ khác cuối dòng. Package
+  `docker/idroid_web_panel/` và các module ICD mới vẫn chưa được Git theo dõi.
+
+### Ghi nhận từ các phiên trước
+
 > Chẩn đoán tiếp theo xác nhận **Preferences bị watchdog**: RunningBoard gọi
 > `terminate_with_payload(370, 0xa, 0x8badf00d, 0)`. Stack cho thấy luồng chính
 > chờ ulock/libdispatch trong khởi tạo UIKit và luồng khác chờ IPC
@@ -25,11 +81,11 @@
 - **Branch:** `port/linux-x86` (tách từ `main`)
 - **Kiến trúc hiện tại:** Chạy trực tiếp `ikernel` (`arm64`) trên **host Linux `x86_64` kernel (Ubuntu 24.04 WSL 2)** thông qua patched `qemu-aarch64` (user-mode, **không cần ARM64 VM**) + Pre-thread native `x86_64` `exec-validation-helper`, đi kèm CLI kiểu Waydroid ([idroid-x86](../../scripts/idroid-x86)). Toàn bộ runtime binaries được tự động stage sang **WSL native ext4** (`~/.local/share/idroid-x86/runtime/bin`) để tránh hoàn toàn độ trễ 9P/DrvFs của `/mnt/c`.
 - **Chuẩn code:** `CodingPlan` Clean Architecture + SOLID (`audit_solid_and_completeness.py --strict --fail-on-warn`: 0 errors, 0 warnings), mọi commit có DCO `Signed-off-by:`.
-- **Trạng thái live mới nhất:** iPadOS `27.2.1` (`iPad14,1` / `24B156`) đã boot sạch **0 fault, 0 jetsam thrash** tới **Home Screen đầy đủ** (`1488×2266`, Clock/News/Weather widgets, FaceTime, Files, Reminders, Maps, Settings, Safari, Dock đầy đủ), RAM vật lý thực tế (Total PSS) **3.68 GiB** đúng ngân sách 4 GiB của iPad mini 6 thật (giảm từ `11.33 GiB` + `3.8 GiB` swap).
+- **Kết quả boot trước đây:** iPadOS `27.2.1` (`iPad14,1` / `24B156`) đã boot sạch **0 fault, 0 jetsam thrash** tới **Home Screen đầy đủ** (`1488×2266`, Clock/News/Weather widgets, FaceTime, Files, Reminders, Maps, Settings, Safari, Dock đầy đủ), RAM vật lý thực tế (Total PSS) **3.68 GiB** đúng ngân sách 4 GiB của iPad mini 6 thật (giảm từ `11.33 GiB` + `3.8 GiB` swap).
 
 ---
 
-## 1. Các mốc đã hoàn thành & commit sạch (`git log main..HEAD`)
+## 1. Các mốc triển khai (M15 chưa commit)
 
 | Mốc | Commit | Nội dung chính | Trạng thái kiểm chứng |
 | --- | --- | --- | --- |
@@ -46,7 +102,11 @@
 | **M11** | `3bd6cb1e` | Nối `--gpu` và `--surface-ram` vào [linux_session.py](../../tools/linux_x86/linux_session.py) + [idroid-x86](../../scripts/idroid-x86) (tự động launch/dừng `gpu-host`, chờ `gpu.sock`, truyền `--gpu` vào `ikernel`) | Session `--gpu` chạy live (`ikernel PID 378`, `gpu-host PID 376`, `encoder=cpp`, `connected: true`, `0` fault). **Ghi chú:** vẫn cần `reims-graphics.bundle` (`arm64e`) trong `/System/Library/Extensions/` của rootfs để guest Metal driver mở context tới `gpu-host` |
 | **M12** | `eeb59ce7` | Hạ trần `ondemand_pct` của `shed_levels()` từ `30%` xuống tối đa `18%` trong [proc.cpp](../../kernel/proc.cpp) + regression test trong [procmemorypressuretest.cpp](../../tests/host/procmemorypressuretest.cpp) | `procmemorypressuretest` PASS (`ondemand_pct=18 budget=0` ở `28%` RAM trống trên máy 4 GiB), hết vòng lặp jetsam giết widget/`MercuryPosterExtension` |
 | **M13** | `4fbfe072` | Dọn `scratch/.ikernel-shm` trong `stop()` và trước `start()` của [linux_session.py](../../tools/linux_x86/linux_session.py) | Tránh giữ `.ikernel-shm` cũ giữa các lần `session stop`/`start`; boot live `ikernel PID 6496` |
-| **M14** | *(this commit)* | Dọn toàn bộ tiến trình con `setsid()` gắn với `--scratch` của session trong `LinuxSession._terminate_scratch_processes()` ([linux_session.py](../../tools/linux_x86/linux_session.py)), bỏ gọi trùng `stage_native_runtime 0` trong `_session-run` ([idroid-x86](../../scripts/idroid-x86)), và thêm test [test_stop_terminates_setsid_descendants](../../tests/host/linux_x86/integration/test_session_lifecycle.py) | Fix dứt điểm `launchd` crash `BUG IN CLIENT OF LIBPLATFORM: asl fd already initialized` (`0x18c3a4268`) do `logd` mồ côi giữ `/var/run/syslog` sống qua các lần restart: `12/12` `test_session_lifecycle.py` PASS; live boot 25s `0` crash và `session stop` dọn sạch `0` process / `0` socket `syslog` |
+| **M14** | `2137ceb9` | Dọn toàn bộ tiến trình con `setsid()` gắn với `--scratch` của session trong `LinuxSession._terminate_scratch_processes()` ([linux_session.py](../../tools/linux_x86/linux_session.py)), bỏ gọi trùng `stage_native_runtime 0` trong `_session-run` ([idroid-x86](../../scripts/idroid-x86)), và thêm test [test_stop_terminates_setsid_descendants](../../tests/host/linux_x86/integration/test_session_lifecycle.py) | Fix dứt điểm `launchd` crash `BUG IN CLIENT OF LIBPLATFORM: asl fd already initialized` (`0x18c3a4268`) do `logd` mồ côi giữ `/var/run/syslog` sống qua các lần restart: `12/12` `test_session_lifecycle.py` PASS; live boot 25s `0` crash và `session stop` dọn sạch `0` process / `0` socket `syslog` |
+| **M15** | *(uncommitted)* | Thay hardcode `lvp_icd.json` trong [linux_session.py](../../tools/linux_x86/linux_session.py) bằng tầng chọn Vulkan ICD chuẩn SOLID (`VulkanIcdSelectionResult`, `VulkanIcdManifestCatalogPort`, `SelectLinuxVulkanIcdUseCase`, `FilesystemVulkanIcdManifestCatalogAdapter`) nối qua [linux_x86_micro_vm_container.py](../../tools/linux_x86/composition/linux_x86_micro_vm_container.py): tôn trọng `VK_ICD_FILENAMES` nếu set tay → ưu tiên `nvidia_icd.json` → hardware ICD khác → tự fallback `lvp_icd.json`. Sửa stub thiếu `ExecValidationService` trong [test_gpu_host_pidfd.py](../../tests/host/test_gpu_host_pidfd.py). Rebuild toàn bộ Linux `x86_64` + `arm64` + `gpu-host` + `vulkan-probe` + `exec-validation-helper` trên Ubuntu 24.04 native `ext4` (`/home/bit01/Documents/iDroid`) | `14/14` C++20 `platform-tests`, `46/46` `tests/host/linux_x86` Python tests, `12/12` `tests/host/test_gpu_*.py`, `./scripts/idroid-x86 smoke` (`IDROID_HOST_KERNEL_MACHO_OK pid=100`), và E2E `gpu-host` với `nvidia_icd.json` đều PASS. Sau reboot Ubuntu 24.04: NVIDIA GTX 1660 Ti (`595.112.07`, Vulkan `1.4.329`, `HARDWARE_TRANSFER_OK 0.129 ms`); `idroid-x86 install-runtime` OK; `idroid-x86 init` giải nén IPSW `iPad14,1` (`24B156`) vào `/home/bit01/idroid-ipad/root` trong **42s**; `session start --gpu` chạy live (`ikernel PID 6747`, `gpu-host PID 6745` đang giữ `77 MiB` VRAM trên GTX 1660 Ti qua `/usr/share/vulkan/icd.d/nvidia_icd.json`, `web-panel` `connected: true`, `encoder=cpp`). **Ghi chú:** vẫn cần `reims-graphics.bundle` (`arm64e`) trong `/home/bit01/idroid-ipad/root/System/Library/Extensions/` để guest Metal driver kết nối tới `gpu-host` |
+| **M16** | *(uncommitted)* | Fix lỗi thiếu CPU wallpaper/app fallback cho `iPad14,1` (`padCacheUUID = a9b5c49dec3a39079f126fb734da05a1`): (1) Trong [tools/fwprep/cache.go](../../tools/fwprep/cache.go), bật `padCPU: true` cho `+[PUIImageOnDiskFormat defaultFormat]` (`0x1B409055C`, dùng PNG thay ASTC để tránh nền wallpaper đen), 4 patch `QuartzCore` RGBA8 (`0x1843BA9B8`, `0x1843BA9D4`, `0x1846BCAD0`, `0x1846BCAEC`), và 4 patch `WeatherUI` (`0x204EF2CE0`, `0x204EB8A9C`, `0x2051E8F9C`, `0x2051E9018`), đồng thời xuất `idroid-cpu-apps` cho cả `padCacheUUID`; (2) Trong [kernel/loader.cpp](../../kernel/loader.cpp), đổi `needs_cpu_apps()` từ `identity::phone()` sang `identity::ios()`; (3) Thêm regression test `TestPadCPUOverlayIncludesWallpaperAndAppFallbacks` trong [tools/fwprep/cache_test.go](../../tools/fwprep/cache_test.go) | `TestPadCPUOverlayIncludesWallpaperAndAppFallbacks` RED → GREEN; `build-linux-x86.sh` (`14/14` C++20 + `28/28` Python + `fwprep` + `ikernel`) PASS; `fwprep job -root /home/bit01/idroid-ipad/root` xuất đủ `idroid-cpu` (6 words) và `idroid-cpu-apps` (7 words); live boot `ikernel` xác nhận áp dụng đủ cả `idroid-cpu`, `idroid-always` và `idroid-cpu-apps` |
+| **M17** | *(uncommitted)* | Fix lỗi `./scripts/idroid-x86 show-full-ui` gọi `tools/panel.py 127.0.0.1 27042` sai tham số (in docstring và thoát mã 1) trong [scripts/idroid-x86](../../scripts/idroid-x86): `cmd_show_ui()` luôn in `http://127.0.0.1:<web.port>` và tự mở trình duyệt qua `xdg-open` khi có `DISPLAY`/`WAYLAND_DISPLAY`; thêm regression test `test_show_full_ui_opens_web_url_instead_of_invalid_panel_args` trong [test_session_lifecycle.py](../../tests/host/linux_x86/integration/test_session_lifecycle.py) | `16/16` `test_session_lifecycle.py` PASS (RED → GREEN) |
+| **M18** | *(uncommitted)* | Triển khai [LINUX_X86_PERFORMANCE_PLAN.md](LINUX_X86_PERFORMANCE_PLAN.md) (P0a + P2 + Mục 4 CodingPlan): (1) Chạy benchmark P0a (`test_native_panel_encoder.py --benchmark`: Pillow `23.415 ms` vs C++ `4.698 ms`; `probe_translation_cache.py`: `16 MiB` ~`397 ms` / `41.9 MiB PSS`, `32 MiB` ~`422 ms` / `59.4 MiB PSS`, `64 MiB` lượt 2–3 giảm còn `9.4–10.0 ms` / `54.8 MiB PSS`); (2) Bổ sung `test_panel_runtime.py`, `test_session_lifecycle.py` và 3 bộ test đo hiệu năng mới vào bước 5 của [build-linux-x86.sh](../../scripts/build-linux-x86.sh); (3) Xây dựng module đo chuẩn SOLID (`PerformanceSample`, `PerformanceSampleSource`, `SummarizePerformanceRun`, `LinuxProcessSampleSource`) + `PanelBridge.metrics_snapshot()` (`GET /api/metrics`, giữ nguyên `/api/status`) + CLI [measure_linux_x86.py](../../scripts/measure_linux_x86.py) xuất `build/performance/<run>/{samples.jsonl,summary.json}`; (4) Đo A/B P2 trên `iPad14,1` (`16 MiB` vs `64 MiB`, `20` lần vuốt) | `build-linux-x86.sh`: `14/14` C++20 + `54/54` Python tests PASS; `test_web_panel_bridge.py` + `test_web_panel.py`: `15/15` PASS. **So sánh A/B P2 (`build/performance/`):** ở **`16 MiB`**, sau `150s` chỉ lên được `1` frame (chưa tới Home trong cửa sổ đo, `total_pss_mib=9,359 MiB`, `139` tiến trình); ở **`64 MiB`**, lên Home và xuất `24` frame trong `20s` vuốt (`frame_interval_ms` `p50=32.24 ms`, `p95=3511.83 ms`, `panel_encode_ms` `p50=8.86 ms`, `panel_recv_ms` `p50=6.48 ms`, `total_pss_mib=15,547 MiB`, `swap=0.00 MiB`, `PSI=0.00%`). **Quyết định:** Dùng `--translation-cache-mib 64` trên máy 31 GiB RAM (giữ mặc định `16 MiB` trong script cho máy RAM thấp); giới hạn còn lại là CPU rendering `backboardd` khi chưa có `reims-graphics.bundle` (`arm64e`) để chạy GPU NVIDIA |
 
 ---
 
@@ -83,6 +143,7 @@ Mọi patch áp dụng từ root của checkout QEMU `v10.2.0` (`698104725efad4b
 ### Lệnh chạy nhanh & kiểm thử (trong `wsl -d Ubuntu-24.04`)
 
 ```sh
+# Ubuntu native dùng /home/bit01/Documents/iDroid. Trên WSL dùng đường dẫn sau
 cd /mnt/c/Users/bit01/Documents/Projects/iDroid
 
 # Đồng bộ binaries mới build sang WSL native ext4 (~/.local/share/idroid-x86/runtime/bin)
@@ -106,13 +167,20 @@ curl -s http://127.0.0.1:8080/api/status
 
 ## 4. Vấn đề đã nhận diện & Việc cần làm tiếp theo
 
-### Ưu tiên 1: Nền Wallpaper đen & Mở App hệ thống (Settings, Files, Safari...)
-- **Nguyên nhân nền đen (wallpaper chưa hiện):** Hiện chạy CPU software renderer (chưa có Metal GPU). Trên `iPhone14,7`, `fwprep` tạo `idroid-cpu-apps` để vá `NeutrinoCore` (`-[NUDevice_iOS _newRendererWithOptions:error:]` → `NUSoftwareRenderer`) và `CoreImage` (`CI::SWContext`), nhưng `idroid-cpu-apps` mới có địa chỉ của `iPhone14,7` và `kernel/loader.cpp:118` (`needs_cpu_apps()`) hiện đang chỉ bật cho `identity::phone()`, chưa bật cho `iPad14,1`.
-  - **Hướng xử lý:** (a) bổ sung địa chỉ `iPad14,1` cho `NeutrinoCore` / `CoreImage` vào `tools/fwprep/cache.go` + mở `needs_cpu_apps()` cho `identity::ios()`, **hoặc** (b) port GPU pipeline (`gpu-host` + `metal2vulkan`, Ưu tiên 2) để render bằng Vulkan thật (hết hoàn toàn nền đen + tăng tốc UI & app).
-- **Mở app hệ thống & kiểm tra touch input:** Sau khi sửa jetsam level-0 thrashing ở M9 (trước đó `containermanagerd_system` và các app mới mở bị jetsam giết ngay lập tức), cần test tap trực tiếp vào Settings / Files / Safari trên `http://127.0.0.1:8080` và kiểm tra tọa độ touch (`web-panel.py` vs `1488×2266` / `idroid-x86` log) xem app đã mở được hay còn thiếu quyền/Metal.
-- **Boot bền vững không `--scratch`:** Dọn sạch `.ikernel-shm` trong `session stop` để lưu trạng thái migration & MobileGestalt giữa các lần reboot (không phải migrate 49 app lại từ đầu mỗi lần restart).
+### Ưu tiên 1 — Xác minh mở app và wallpaper
 
-### Ưu tiên 2: Port GPU Pipeline (`gpu-host` + `reims-vgpu` + `metal2vulkan`) sang Linux `x86_64`
-- Tách Android NDK (`AHardwareBuffer`, `ANativeWindow`, `NdkImageReader`) khỏi [display_out.hpp](../../gpu/host/display_out.hpp) và `gpu/host/frame_hint.hpp` theo [gpu.md](../contracts/gpu.md) (Clause G5 / G11).
-- **Giai đoạn 1 (Clause G5):** build `libreims_vgpu.so` + `gpu-host` target `x86_64-unknown-linux-gnu` với Shared Surface RAM (đẩy frame qua `panel_link` vào `web-panel.py` / `panel.py`).
-- **Giai đoạn 2 (Clause G11 — kiểu Waydroid):** thêm Linux Desktop Presenter dùng `VK_EXT_external_memory_dma_buf` + Wayland `zwp_linux_dmabuf_v1`.
+- Theo [chẩn đoán watchdog](app-watchdog-diagnosis.md), kiểm tra lại Settings và
+  Files với kernel có log namespace/code. Đối chiếu stack và IPC trước khi
+  watchdog kết thúc tiến trình. Xác nhận cửa sổ nhận touch và hiển thị nội dung.
+- Trong working tree, `needs_cpu_apps()` đã dùng `identity::ios()` và
+  `saveCPUOverlay()` đã ghi `cpuAppsFile` cho iPad. Kiểm tra overlay thực tế
+  trong rootfs và kết quả render wallpaper. Nguyên nhân nền đen vẫn chưa được xác nhận.
+- M13 và M14 đã xử lý dọn scratch và tiến trình con. Khi kiểm thử reboot,
+  kiểm tra trạng thái migration được giữ lại.
+
+### Ưu tiên 2 — Xác minh Metal trong guest
+
+- M10, M11 và M15 đã có kết quả phía host. Kiểm tra việc đóng gói
+  `reims-graphics.bundle` cho arm64e và xác nhận guest tạo context, gửi lệnh
+  tới `gpu-host` và hiển thị frame. Theo dõi riêng lỗi chọn ICD ở trên.
+- Presenter Wayland dùng DMA-BUF vẫn là bước sau theo [hợp đồng GPU](../contracts/gpu.md).

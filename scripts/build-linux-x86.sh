@@ -45,13 +45,21 @@ PYTHONPATH="$ROOT" python3 -m unittest \
   tests/host/linux_x86/unit/domain/test_qemu_command_specification.py \
   tests/host/linux_x86/unit/domain/test_substrate_probe_evaluation_report.py \
   tests/host/linux_x86/unit/domain/test_host_kernel_launch_configuration.py \
+  tests/host/linux_x86/unit/domain/test_vulkan_icd_selection_result.py \
+  tests/host/linux_x86/unit/domain/test_performance_sample.py \
   tests/host/linux_x86/unit/application/test_build_qemu_arm64_micro_vm_command_use_case.py \
   tests/host/linux_x86/unit/application/test_build_host_kernel_launch_command_use_case.py \
   tests/host/linux_x86/unit/application/test_evaluate_substrate_probe_output_use_case.py \
+  tests/host/linux_x86/unit/application/test_select_linux_vulkan_icd_use_case.py \
+  tests/host/linux_x86/unit/application/test_summarize_performance_run.py \
+  tests/host/linux_x86/integration/infrastructure/test_filesystem_vulkan_icd_manifest_catalog_adapter.py \
+  tests/host/linux_x86/integration/infrastructure/test_linux_process_sample_source.py \
   tests/host/linux_x86/integration/infrastructure/test_qemu_system_aarch64_command_builder_adapter.py \
   tests/host/linux_x86/integration/infrastructure/test_p0_probe_stdout_parser_adapter.py \
   tests/host/linux_x86/integration/infrastructure/test_synthetic_macho_fixture_writer_adapter.py \
   tests/host/linux_x86/integration/presentation/test_linux_x86_micro_vm_cli_controller.py \
-  tests/host/linux_x86/integration/composition/test_linux_x86_micro_vm_container.py -v
+  tests/host/linux_x86/integration/composition/test_linux_x86_micro_vm_container.py \
+  tests/host/linux_x86/integration/test_panel_runtime.py \
+  tests/host/linux_x86/integration/test_session_lifecycle.py -v
 
 echo "[OK] All Linux x86_64 + ARM64 MicroVM builds and tests passed."

@@ -1,0 +1,188 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Panel-link TCP transport, latest frame state, and serialized input delivery."""
+from collections import deque
+import socket
+import struct
+import threading
+import time
+from .frame_encoder import FrameEncoder
+
+FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
+MAX_FRAME_BYTES = 64 << 20  # Same bound as the reference tools/panel.py client.
+
+KEY_CODES = {
+    "power": (0x0C, 0x30),
+    "volup": (0x0C, 0xE9),
+    "voldown": (0x0C, 0xEA),
+    "home": (0x0C, 0x40),
+}
+
+
+def recv_exact(sock: socket.socket, n: int) -> bytearray:
+    buf = bytearray(n)
+    view = memoryview(buf)
+    offset = 0
+    while offset < n:
+        received = sock.recv_into(view[offset:], min(1 << 20, n - offset))
+        if not received:
+            raise EOFError("panel link closed")
+        offset += received
+    return buf
+
+
+class PanelBridge:
+    def __init__(self, host: str, port: int, encoder: FrameEncoder | None = None):
+        self.host = host
+        self.port = port
+        self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)
+        self.sock: socket.socket | None = None
+        self.send_lock = threading.Lock()
+        self.input_lock = threading.Lock()
+        self.connected = False
+        self.power = True
+        self.width = 0
+        self.height = 0
+        self.frames = 0
+        self.frame_revision = 0
+        self.jpeg: bytes | None = None
+        self.stopped = threading.Event()
+        self.encoder = encoder if encoder is not None else FrameEncoder()
+        self._last_frame_ns: int | None = None
+        self._frame_metrics: deque[dict[str, float | int]] = deque(maxlen=256)
+
+    def start(self) -> None:
+        t = threading.Thread(target=self._loop, daemon=True)
+        t.start()
+
+    def stop(self) -> None:
+        self.stopped.set()
+        with self.lock:
+            s = self.sock
+        if s is not None:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _loop(self) -> None:
+        while not self.stopped.is_set():
+            s = None
+            try:
+                s = socket.create_connection((self.host, self.port), timeout=5.0)
+                # As in tools/panel.py, send each contact edge immediately; do
+                # not let Nagle's algorithm batch small interactive samples.
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                s.settimeout(None)
+                with self.lock:
+                    self.sock = s
+                    self.connected = True
+                while True:
+                    magic, a, b, c = struct.unpack("<4I", recv_exact(s, 16))
+                    if magic == FRAME:
+                        if a == 0 or b == 0 or a * b * 4 > MAX_FRAME_BYTES:
+                            raise ValueError(f"invalid panel frame dimensions: {a}x{b}")
+                        recv_start_ns = time.monotonic_ns()
+                        rgba = recv_exact(s, a * b * 4)
+                        encode_start_ns = time.monotonic_ns()
+                        jpg = self.encoder.encode(a, b, rgba)
+                        done_ns = time.monotonic_ns()
+                        with self.cond:
+                            interval_ms = (
+                                (done_ns - self._last_frame_ns) / 1_000_000.0
+                                if self._last_frame_ns is not None
+                                else None
+                            )
+                            self._last_frame_ns = done_ns
+                            self.width = a
+                            self.height = b
+                            self.frames += 1
+                            self.frame_revision += 1
+                            self.jpeg = jpg
+                            entry: dict[str, float | int] = {
+                                "monotonic_ns": done_ns,
+                                "frame": self.frames,
+                                "recv_ms": (encode_start_ns - recv_start_ns) / 1_000_000.0,
+                                "encode_ms": (done_ns - encode_start_ns) / 1_000_000.0,
+                            }
+                            if interval_ms is not None:
+                                entry["frame_interval_ms"] = interval_ms
+                            self._frame_metrics.append(entry)
+                            self.cond.notify_all()
+                    elif magic == POWER:
+                        with self.lock:
+                            self.power = bool(a)
+                    else:
+                        # L10: unknown link records are fixed 16-byte headers. A
+                        # payload is only sent after an explicit client opt-in.
+                        tag = struct.pack("<I", magic)
+                        if tag[:1] != b"I" or not all(
+                            65 <= value <= 90 or 48 <= value <= 57 for value in tag[1:]
+                        ):
+                            raise ValueError("invalid panel record magic")
+            except Exception:
+                with self.cond:
+                    self.connected = False
+                    self.sock = None
+                    self.width = self.height = self.frames = 0
+                    self.jpeg = None
+                    self._last_frame_ns = None
+                    self.cond.notify_all()
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+                self.stopped.wait(1.0)
+
+    def metrics_snapshot(self) -> dict:
+        with self.lock:
+            return {
+                "connected": self.connected,
+                "frames": self.frames,
+                "encoder": getattr(self.encoder, "name", "pillow"),
+                "recent_frames": list(self._frame_metrics),
+            }
+
+    def send_raw(self, data: bytes) -> bool:
+        with self.lock:
+            s = self.sock
+        if s is None:
+            return False
+        try:
+            with self.send_lock:
+                s.sendall(data)
+            return True
+        except Exception:
+            return False
+
+    def _send_touch(self, phase: int, x: float, y: float, finger: int = 0) -> bool:
+        return self.send_raw(struct.pack("<IIIff", TOUCH, finger, phase, float(x), float(y)))
+
+    def touch(self, phase: int, x: float, y: float, finger: int = 0) -> bool:
+        with self.input_lock:
+            return self._send_touch(phase, x, y, finger)
+
+    def key(self, name: str) -> bool:
+        if name not in KEY_CODES:
+            return False
+        page, usage = KEY_CODES[name]
+        with self.input_lock:
+            ok = self.send_raw(struct.pack("<IIIII", KEY, page, usage, 1, 0))
+            if not ok:
+                return False
+            time.sleep(0.06)
+            return self.send_raw(struct.pack("<IIIII", KEY, page, usage, 0, 0))
+
+    def swipe(self, x0: float, y0: float, x1: float, y1: float, duration: float = 0.25) -> bool:
+        duration = max(0.02, min(float(duration), 5.0))
+        steps = max(2, int(duration * 60))
+        with self.input_lock:
+            if not self._send_touch(0, x0, y0):
+                return False
+            for i in range(1, steps + 1):
+                t = i / steps
+                time.sleep(duration / steps)
+                if not self._send_touch(1, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t):
+                    return False
+            return self._send_touch(2, x1, y1)
