@@ -127,6 +127,7 @@ HOST_TESTS="
   memwarmtest
   readaheadtest
   cputopotest
+  cputopodiscoverytest
   iosurfacetest
   surfaceexittest
   avcseektest
@@ -329,6 +330,7 @@ if [ -x "$CXX" ]; then
   link_test memwarmtest    tests/host/memwarmtest.cpp
   link_test readaheadtest  tests/host/readaheadtest.cpp
   link_test cputopotest    tests/host/cputopotest.cpp
+  link_test cputopodiscoverytest tests/host/cputopodiscoverytest.cpp
   link_test iosurfacetest  tests/host/iosurfacetest.cpp "$OBJ/iosurface.o"
   link_test surfaceexittest -Wl,--wrap=waitid -Wl,--wrap=waitpid -Wl,--wrap=wait4 tests/host/surfaceexittest.cpp "$OBJ/iosurface.o" "$OBJ/fileport.o" "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o" "$OBJ/sysv_sem.o" "$OBJ/sysv_shm.o"
   link_test avcseektest     tests/host/avcseektest.cpp
@@ -601,6 +603,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/cputopotest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/cputopotest.cpp -o build/host/cputopotest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/cputopodiscoverytest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/cputopodiscoverytest.cpp -o build/host/cputopodiscoverytest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/iosurfacetest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \

@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 
 #include "log.h"
 
@@ -237,15 +238,17 @@ inline void init() {
     return khz > 0 ? khz : 0;
   };
 
-  RawPolicy raw[16]{};
-  char pol_names[16][64]{};
+  // Linux may expose one cpufreq policy per logical CPU. Keep the whole
+  // partition so classification can validate coverage on larger hosts.
+  auto raw = std::make_unique<RawPolicy[]>(ncpu);
+  auto pol_names = std::make_unique<char[][64]>(ncpu);
   int nraw = 0;
   bool all_have_cpuinfo = true;
 
   DIR* dir = opendir("/sys/devices/system/cpu/cpufreq");
   if (dir) {
     while (dirent* e = readdir(dir)) {
-      if (strncmp(e->d_name, "policy", 6) != 0 || nraw >= 16) continue;
+      if (strncmp(e->d_name, "policy", 6) != 0 || nraw >= ncpu) continue;
       const size_t name_len = strlen(e->d_name);
       if (name_len >= sizeof pol_names[0]) continue;
       char path[320], buf[256];
@@ -282,10 +285,10 @@ inline void init() {
       raw[i].scaling_khz = read_policy_khz(pol_names[i], "scaling_max_freq");
   }
 
-  Policy policies[16]{};
-  const int npol = resolve_policy_freqs(ncpu, raw, nraw, policies, 16);
+  auto policies = std::make_unique<Policy[]>(ncpu);
+  const int npol = resolve_policy_freqs(ncpu, raw.get(), nraw, policies.get(), ncpu);
 
-  g_info = classify(ncpu, policies, npol, online_count > 0 ? &online_mask : nullptr);
+  g_info = classify(ncpu, policies.get(), npol, online_count > 0 ? &online_mask : nullptr);
   if (g_info.heterogeneous) {
     logf("ikernel: cpu_topo: %d CPUs (%d P, %d E)", g_info.total, g_info.p_cpus, g_info.e_cpus);
   } else {
