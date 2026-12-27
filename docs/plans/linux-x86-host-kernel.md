@@ -59,14 +59,20 @@ x86_64 WSL kernel. The native control for the Darwin trap test can be built and
 run on ARM64 Linux with the test executable's `--native` option.
 
 The [QEMU v10.2.0 patch](../../tools/linux_x86/patches/qemu-10.2-inclusive-syscall-dispatch.patch)
-adds inclusive syscall dispatch to its existing user-mode dispatcher. Apply it from
-the root of a separate QEMU v10.2.0 checkout, then configure and build the
-`aarch64-linux-user` target with `--disable-plugins` (QEMU 10.2.0's TCG plugin
+adds inclusive syscall dispatch to its existing user-mode dispatcher. Apply it
+together with [qemu-10.2-process-vm-rw.patch](../../tools/linux_x86/patches/qemu-10.2-process-vm-rw.patch)
+(`TARGET_NR_process_vm_readv`/`writev`, required by `ikernel`'s `memobj::make_entry`
+safe guest reads and cross-task `mach_vm_read`) and
+[qemu-10.2-dcz-64.patch](../../tools/linux_x86/patches/qemu-10.2-dcz-64.patch)
+(sets user-mode `-cpu max` `DC ZVA` blocksize to 64 bytes instead of 512 bytes so
+Apple `arm64e` `dyld`/`libsystem_platform` `bzero` never overruns adjacent stack
+slots) from the root of a separate QEMU v10.2.0 checkout, then configure and build
+the `aarch64-linux-user` target with `--disable-plugins` (QEMU 10.2.0's TCG plugin
 bookkeeping asserts in `plugins/core.c:292` when a forked guest child spawns a new
 pthread such as `ikernel`'s reaper thread) and run it with `-cpu max,pauth=off`
 (matching `fwprep install -nopauth`, since QEMU linux-user does not implement
-`PR_PAC_SET_ENABLED_KEYS`). The patch uses GPL-2.0-or-later to match the affected
-QEMU source files. On Ubuntu 24.04 WSL 2, the patched build passes the syscall
+`PR_PAC_SET_ENABLED_KEYS`, while keeping SME `tpidr2_el0` intact for glibc
+`pthread_exit` unwinding). On Ubuntu 24.04 WSL 2, the patched build passes the syscall
 test for all three execution contexts. It still rejects the shared clone call
 with `EINVAL`. That failure blocks the existing exec validation path used by
 `posix_spawn` and `execve`.

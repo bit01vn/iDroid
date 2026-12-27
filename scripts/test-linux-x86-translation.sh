@@ -16,7 +16,7 @@ esac
 translator=$(command -v "$1") || { echo "Cannot find translator: $1" >&2; exit 2; }
 workspace=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 temporary_directory=$(mktemp -d)
-trap 'rm -f -- "$temporary_directory/darwin-trap" "$temporary_directory/shared-clone" "$temporary_directory/private-files"; rmdir -- "$temporary_directory"' EXIT
+trap 'rm -f -- "$temporary_directory/darwin-trap" "$temporary_directory/shared-clone" "$temporary_directory/private-files" "$temporary_directory/process-vm-rw" "$temporary_directory/dcz-blocksize"; rmdir -- "$temporary_directory"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -28,6 +28,10 @@ test_directory=$workspace/tests/host/linux_x86
   "$test_directory/translated_shared_clone_test.c" -o "$temporary_directory/shared-clone"
 "$compiler" -std=c11 -O2 -static -pthread -Wall -Wextra -Werror \
   "$test_directory/translated_private_files_test.c" -o "$temporary_directory/private-files"
+"$compiler" -std=c11 -O2 -static -Wall -Wextra -Werror \
+  "$test_directory/translated_process_vm_rw_test.c" -o "$temporary_directory/process-vm-rw"
+"$compiler" -std=c11 -O2 -static -Wall -Wextra -Werror \
+  "$test_directory/translated_dcz_blocksize_test.c" -o "$temporary_directory/dcz-blocksize"
 
 status=0
 if ! timeout --verbose 30s "$translator" "$temporary_directory/darwin-trap" --translated; then
@@ -44,6 +48,14 @@ if ! timeout --verbose 30s "$translator" "$temporary_directory/shared-clone" --s
 fi
 if ! timeout --verbose 30s "$translator" "$temporary_directory/private-files"; then
   echo "Private-thread descriptor isolation check failed." >&2
+  status=1
+fi
+if ! timeout --verbose 30s "$translator" "$temporary_directory/process-vm-rw"; then
+  echo "Translated process_vm_readv/writev check failed." >&2
+  status=1
+fi
+if ! timeout --verbose 30s "$translator" -cpu max,pauth=off "$temporary_directory/dcz-blocksize"; then
+  echo "Translated 64-byte DC ZVA blocksize check failed." >&2
   status=1
 fi
 exit "$status"

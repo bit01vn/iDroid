@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+QEMU v10.2.0: implement TARGET_NR_process_vm_readv and TARGET_NR_process_vm_writev
+in linux-user so ikernel safe guest reads and cross-task mach_vm_read succeed.
+
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index 2060e56..393e89b 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -3124,6 +3124,69 @@ static void unlock_iovec(struct iovec *vec, abi_ulong target_addr,
+     g_free(vec);
+ }
+ 
++#if defined(TARGET_NR_process_vm_readv) || defined(TARGET_NR_process_vm_writev)
++static abi_long do_process_vm_rw(abi_long pid, abi_ulong lvec_addr, abi_ulong liovcnt,
++                                 abi_ulong rvec_addr, abi_ulong riovcnt, abi_ulong flags,
++                                 bool is_write)
++{
++    struct iovec *lvec = NULL;
++    struct iovec *rvec = NULL;
++    struct target_iovec *target_rvec = NULL;
++    abi_long ret = 0;
++
++    if (flags != 0 || liovcnt > IOV_MAX || riovcnt > IOV_MAX) {
++        return -TARGET_EINVAL;
++    }
++    if (liovcnt == 0 || riovcnt == 0) {
++        return 0;
++    }
++
++    lvec = lock_iovec(is_write ? VERIFY_READ : VERIFY_WRITE, lvec_addr, liovcnt, is_write ? 1 : 0);
++    if (lvec == NULL) {
++        return -host_to_target_errno(errno);
++    }
++
++    rvec = g_try_new0(struct iovec, riovcnt);
++    if (rvec == NULL) {
++        ret = -TARGET_ENOMEM;
++        goto out_unlock_local;
++    }
++
++    target_rvec = lock_user(VERIFY_READ, rvec_addr, riovcnt * sizeof(struct target_iovec), 1);
++    if (target_rvec == NULL) {
++        ret = -TARGET_EFAULT;
++        goto out_free_remote;
++    }
++
++    for (abi_ulong i = 0; i < riovcnt; i++) {
++        abi_ulong base = tswapal(target_rvec[i].iov_base);
++        abi_long len = tswapal(target_rvec[i].iov_len);
++        if (len < 0) {
++            ret = -TARGET_EINVAL;
++            goto out_unlock_remote;
++        }
++        rvec[i].iov_base = (void *)((uintptr_t)base + guest_base);
++        rvec[i].iov_len = (size_t)len;
++    }
++
++    if (is_write) {
++        ret = get_errno(process_vm_writev((pid_t)pid, lvec, (unsigned long)liovcnt,
++                                          rvec, (unsigned long)riovcnt, (unsigned long)flags));
++    } else {
++        ret = get_errno(process_vm_readv((pid_t)pid, lvec, (unsigned long)liovcnt,
++                                         rvec, (unsigned long)riovcnt, (unsigned long)flags));
++    }
++
++out_unlock_remote:
++    unlock_user(target_rvec, rvec_addr, 0);
++out_free_remote:
++    g_free(rvec);
++out_unlock_local:
++    unlock_iovec(lvec, lvec_addr, liovcnt, is_write ? 0 : 1);
++    return ret;
++}
++#endif
++
+ static inline int target_to_host_sock_type(int *type)
+ {
+     int host_type = 0;
+@@ -11590,6 +11661,14 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+             }
+         }
+         return ret;
++#ifdef TARGET_NR_process_vm_readv
++    case TARGET_NR_process_vm_readv:
++        return do_process_vm_rw(arg1, arg2, arg3, arg4, arg5, arg6, false);
++#endif
++#ifdef TARGET_NR_process_vm_writev
++    case TARGET_NR_process_vm_writev:
++        return do_process_vm_rw(arg1, arg2, arg3, arg4, arg5, arg6, true);
++#endif
+ #if defined(TARGET_NR_preadv)
+     case TARGET_NR_preadv:
+         {

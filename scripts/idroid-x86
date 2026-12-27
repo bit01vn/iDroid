@@ -105,6 +105,7 @@ cmd_session_start() {
     echo "idroid-x86 session start: --root DIR (on Linux ext4 filesystem) is required" >&2
     exit 2
   fi
+  rm -rf "$STATE_DIR/scratch"
   mkdir -p "$STATE_DIR/scratch"
   if [ -f "$STATE_DIR/ikernel.pid" ] && kill -0 "$(cat "$STATE_DIR/ikernel.pid")" 2>/dev/null; then
     echo "Session already running (PID $(cat "$STATE_DIR/ikernel.pid"))"

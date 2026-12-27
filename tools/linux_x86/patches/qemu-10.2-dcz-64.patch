@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+QEMU v10.2.0: set usermode -cpu max DC ZVA blocksize to 64 bytes (dcz_blocksize = 4)
+so Apple arm64e dyld/libsystem_platform bzero (>= 32 KiB) does not overwrite
+stack memory past the 64-byte boundary.
+
+diff --git a/target/arm/tcg/cpu64.c b/target/arm/tcg/cpu64.c
+index 6871956..b510dfe 100644
+--- a/target/arm/tcg/cpu64.c
++++ b/target/arm/tcg/cpu64.c
+@@ -1377,7 +1377,7 @@ void aarch64_max_tcg_initfn(Object *obj)
+      * blocksize since we don't have to follow what the hardware does.
+      */
+     cpu->ctr = 0x80038003; /* 32 byte I and D cacheline size, VIPT icache */
+-    cpu->dcz_blocksize = 7; /*  512 bytes */
++    cpu->dcz_blocksize = 4; /* 64 bytes: matches arm64e / Apple Silicon DC ZVA */
+ #endif
+     cpu->gm_blocksize = 6;  /*  256 bytes */
+ 
