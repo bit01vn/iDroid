@@ -48,6 +48,9 @@ bool probes_configured() { return false; }
 namespace vm {
 void mark(uint64_t, uint64_t, bool) {}
 }  // namespace vm
+namespace identity {
+uint64_t physical_memory_bytes() { return 4ull << 30; }
+}  // namespace identity
 }  // namespace idroid
 
 using namespace idroid;

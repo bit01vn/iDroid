@@ -11,7 +11,7 @@ TRANSLATOR="${IDROID_QEMU_AARCH64:-$ROOT/build/host-kernel-tools/qemu-user-build
 IKERNEL="${IDROID_IKERNEL:-$ROOT/build/linux-arm64/ikernel}"
 HELPER="${IDROID_EXEC_HELPER:-$ROOT/build/native-exec-validation/exec-validation-helper}"
 
-exec "$TRANSLATOR" -cpu max,pauth=off "$IKERNEL" \
+exec "$TRANSLATOR" -cpu max,pauth=off -tb-size 16 "$IKERNEL" \
   --syscall-user-dispatch \
   --exec-validation-helper "$HELPER" \
   "$@"

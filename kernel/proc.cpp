@@ -13,6 +13,7 @@
 #include "home_cores.h"
 #include "hostlink.h"
 #include "identity.h"
+#include "device_memory.h"
 #include "launch_boost.h"
 #include "panel_clients.h"
 #include "iokit.h"
@@ -2478,10 +2479,13 @@ namespace {
 // at work (dirty_control), and this looks and kills in one hold of it, so one that has said so
 // is not killed as an idle one. Returns whether it was killed.
 bool shed_picked(int32_t pid, pid_t host, int tier, long pct, const ShedLevels& levels,
-                 int64_t now, bool allow_idle_daemon = false) {
+                 int64_t now, int32_t selected_priority, bool allow_idle_daemon = false) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
   if (!p || p->exited || p->host_pid != host) return false;
+  // RunningBoard can promote a widget after candidate collection. Do not
+  // evict it using the lower priority captured by that stale selection.
+  if (p->memstat.current_effective_priority() > selected_priority) return false;
   int still = shed_tier(p->path, pct, levels, p->dirty.busy(now));
   if (still < 0 && allow_idle_daemon &&
       is_early_shed_idle_daemon(p->path, p->dirty, now, p->memstat)) {
@@ -2555,6 +2559,30 @@ void shed_under_pressure() {
     }
     fclose(f);
   }
+  const uint64_t guest_phys_bytes = identity::physical_memory_bytes();
+  if (total_kb > 0 && avail_kb >= 0 &&
+      guest_phys_bytes > 0 && guest_phys_bytes < static_cast<uint64_t>(total_kb) * 1024ull) {
+    pid_t pids[kMaxProcs];
+    int npids = 0;
+    {
+      shm::Hold h(g->lock);
+      for (const auto& p : g->procs) {
+        if (!p.used || p.exited || p.host_pid <= 0) continue;
+        pids[npids++] = p.host_pid;
+      }
+    }
+    uint64_t guest_used_bytes = 0;
+    for (int i = 0; i < npids; ++i) {
+      Memory m{};
+      if (memory(pids[i], m, /*want_vsize=*/false)) {
+        guest_used_bytes += m.anon + m.swap;
+      }
+    }
+    const auto eff = device_memory::effective_pressure_kb(
+        total_kb, avail_kb, guest_phys_bytes, static_cast<long>(guest_used_bytes / 1024ull));
+    total_kb = eff.total_kb;
+    avail_kb = eff.avail_kb;
+  }
   const auto pressure = memory_pressure().sample(total_kb, avail_kb);
   if (pressure.incomplete) {
     g->pressure.store(pressure);
@@ -2612,9 +2640,16 @@ void shed_under_pressure() {
     int32_t host;
     int tier;
     bool from_swap_policy;
-    int64_t stamp_ns;  // held_since_ns (susp_apps) or clean_at_ns (idle_cands)
+    union {
+      int64_t stamp_ns;  // held_since_ns (susp_apps) or clean_at_ns (idle_cands)
+      struct {
+        int32_t priority;
+        int selection_order;
+      } pressure;
+    };
     char path[256];
   };
+  static_assert(sizeof(Victim) == 280);  // unchanged: four kMaxProcs TLS arrays
   static thread_local Victim victims[kMaxProcs];
   static thread_local Victim susp_apps[kMaxProcs];
   static thread_local Victim susp_helpers[kMaxProcs];
@@ -2662,8 +2697,9 @@ void shed_under_pressure() {
         victims[n].pid = p.pid;
         victims[n].host = p.host_pid;
         victims[n].tier = tier;
+        victims[n].pressure.priority = p.memstat.current_effective_priority();
+        victims[n].pressure.selection_order = n;
         victims[n].from_swap_policy = from_swap_policy;
-        victims[n].stamp_ns = 0;
         snprintf(victims[n].path, sizeof victims[n].path, "%s", p.path);
         ++n;
       }
@@ -2745,6 +2781,14 @@ void shed_under_pressure() {
   shed_suspended_lru(susp_apps, nsusp, sp.keep_suspended_apps, /*helper=*/false);
 
   // 2. Shed extensions and idle daemons by tier.
+  // Respect the guest's effective jetsam bands within each existing tier.
+  // Keep the former process-table order for ties without allocating a
+  // stable_sort buffer while the host is under memory pressure.
+  std::sort(victims, victims + n, [](const Victim& a, const Victim& b) {
+    if (a.pressure.priority != b.pressure.priority)
+      return a.pressure.priority < b.pressure.priority;
+    return a.pressure.selection_order < b.pressure.selection_order;
+  });
   int swap_tier0_killed = 0;
   for (int tier = 0; tier <= 2 && (orig_killed < orig_budget || swap_killed < sp.swap_budget); ++tier) {
     for (int i = 0; i < n && (orig_killed < orig_budget || swap_killed < sp.swap_budget); ++i) {
@@ -2766,6 +2810,7 @@ void shed_under_pressure() {
       }
       if (!history.may_shed(victims[i].path, now, severe)) continue;
       if (!shed_picked(victims[i].pid, victims[i].host, tier, pct, levels, now,
+                       victims[i].pressure.priority,
                        victims[i].from_swap_policy && sp.shed_idle_daemons)) {
         continue;
       }
