@@ -544,6 +544,29 @@ int main() {
               "/Applications/Preferences.app/Preferences", false, false, false, true) ==
               launch_boost::ExecCluster::kDefault,
           "select_exec_cluster requires app spawn type under --p-cores-apps");
+    check(launch_boost::is_background_widget_extension(
+              "/Applications/Maps.app/PlugIns/GeneralMapsWidget.appex/GeneralMapsWidget") &&
+              launch_boost::is_background_widget_extension(
+                  "/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex/PhotosPosterProvider") &&
+              launch_boost::is_background_widget_extension(
+                  "/System/Library/ExtensionKit/Extensions/FamilyIntents.appex/FamilyIntents") &&
+              launch_boost::is_background_widget_extension(
+                  "/System/Library/CoreServices/WidgetRenderer_Default.app/WidgetRenderer_Default"),
+          "is_background_widget_extension matches widget, poster, intents .appex and WidgetRenderer_");
+    check(!launch_boost::is_background_widget_extension(
+              "/Applications/Files.app/PlugIns/FileProvider.appex/FileProvider") &&
+              !launch_boost::is_background_widget_extension(
+                  "/Applications/MobileNotes.app/PlugIns/NotesShareExtension.appex/NotesShareExtension") &&
+              !launch_boost::is_background_widget_extension("/Applications/MobileNotes.app/MobileNotes"),
+          "is_background_widget_extension leaves interactive extensions and foreground apps untouched");
+    check(launch_boost::select_exec_cluster(
+              "/Applications/Maps.app/PlugIns/GeneralMapsWidget.appex/GeneralMapsWidget", true,
+              false, false, true, true) == launch_boost::ExecCluster::kEfficiency,
+          "select_exec_cluster places widget extensions on E-cores when --e-cores-widgets is enabled");
+    check(launch_boost::select_exec_cluster(
+              "/Applications/Maps.app/PlugIns/GeneralMapsWidget.appex/GeneralMapsWidget", true,
+              true, false, true, true) == launch_boost::ExecCluster::kPerformance,
+          "select_exec_cluster lets explicit --p-cores override --e-cores-widgets");
 
     struct FakeAff {
       int64_t now = 1000000000LL;

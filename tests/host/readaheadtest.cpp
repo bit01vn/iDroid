@@ -243,6 +243,23 @@ int main() {
     w.begin(t0, 12ull << 20);
     check(w.claim(1ull << 20, t0 + ra::kLaunchWindowNs) == 0 && !w.active(t0 + ra::kLaunchWindowNs),
           "expired launch window stops prefetch");
+
+    ra::set_launch_window_ms(15000);
+    check(ra::g_launch_window_ns == 15000LL * 1000000LL, "set_launch_window_ms updates window");
+    w.begin(t0, 12ull << 20);
+    check(w.active(t0 + 10000LL * 1000000LL) &&
+              w.claim(1ull << 20, t0 + 10000LL * 1000000LL) == (1ull << 20),
+          "extended launch window allows prefetch at 10 s");
+    check(w.claim(1ull << 20, t0 + 15000LL * 1000000LL) == 0,
+          "extended launch window expires at configured deadline");
+    ra::set_launch_window_ms(999999);
+    check(ra::g_launch_window_ns == ra::kMaxLaunchWindowMs * 1000000LL,
+          "set_launch_window_ms clamps above kMaxLaunchWindowMs");
+    ra::set_launch_window_ms(0);
+    w.begin(t0, 12ull << 20);
+    check(!w.active(t0) && w.claim(1ull << 20, t0) == 0,
+          "zero launch window disables launch file prefetch");
+    ra::set_launch_window_ms(1500);
   }
 
   // 8. Live mincore() + MADV_WILLNEED + posix_fadvise() smoke test on a real temporary file

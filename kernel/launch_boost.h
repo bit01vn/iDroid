@@ -155,13 +155,31 @@ inline bool should_boost(const char* path, bool app) {
 
 enum class ExecCluster { kDefault, kPerformance, kEfficiency };
 
+// True for background widget, poster, and AppIntents extensions (.appex) as well
+// as WidgetRenderer_* helpers. Excludes interactive extensions such as keyboards,
+// share sheets, and FileProvider extensions.
+inline bool is_background_widget_extension(const char* path) {
+  if (!path || !*path) return false;
+  const std::string_view gp(path);
+  const size_t slash = gp.rfind('/');
+  const std::string_view base = slash == std::string_view::npos ? gp : gp.substr(slash + 1);
+  if (base.starts_with("WidgetRenderer_")) return true;
+  if (gp.find(".appex/") == std::string_view::npos) return false;
+  return base.find("Widget") != std::string_view::npos ||
+         base.find("Poster") != std::string_view::npos ||
+         base.find("Intents") != std::string_view::npos;
+}
+
 // Decides cluster affinity on exec(): explicit --p-cores wins, then explicit
-// --e-cores, then opt-in --p-cores-apps for user-facing foreground .app bundles.
+// --e-cores, then opt-in --p-cores-apps for user-facing foreground .app bundles,
+// then opt-in --e-cores-widgets for background widget/poster/intents extensions.
 inline ExecCluster select_exec_cluster(const char* path, bool app, bool p_matched,
-                                       bool e_matched, bool p_core_apps) {
+                                       bool e_matched, bool p_core_apps,
+                                       bool e_core_widgets = false) {
   if (p_matched) return ExecCluster::kPerformance;
   if (e_matched) return ExecCluster::kEfficiency;
   if (p_core_apps && should_boost(path, app)) return ExecCluster::kPerformance;
+  if (e_core_widgets && is_background_widget_extension(path)) return ExecCluster::kEfficiency;
   return ExecCluster::kDefault;
 }
 

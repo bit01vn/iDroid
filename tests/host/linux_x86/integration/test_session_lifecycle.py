@@ -319,6 +319,10 @@ class SessionLifecycleTest(unittest.TestCase):
         e_idx = args.index("--e-cores")
         self.assertIn("chronod", args[e_idx + 1])
         self.assertIn("--p-cores-apps", args)
+        self.assertIn("--e-cores-widgets", args)
+        self.assertIn("--launch-readahead-ms", args)
+        ra_idx = args.index("--launch-readahead-ms")
+        self.assertEqual(args[ra_idx + 1], "15000")
 
     def test_gpu_host_respects_p_core_opt_out_env(self):
         fake_gpu_host = self.directory / "fake-gpu-host-affinity"

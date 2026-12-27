@@ -31,7 +31,19 @@ inline constexpr uint64_t kMinLaunchFilePrefetch = 64ULL << 10; // 64 KiB min fi
 inline constexpr uint64_t kMaxLaunchFileSize = 32ULL << 20;     // skip >32 MiB data blobs
 inline constexpr uint64_t kMaxSingleFilePrefetch = 8ULL << 20;  // 8 MiB max per mapped file
 inline constexpr uint64_t kMaxLaunchFileBudget = 24ULL << 20;   // 24 MiB total launch file mmap
-inline constexpr int64_t kLaunchWindowNs = 1500LL * 1000000LL;  // 1.5 s launch window
+inline constexpr int64_t kLaunchWindowNs = 1500LL * 1000000LL;  // 1.5 s default launch window
+inline constexpr int64_t kMaxLaunchWindowMs = 60000;            // 60 s upper bound for --launch-readahead-ms
+inline int64_t g_launch_window_ns = kLaunchWindowNs;
+
+inline void set_launch_window_ms(int64_t ms) {
+  if (ms <= 0) {
+    g_launch_window_ns = 0;
+  } else if (ms > kMaxLaunchWindowMs) {
+    g_launch_window_ns = kMaxLaunchWindowMs * 1000000LL;
+  } else {
+    g_launch_window_ns = ms * 1000000LL;
+  }
+}
 
 inline constexpr uint64_t kMaxCachePrefetchBytes = 24ULL << 20; // 24 MiB cold shared cache
 inline constexpr uint64_t kMaxImageTextCold = 2ULL << 20;       // 2 MiB cold __TEXT per dylib
@@ -289,9 +301,14 @@ struct LaunchFileWindow {
     remaining_bytes.store(0, std::memory_order_relaxed);
   }
 
-  void begin(int64_t now_ns, uint64_t budget = kMaxLaunchFileBudget) {
+  void begin(int64_t now_ns, uint64_t budget = kMaxLaunchFileBudget,
+             int64_t window_ns = g_launch_window_ns) {
+    if (window_ns <= 0 || budget == 0) {
+      reset();
+      return;
+    }
     remaining_bytes.store(budget, std::memory_order_relaxed);
-    deadline_ns.store(now_ns + kLaunchWindowNs, std::memory_order_release);
+    deadline_ns.store(now_ns + window_ns, std::memory_order_release);
   }
 
   bool active(int64_t now_ns) const {

@@ -86,6 +86,7 @@ int g_nguest_env = 0;
 const char* g_p_core_programs = nullptr;
 const char* g_e_core_programs = nullptr;
 bool g_p_core_apps = false;
+bool g_e_core_widgets = false;
 bool g_packages_enabled = false;
 bool g_tweaks_enabled = false;
 const char* g_panel_env = nullptr;
@@ -605,7 +606,7 @@ bool only_matches(const char* gpath) {
 // in-process exec and a fork inherit it, so put the original mask back when
 // an unlisted helper (or a command started from Terminal) replaces the image.
 void exec_affinity(const char* path) {
-  if (!g_p_core_programs && !g_e_core_programs && !g_p_core_apps) return;
+  if (!g_p_core_programs && !g_e_core_programs && !g_p_core_apps && !g_e_core_widgets) return;
   static cpu_set_t original;
   static const cpu_set_t* active;
   const auto& topo = cpu_topo::info();
@@ -613,7 +614,7 @@ void exec_affinity(const char* path) {
   const bool p_matched = g_p_core_programs && program_matches(path, g_p_core_programs);
   const bool e_matched = g_e_core_programs && program_matches(path, g_e_core_programs);
   const auto cluster = launch_boost::select_exec_cluster(
-      path, spawned_as_app(), p_matched, e_matched, g_p_core_apps);
+      path, spawned_as_app(), p_matched, e_matched, g_p_core_apps, g_e_core_widgets);
   const cpu_set_t* selected =
       cluster == launch_boost::ExecCluster::kPerformance ? &topo.p_mask
       : cluster == launch_boost::ExecCluster::kEfficiency ? &topo.e_mask
