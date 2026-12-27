@@ -1,0 +1,227 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Owned Linux process lifecycle for the host-kernel CLI."""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+
+class LinuxSession:
+    """Serialize lifecycle changes and signal only identified session processes."""
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+        self.record = directory / "session.json"
+
+    @staticmethod
+    def identity(process_identifier: int):
+        try:
+            fields = Path(f"/proc/{process_identifier}/stat").read_text().rsplit(")", 1)[1].split()
+            if fields[0] in ("Z", "X"):
+                return None
+            return Path("/proc/sys/kernel/random/boot_id").read_text().strip() + ":" + fields[19]
+        except (OSError, IndexError):
+            return None
+
+    def load(self):
+        try:
+            state = json.loads(self.record.read_text())
+            return state if isinstance(state, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def alive(self, process):
+        return (isinstance(process, dict) and isinstance(process.get("pid"), int)
+                and process["pid"] > 1 and process.get("start") is not None
+                and self.identity(process["pid"]) == process["start"])
+
+    def launch(self, command, name, environment=None):
+        with (self.directory / f"{name}.log").open("w") as output:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output,
+                                       stderr=subprocess.STDOUT, start_new_session=True,
+                                       close_fds=True, env=environment)
+        return process, {"pid": process.pid, "start": self.identity(process.pid)}
+
+    def terminate(self, process):
+        if not self.alive(process):
+            return
+        # Each child is a session leader; never signal an inherited process group.
+        try:
+            if os.getpgid(process["pid"]) != process["pid"]:
+                return
+            os.killpg(process["pid"], signal.SIGTERM)
+            deadline = time.monotonic() + 2
+            while self.alive(process) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if self.alive(process):
+                os.killpg(process["pid"], signal.SIGKILL)
+        except ProcessLookupError:
+            return
+
+    def stop(self, state):
+        for name in ("web-panel", "ikernel", "gpu-host"):
+            self.terminate(state.get(name))
+            (self.directory / f"{name}.pid").unlink(missing_ok=True)
+        (self.directory / "gpu.sock").unlink(missing_ok=True)
+        self.record.unlink(missing_ok=True)
+
+    def status(self, state):
+        if not self.alive(state.get("ikernel")):
+            print("Session:        STOPPED")
+            return
+        print("Session:        RUNNING (process alive; guest readiness unverified)")
+        print(f"ikernel PID:    {state['ikernel']['pid']}")
+        if self.alive(state.get("gpu-host")):
+            print(f"gpu-host PID:   {state['gpu-host']['pid']}")
+        print(f"Panel TCP:      127.0.0.1:{state.get('panel_port', 'unknown')}")
+        if state.get("translation_cache_mib") is not None:
+            print(f"Translation cache: {state['translation_cache_mib']} MiB per process")
+        if self.alive(state.get("web-panel")):
+            print(f"Web UI:         http://127.0.0.1:{state.get('web_port', 'unknown')}")
+
+    def run(self, arguments):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with (self.directory / "session.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = self.load()
+            legacy = self.directory / "ikernel.pid"
+            legacy_alive = False
+            if not self.alive(state.get("ikernel")) and legacy.exists():
+                try:
+                    legacy_identifier = int(legacy.read_text())
+                    legacy_alive = legacy_identifier > 1 and self.identity(legacy_identifier) is not None
+                except ValueError:
+                    legacy_alive = False
+            if legacy_alive:
+                print("Session:        UNVERIFIED (live legacy PID; ownership unknown)")
+                if arguments.action == "status":
+                    return 0
+                raise RuntimeError("live legacy PID exists; inspect it manually; metadata preserved")
+            if arguments.action == "status":
+                self.status(state)
+                return 0
+            if arguments.action == "stop":
+                self.stop(state)
+                print("Session:        STOPPED")
+                return 0
+            if self.alive(state.get("ikernel")):
+                print("Session already running")
+                self.status(state)
+                return 0
+            # Legacy PID files cannot prove ownership. Refuse to overwrite a live one.
+            legacy = self.directory / "ikernel.pid"
+            if legacy.exists():
+                try:
+                    legacy_identifier = int(legacy.read_text())
+                except ValueError:
+                    legacy_identifier = 0
+                if legacy_identifier > 1 and self.identity(legacy_identifier):
+                    raise RuntimeError("unverified legacy PID exists; inspect it before starting")
+            if not arguments.root:
+                raise RuntimeError("--root must be an existing directory")
+            root = Path(arguments.root).resolve()
+            if not root.is_dir():
+                raise RuntimeError("--root must be an existing directory")
+            self.stop(state)
+            # Retain the existing scratch directory: it can hold persistent guest state.
+            scratch = self.directory / "scratch"
+            scratch.mkdir(exist_ok=True)
+            state = {"panel_port": arguments.panel_port, "web_port": arguments.web_port}
+            command = ["sh", str(Path(os.environ["IDROID_SESSION_REPOSITORY"]) / "scripts/idroid-x86"),
+                       "_session-run", str(root), str(scratch), str(arguments.panel_port),
+                       arguments.program]
+            environment = dict(os.environ)
+            if arguments.translation_cache_mib is not None:
+                environment["QEMU_TB_SIZE"] = str(arguments.translation_cache_mib)
+            state["translation_cache_mib"] = environment.get("QEMU_TB_SIZE", "16")
+            children = []
+            try:
+                if arguments.gpu:
+                    gpu_host = Path(os.environ.get("IDROID_SESSION_GPU_HOST", ""))
+                    if not gpu_host.is_file():
+                        raise RuntimeError(f"missing gpu-host executable: {gpu_host}")
+                    gpu_socket = self.directory / "gpu.sock"
+                    gpu_socket.unlink(missing_ok=True)
+                    gpu_env = dict(os.environ)
+                    gpu_env.setdefault("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/lvp_icd.json")
+                    gpu_cmd = [str(gpu_host), "--surface-ram", str(arguments.surface_ram), str(gpu_socket)]
+                    gpu_child, state["gpu-host"] = self.launch(gpu_cmd, "gpu-host", gpu_env)
+                    children.append(gpu_child)
+                    sock_deadline = time.monotonic() + 5.0
+                    while time.monotonic() < sock_deadline:
+                        if gpu_child.poll() is not None:
+                            raise RuntimeError("gpu-host exited during startup; inspect gpu-host.log")
+                        if gpu_socket.exists():
+                            break
+                        time.sleep(0.05)
+                    if not gpu_socket.exists():
+                        raise RuntimeError("timed out waiting for gpu-host socket")
+                    environment["IDROID_GPU_SOCKET"] = str(gpu_socket)
+                child, state["ikernel"] = self.launch(command, "ikernel", environment)
+                children.append(child)
+                panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(
+                    Path(os.environ["IDROID_SESSION_REPOSITORY"]) / "docker/web-panel.py")))
+                if arguments.web_port and panel.is_file():
+                    panel_command = [sys.executable, str(panel), "--panel-host", "127.0.0.1",
+                                     "--panel-port", str(arguments.panel_port), "--listen-host", "127.0.0.1",
+                                     "--listen-port", str(arguments.web_port)]
+                    native = panel.parent / "libidroid-panel-encoder.so"
+                    if native.is_file():
+                        panel_command += ["--native-encoder", str(native)]
+                    child, state["web-panel"] = self.launch(
+                        panel_command, "web-panel")
+                    children.append(child)
+                deadline = time.monotonic() + 0.6
+                while time.monotonic() < deadline:
+                    if any(child.poll() is not None for child in children):
+                        raise RuntimeError("session process exited during startup; inspect session logs")
+                    time.sleep(0.05)
+                self.record.write_text(json.dumps(state))
+                for name in ("ikernel", "web-panel", "gpu-host"):
+                    if name in state:
+                        (self.directory / f"{name}.pid").write_text(str(state[name]["pid"]))
+                for name in ("panel", "web"):
+                    (self.directory / f"{name}.port").write_text(str(state[f"{name}_port"]))
+            except BaseException:
+                self.stop(state)
+                for child in children:
+                    child.wait(timeout=3)
+                raise
+            self.status(state)
+            return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("start", "stop", "status"))
+    parser.add_argument("--root", default="")
+    parser.add_argument("--panel-port", type=int, default=27042)
+    parser.add_argument("--web-port", type=int, default=8080)
+    parser.add_argument("--program", default="/sbin/launchd")
+    parser.add_argument("--translation-cache-mib", type=int,
+                        help="QEMU translation cache cap per process in MiB; smaller caches may retranslate more")
+    parser.add_argument("--gpu", action="store_true",
+                        help="start Linux gpu-host and pass --gpu SOCKET to ikernel")
+    parser.add_argument("--surface-ram", type=int, default=256,
+                        help="surface RAM size in MiB for gpu-host (default 256)")
+    arguments = parser.parse_args()
+    if arguments.translation_cache_mib is not None and not 1 <= arguments.translation_cache_mib <= 4294967295:
+        parser.error("--translation-cache-mib must be between 1 and 4294967295")
+    if not all(0 <= port <= 65535 for port in (arguments.panel_port, arguments.web_port)):
+        parser.error("ports must be between 0 and 65535")
+    try:
+        return LinuxSession(Path(os.environ["IDROID_X86_STATE"])).run(arguments)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"idroid-x86: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

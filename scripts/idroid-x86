@@ -148,6 +148,10 @@ cmd_session_lifecycle() {
   export IDROID_SESSION_TRANSLATOR="$TRANSLATOR"
   export IDROID_SESSION_IKERNEL="$IKERNEL"
   export IDROID_SESSION_HELPER="$HELPER"
+  export IDROID_SESSION_GPU_HOST="${IDROID_GPU_HOST:-$RUNTIME_DIR/bin/gpu-host}"
+  if [ ! -x "$IDROID_SESSION_GPU_HOST" ]; then
+    IDROID_SESSION_GPU_HOST="$ROOT/build/linux-gpu/host/bin/gpu-host"
+  fi
   export IDROID_SESSION_REPOSITORY="$ROOT"
   export IDROID_X86_STATE="$STATE_DIR"
   PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m tools.linux_x86.linux_session "$@"
@@ -179,6 +183,12 @@ case "${1:-}" in
   _session-run)
     shift
     stage_native_runtime 0
+    if [ -n "${IDROID_GPU_SOCKET:-}" ]; then
+      exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
+        --syscall-user-dispatch --exec-validation-helper "$HELPER" \
+        --root "$1" --scratch "$2" --gpu "$IDROID_GPU_SOCKET" \
+        --panel-port "$3" "$4"
+    fi
     exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
       --syscall-user-dispatch --exec-validation-helper "$HELPER" \
       --root "$1" --scratch "$2" --guest-env CA_DISABLE_ASYNCHRONOUS=1 \
