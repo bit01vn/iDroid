@@ -4,6 +4,20 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Phép thử compatibility env trên Linux GPU
+
+- Chỉ thêm CA_DISABLE_COMPRESSED_CG_IMAGES=1 qua wrapper QEMU chẩn đoán,
+  kernel 287713 / gpu-host 287711; xác minh flag trong cmdline launchd.
+  Vẫn có ASTC4x4LDR 1488×2266 bị từ chối, InvalidResource và màn hình app
+  đen trong lần mở Files. Cờ này một mình không đủ; chưa đưa vào production.
+- Log/state/ảnh lần thử ở build/performance/current-error/no-compressed-guest.
+  Người dùng cũng thao tác trong phiên này, vì vậy không dùng làm benchmark
+  latency hoặc khẳng định đã lặp đúng hoàn toàn kịch bản đóng Files ban đầu.
+- Đã boot tiếp kernel 295758 / gpu-host 295755 với 8 compatibility env CA/RB
+  từ scripts/boot-gpu.sh qua wrapper riêng trong build, giữ các biến khác
+  như phiên trước. Chưa thêm gpu-not cameracaptured để không gộp thay đổi
+  camera vào phép thử. Đây vẫn là thử cấu hình, chưa phải bản sửa đã xác nhận.
+
 ## Tái hiện đóng Files dưới Vulkan validation
 
 - Guest chẩn đoán kernel 281844 / gpu-host 281840, surface RAM 256 MiB,
