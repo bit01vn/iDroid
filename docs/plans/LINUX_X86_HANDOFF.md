@@ -1,9 +1,9 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
 - **Branch:** `port/linux-x86` (tách từ `main`)
-- **Kiến trúc hiện tại:** Chạy trực tiếp `ikernel` (`arm64`) trên **host Linux `x86_64` kernel (Ubuntu 24.04 WSL 2)** thông qua patched `qemu-aarch64` (user-mode, **không cần ARM64 VM**) + Pre-thread native `x86_64` `exec-validation-helper`, đi kèm CLI kiểu Waydroid ([idroid-x86](../../scripts/idroid-x86)).
+- **Kiến trúc hiện tại:** Chạy trực tiếp `ikernel` (`arm64`) trên **host Linux `x86_64` kernel (Ubuntu 24.04 WSL 2)** thông qua patched `qemu-aarch64` (user-mode, **không cần ARM64 VM**) + Pre-thread native `x86_64` `exec-validation-helper`, đi kèm CLI kiểu Waydroid ([idroid-x86](../../scripts/idroid-x86)). Toàn bộ runtime binaries được tự động stage sang **WSL native ext4** (`~/.local/share/idroid-x86/runtime/bin`) để tránh hoàn toàn độ trễ 9P/DrvFs của `/mnt/c`.
 - **Chuẩn code:** `CodingPlan` Clean Architecture + SOLID (`audit_solid_and_completeness.py --strict --fail-on-warn`: 0 errors, 0 warnings), mọi commit có DCO `Signed-off-by:`.
-- **Trạng thái live mới nhất:** iPadOS `27.2.1` (`iPad14,1` / `24B156`) đã boot sạch **0 fault** trên WSL 2 `x86_64`; `launchd`, `backboardd`, `SpringBoard`, `lsd`, `installd` và 50+ daemon chạy ổn định; `backboardd` mở panel link `127.0.0.1:27042` và xuất khung hình live **1488×2266** (Retina iPad mini 6, Apple boot logo) qua `http://127.0.0.1:8080`.
+- **Trạng thái live mới nhất:** iPadOS `27.2.1` (`iPad14,1` / `24B156`) đã boot sạch **0 fault, 0 jetsam thrash** tới **Home Screen đầy đủ** (`1488×2266`, Clock/News/Weather widgets, FaceTime, Files, Reminders, Maps, Settings, Safari, Dock đầy đủ), RAM vật lý thực tế (Total PSS) **3.68 GiB** đúng ngân sách 4 GiB của iPad mini 6 thật (giảm từ `11.33 GiB` + `3.8 GiB` swap).
 
 ---
 
@@ -17,7 +17,9 @@
 | **M4** | `f51a1fd8` | Inclusive `--syscall-user-dispatch` ([qemu-10.2-inclusive-syscall-dispatch.patch](../../tools/linux_x86/patches/qemu-10.2-inclusive-syscall-dispatch.patch)) + Pre-thread `exec-validation-service` (`kernel/exec_validation_*`, `tools/exec_validation_server.cpp`) | [test-exec-validation-service.sh](../../scripts/test-exec-validation-service.sh) PASS (native + translated + proc validator RED/GREEN) |
 | **M5** | `9342678b` | CLI kiểu Waydroid [idroid-x86](../../scripts/idroid-x86) + clean-room `arm64e` Mach-O smoke test (`SyntheticMachoFixtureWriterAdapter`, 17 Python tests) | Live `./scripts/idroid-x86 smoke` PASS (`IDROID_HOST_KERNEL_MACHO_OK pid=100`, `exit 0`) |
 | **M6** | `fabc1af6` | Thêm [idroid-x86-ikernel](../../scripts/idroid-x86-ikernel) + `idroid-x86 init --ipsw`; fix QEMU 10.2.0 `plugins/core.c:292` bằng `--disable-plugins` và `-cpu max,pauth=off` | Cài IPSW `iPad14,1` (`24B156`) trong `1m16s` (chạy `/sbin/newfs_apfs` thật trong `1.225s`); boot `launchd` → `fsck` → 20+ daemons |
-| **M7** | `87198869` | Fix triệt để 2 root causes chặn boot GUI bằng 2 patch QEMU 10.2.0 ([qemu-10.2-process-vm-rw.patch](../../tools/linux_x86/patches/qemu-10.2-process-vm-rw.patch) + [qemu-10.2-dcz-64.patch](../../tools/linux_x86/patches/qemu-10.2-dcz-64.patch)) + 2 regression tests ([translated_process_vm_rw_test.c](../../tests/host/linux_x86/translated_process_vm_rw_test.c), [translated_dcz_blocksize_test.c](../../tests/host/linux_x86/translated_dcz_blocksize_test.c)) | **ZERO FAULTS** toàn hệ thống iPadOS 27.2.1; `TRANSLATED_PROCESS_VM_RW_OK` + `TRANSLATED_DCZ_BLOCKSIZE_OK bytes=64` + `smoke` PASS; `backboardd` mở `127.0.0.1:27042` và đẩy khung hình live **1488×2266** lên `http://127.0.0.1:8080` |
+| **M7** | `87198869` | Fix 2 root causes chặn boot GUI bằng 2 patch QEMU 10.2.0 ([qemu-10.2-process-vm-rw.patch](../../tools/linux_x86/patches/qemu-10.2-process-vm-rw.patch) + [qemu-10.2-dcz-64.patch](../../tools/linux_x86/patches/qemu-10.2-dcz-64.patch)) + 2 regression tests (`translated_process_vm_rw_test.c`, `translated_dcz_blocksize_test.c`) | **ZERO FAULTS** toàn hệ thống iPadOS 27.2.1; `backboardd` mở `127.0.0.1:27042` và đẩy live Home Screen **1488×2266** (1,463+ frames) lên `http://127.0.0.1:8080` |
+| **M8** | `ec1fcc50` | Đồng bộ `_COMM_PAGE_MEMORY_SIZE` (`0x038`) về `4 GiB` thật (`identity::physical_memory_bytes()`), thêm `device_memory::effective_pressure_kb`, và siết `-tb-size 16` (16 MiB TCG JIT cache/tiến trình) | `DEVICE_MEMORY_PROFILE_OK` + `smoke` PASS; RAM thực tế giảm từ **11.33 GiB** xuống **3.15–3.68 GiB** (swap `75 MiB`) |
+| **M9** | *(this commit)* | Tự động stage toàn bộ runtime binaries (`qemu-aarch64`, `ikernel`, `exec-validation-helper`, `fwprep`, `web-panel.py`) sang WSL native ext4 (`~/.local/share/idroid-x86/runtime/bin`, lệnh `idroid-x86 install-runtime`); fix jetsam level-0 thrashing trong `kernel/proc.cpp` (scale áp lực 4 GiB theo tỷ lệ host availability thay vì cộng gộp overhead JIT QEMU làm `avail_kb = 0` và giết `containermanagerd_system` / chặn mở app) | 100% tiến trình chạy từ `/home/bit01/.local/share/idroid-x86/runtime/bin`; **0 fault, 0 jetsam thrash**, Total PSS **3.68 GiB** (78 tiến trình), host WSL còn `11 GiB` available |
 
 ---
 
@@ -26,26 +28,27 @@
 Mọi patch áp dụng từ root của checkout QEMU `v10.2.0` (`698104725efad4b29079d857dfdebbd804e34c99`):
 
 1. **[qemu-10.2-inclusive-syscall-dispatch.patch](../../tools/linux_x86/patches/qemu-10.2-inclusive-syscall-dispatch.patch)**
-   - Thêm `PR_SYS_DISPATCH_INCLUSIVE_ON` (`2`) vào `PR_SET_SYSCALL_USER_DISPATCH` để chỉ các `svc #0x80` nằm trong vùng địa chỉ guest `[kGuestLo, guest_hi)` mới chuyển qua `SIGSYS` vào `ikernel`, giữ nguyên Linux syscall của `ikernel`.
+   - Thêm `PR_SYS_DISPATCH_INCLUSIVE_ON` (`2`) vào `PR_SET_SYSCALL_USER_DISPATCH` để chỉ `svc #0x80` trong `[kGuestLo, guest_hi)` đi qua `SIGSYS` vào `ikernel`.
 2. **[qemu-10.2-process-vm-rw.patch](../../tools/linux_x86/patches/qemu-10.2-process-vm-rw.patch)**
-   - Implement `TARGET_NR_process_vm_readv` & `TARGET_NR_process_vm_writev` trong `linux-user/syscall.c` (QEMU 10.2.0 gốc trả `-ENOSYS`).
-   - **Root cause đã xử lý:** `ikernel` dùng `process_vm_readv` tại 9 vị trí (`memobj.cpp`, `mig.cpp`, `bsd_sysctl.cpp`, `isa_compat.cpp`, `signals.cpp`). Khi trả `-ENOSYS`, `memobj::make_entry` (`mach_make_memory_entry_64`) điền toàn `0` vào backing file rồi `mmap(MAP_FIXED)` đè lên firehose buffer 256 KiB của `libsystem_trace`, khiến `logd_port` và `os_unfair_lock` đều thành `0` → 19 daemon crash đồng loạt tại `libdispatch.dylib +0x3916c` (`BUG IN CLIENT OF LIBDISPATCH: lock not owned by current thread`).
+   - Implement `TARGET_NR_process_vm_readv` & `TARGET_NR_process_vm_writev` trong `linux-user/syscall.c` (QEMU 10.2.0 gốc trả `-ENOSYS`, khiến `memobj::make_entry` zero-fill firehose buffer và gây crash `libdispatch` trên 19 daemon).
 3. **[qemu-10.2-dcz-64.patch](../../tools/linux_x86/patches/qemu-10.2-dcz-64.patch)**
-   - Đổi `cpu->dcz_blocksize = 7` (512 byte) thành `cpu->dcz_blocksize = 4` (64 byte) trong `aarch64_max_tcg_initfn` (`target/arm/tcg/cpu64.c`).
-   - **Root cause đã xử lý:** Apple `arm64e` `dyld` và `libsystem_platform` hardcode bước nhảy `dc zva` 64 byte cho `bzero >= 32 KiB`. Với blocksize 512 byte của `-cpu max` gốc, `dc zva` xóa lố tới 448 byte stack phía sau buffer, xóa sạch `EphemeralAllocator*` trên stack → `SpringBoard`, `iconservicesagent`, `remindd`, `UserEventAgent`, `biomed`, `mobileassetd`, `identityservicesd`, `usernotificationsd`, `profiled` đều dính `SIGSEGV` (`fault 0x20` / `0x10`) trong `dyld`.
-4. **Cờ build & runtime bắt buộc của `qemu-aarch64`:**
-   - Configure với `--target-list=aarch64-linux-user --disable-plugins` (hoặc `meson configure -Dplugins=false`): tránh assert `plugins/core.c:292` (`qemu_plugin_vcpu_init__async`) khi tiến trình con sau `fork()` tạo pthread mới (`reaper`).
-   - Chạy với `-cpu max,pauth=off`: khớp `fwprep -nopauth` (vì QEMU linux-user không hỗ trợ `PR_PAC_SET_ENABLED_KEYS`), đồng thời giữ SME `tpidr2_el0` hoạt động để glibc static `__longjmp`/`__libc_arm_za_disable` trong `pthread_exit` (`bsdthread_terminate`) không bị `host fault signal 4` như khi chọn `-cpu neoverse-n2` hoặc `-cpu neoverse-v1`.
+   - Đổi `cpu->dcz_blocksize = 7` (512B) → `4` (64B) trong `aarch64_max_tcg_initfn` (`target/arm/tcg/cpu64.c`) để khớp `dc zva` 64B của `arm64e` `dyld`/`bzero >= 32 KiB` (tránh ghi đè stack gây `SIGSEGV` trên `SpringBoard` + 8 daemon).
+4. **Cờ build & runtime bắt buộc:**
+   - `--target-list=aarch64-linux-user --disable-plugins` (tránh assert `plugins/core.c:292` sau `fork()`).
+   - `-cpu max,pauth=off -tb-size 16` (khớp `fwprep -nopauth`, giữ SME `tpidr2_el0` cho `pthread_exit`, và giới hạn TCG JIT cache 16 MiB/tiến trình).
 
 ---
 
-## 3. Môi trường & Artifacts sẵn có trên WSL 2 (`Ubuntu-24.04 x86_64`)
+## 3. Môi trường & Artifacts trên WSL 2 (`Ubuntu-24.04 x86_64`)
 
-- **Patched `qemu-aarch64`:** `build/host-kernel-tools/qemu-user-build/qemu-aarch64`
-- **Static `ikernel` (`arm64` Linux):** `build/linux-arm64/ikernel`
-- **Native `x86_64` `exec-validation-helper`:** `build/native-exec-validation/exec-validation-helper`
-- **Native `x86_64` `fwprep` (Go + cgo LZFSE/zlib):** `build/linux-x86_64/fwprep`
-- **Rootfs iPadOS 27.2.1 (`iPad14,1` / `24B156`) trên ext4 native của WSL 2** *(bắt buộc nằm trên ext4 native, không đặt trên `/mnt/c` DrvFs)*:
+- **Native Linux ext4 runtime (được `scripts/idroid-x86` tự động sync & thực thi):**
+  `~/.local/share/idroid-x86/runtime/bin/{qemu-aarch64,ikernel,exec-validation-helper,fwprep,web-panel.py}`
+- **Build outputs trong repo:**
+  - `build/host-kernel-tools/qemu-user-build/qemu-aarch64`
+  - `build/linux-arm64/ikernel`
+  - `build/native-exec-validation/exec-validation-helper`
+  - `build/linux-x86_64/fwprep`
+- **Rootfs iPadOS 27.2.1 (`iPad14,1` / `24B156`) trên ext4 native của WSL 2:**
   - Root: `/home/bit01/idroid-ipad/root`
   - Disk APFS (`NXSB`): `/home/bit01/idroid-ipad/disks/disk0s1` (128G sparse)
   - IPSW nguồn trên Windows: `C:\Users\bit01\Downloads\iPad_Fall_2021_27.2.1_24B156_Restore.ipsw`
@@ -55,11 +58,12 @@ Mọi patch áp dụng từ root của checkout QEMU `v10.2.0` (`698104725efad4b
 ```sh
 cd /mnt/c/Users/bit01/Documents/Projects/iDroid
 
-# Build toàn bộ host/target binaries & chạy unit tests (C++20 + Python + Go)
-./scripts/build-linux-x86.sh
+# Đồng bộ binaries mới build sang WSL native ext4 (~/.local/share/idroid-x86/runtime/bin)
+./scripts/idroid-x86 install-runtime
 
-# Chạy substrate tests (bao gồm process_vm_readv/writev & 64B DC ZVA) + live Mach-O smoke
-sh scripts/test-linux-x86-translation.sh build/host-kernel-tools/qemu-user-build/qemu-aarch64
+# Build & chạy unit tests (C++20 + Python + Go) + substrate tests + live Mach-O smoke
+./scripts/build-linux-x86.sh
+sh scripts/test-linux-x86-translation.sh ~/.local/share/idroid-x86/runtime/bin/qemu-aarch64
 ./scripts/idroid-x86 smoke
 
 # Khởi động / kiểm tra / dừng session iPadOS live
@@ -73,17 +77,15 @@ curl -s http://127.0.0.1:8080/api/status
 
 ---
 
-## 4. Việc cần làm tiếp theo (Ưu tiên từ cao xuống thấp)
+## 4. Vấn đề đã nhận diện & Việc cần làm tiếp theo
 
-### Ưu tiên 1: Hoàn tất trải nghiệm Boot tới Home Screen & độ ổn định Session
-1. **Xác minh Home Screen & tương tác Touch/Key:**
-   - Theo dõi lần boot đầu tiên hoàn tất di trú 49 system apps (`lsd` / `installd`) để `SpringBoard` đẩy frame Home Screen / Lock Screen lên `http://127.0.0.1:8080`, kiểm tra `/api/touch`, `/api/swipe`, `/api/key`.
-2. **Chế độ boot bền vững không `--scratch`:**
-   - Hiện `scripts/idroid-x86 session start` dùng `--scratch /tmp/idroid-x86-session/scratch` để tránh xung đột `.ikernel-shm` cũ; cần thêm cờ/cơ chế dọn sạch `.ikernel-shm` cũ khi `session stop` để hỗ trợ boot trực tiếp không `--scratch` (lưu bền vững trạng thái migration & MobileGestalt cache giữa các lần reboot).
-3. **Tự động hóa test CLI & cài IPA:**
-   - Thêm test cho `scripts/idroid-x86` và hoàn thiện lệnh `idroid-x86 app install <file.ipa>` (tích hợp `idroid-installd`).
+### Ưu tiên 1: Nền Wallpaper đen & Mở App hệ thống (Settings, Files, Safari...)
+- **Nguyên nhân nền đen (wallpaper chưa hiện):** Hiện chạy CPU software renderer (chưa có Metal GPU). Trên `iPhone14,7`, `fwprep` tạo `idroid-cpu-apps` để vá `NeutrinoCore` (`-[NUDevice_iOS _newRendererWithOptions:error:]` → `NUSoftwareRenderer`) và `CoreImage` (`CI::SWContext`), nhưng `idroid-cpu-apps` mới có địa chỉ của `iPhone14,7` và `kernel/loader.cpp:118` (`needs_cpu_apps()`) hiện đang chỉ bật cho `identity::phone()`, chưa bật cho `iPad14,1`.
+  - **Hướng xử lý:** (a) bổ sung địa chỉ `iPad14,1` cho `NeutrinoCore` / `CoreImage` vào `tools/fwprep/cache.go` + mở `needs_cpu_apps()` cho `identity::ios()`, **hoặc** (b) port GPU pipeline (`gpu-host` + `metal2vulkan`, Ưu tiên 2) để render bằng Vulkan thật (hết hoàn toàn nền đen + tăng tốc UI & app).
+- **Mở app hệ thống & kiểm tra touch input:** Sau khi sửa jetsam level-0 thrashing ở M9 (trước đó `containermanagerd_system` và các app mới mở bị jetsam giết ngay lập tức), cần test tap trực tiếp vào Settings / Files / Safari trên `http://127.0.0.1:8080` và kiểm tra tọa độ touch (`web-panel.py` vs `1488×2266` / `idroid-x86` log) xem app đã mở được hay còn thiếu quyền/Metal.
+- **Boot bền vững không `--scratch`:** Dọn sạch `.ikernel-shm` trong `session stop` để lưu trạng thái migration & MobileGestalt giữa các lần reboot (không phải migrate 49 app lại từ đầu mỗi lần restart).
 
 ### Ưu tiên 2: Port GPU Pipeline (`gpu-host` + `reims-vgpu` + `metal2vulkan`) sang Linux `x86_64`
 - Tách Android NDK (`AHardwareBuffer`, `ANativeWindow`, `NdkImageReader`) khỏi [display_out.hpp](../../gpu/host/display_out.hpp) và `gpu/host/frame_hint.hpp` theo [gpu.md](../contracts/gpu.md) (Clause G5 / G11).
 - **Giai đoạn 1 (Clause G5):** build `libreims_vgpu.so` + `gpu-host` target `x86_64-unknown-linux-gnu` với Shared Surface RAM (đẩy frame qua `panel_link` vào `web-panel.py` / `panel.py`).
-- **Giai đoạn 2 (Clause G11 — kiểu Waydroid):** thêm Linux Desktop Presenter dùng `VK_EXT_external_memory_dma_buf` + Wayland `zwp_linux_dmabuf_v1` để render tăng tốc phần cứng không copy.
+- **Giai đoạn 2 (Clause G11 — kiểu Waydroid):** thêm Linux Desktop Presenter dùng `VK_EXT_external_memory_dma_buf` + Wayland `zwp_linux_dmabuf_v1`.

@@ -2562,24 +2562,11 @@ void shed_under_pressure() {
   const uint64_t guest_phys_bytes = identity::physical_memory_bytes();
   if (total_kb > 0 && avail_kb >= 0 &&
       guest_phys_bytes > 0 && guest_phys_bytes < static_cast<uint64_t>(total_kb) * 1024ull) {
-    pid_t pids[kMaxProcs];
-    int npids = 0;
-    {
-      shm::Hold h(g->lock);
-      for (const auto& p : g->procs) {
-        if (!p.used || p.exited || p.host_pid <= 0) continue;
-        pids[npids++] = p.host_pid;
-      }
-    }
-    uint64_t guest_used_bytes = 0;
-    for (int i = 0; i < npids; ++i) {
-      Memory m{};
-      if (memory(pids[i], m, /*want_vsize=*/false)) {
-        guest_used_bytes += m.anon + m.swap;
-      }
-    }
-    const auto eff = device_memory::effective_pressure_kb(
-        total_kb, avail_kb, guest_phys_bytes, static_cast<long>(guest_used_bytes / 1024ull));
+    // Under translated execution (qemu-aarch64), per-process RssAnon includes host JIT/TCG
+    // overhead that is absent on real hardware; scale the advertised 4 GiB pressure window
+    // proportionally to host availability so jetsam tracks real pressure without starving
+    // system daemons or blocking app launches at level 0.
+    const auto eff = device_memory::effective_pressure_kb(total_kb, avail_kb, guest_phys_bytes, -1);
     total_kb = eff.total_kb;
     avail_kb = eff.avail_kb;
   }
