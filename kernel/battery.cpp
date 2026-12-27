@@ -122,6 +122,20 @@ void report(const Report& r) {
          r.plugged ? "external power" : "on battery", r.status, r.voltage, r.current, r.charge, r.cycles);
 }
 
+Report default_ac_charging_report() {
+  Report r{};
+  r.percent = 100;
+  r.status = kStatusCharging;
+  r.plugged = 1;
+  r.present = 1;
+  r.temperature = 250;
+  r.voltage = 4200;
+  r.current = 500;
+  r.charge = 5000;
+  r.cycles = 1;
+  return r;
+}
+
 bool current(Report* out, int64_t* full_charge) {
   shm::Hold hold(g_shared->lock);
   if (g_shared->generation.load(std::memory_order_relaxed) == 0) return false;

@@ -122,6 +122,7 @@ int main(int argc, char** argv) {
   const char* scratch = nullptr;
   const char* fold_volume = nullptr;
   const char* battery_socket = nullptr;
+  bool battery_ac = false;
   const char* torch_socket = nullptr;
   const char* wifi_socket = nullptr;
   int first_pid = -1;
@@ -200,6 +201,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--carplay")) g_carplay = true;
     else if (!strcmp(argv[i], "--carplay-bluetooth")) bluetooth::wireless_iap = true;
     else if (!strcmp(argv[i], "--battery-socket") && i + 1 < argc) battery_socket = argv[++i];
+    else if (!strcmp(argv[i], "--battery-ac")) battery_ac = true;
     else if (!strcmp(argv[i], "--touch-rotate") && i + 1 < argc) {
       const int deg = atoi(argv[++i]);
       if (deg == 0 || deg == 90 || deg == 180 || deg == 270) iokit::g_touch_rotate = deg;
@@ -398,6 +400,7 @@ int main(int argc, char** argv) {
   // connect and send their initial reports while IOKit, IPC, GPU, and VM initialize.
   const bool wait_battery = battery_socket && hostlink::serve_battery(battery_socket);
   if (wait_battery) battery::enable();
+  else if (battery_ac) battery::report(battery::default_ac_charging_report());
   const bool wait_wifi = wifi_socket && hostlink::serve_wifi(wifi_socket);
   if (torch_socket) hostlink::serve_torch(torch_socket);
   iokit::init();

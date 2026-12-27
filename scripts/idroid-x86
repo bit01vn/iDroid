@@ -190,12 +190,12 @@ case "${1:-}" in
     fi
     if [ -n "${IDROID_GPU_SOCKET:-}" ]; then
       exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
-        --syscall-user-dispatch --exec-validation-helper "$HELPER" \
+        --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
         --root "$1" --scratch "$2" --gpu "$IDROID_GPU_SOCKET" \
         --panel-port "$3" "$4"
     fi
     exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
-      --syscall-user-dispatch --exec-validation-helper "$HELPER" \
+      --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
       --root "$1" --scratch "$2" --guest-env CA_DISABLE_ASYNCHRONOUS=1 \
       --panel-port "$3" "$4"
     ;;

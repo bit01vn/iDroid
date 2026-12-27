@@ -40,6 +40,9 @@ bool wait_for_report_until(std::chrono::steady_clock::time_point deadline);
 // A new reading (the battery link's thread).
 void report(const Report& r);
 
+// Synthetic AC-powered 100% charging report for hosts without a hardware battery link.
+Report default_ac_charging_report();
+
 // The last reading; false before the first.
 bool current(Report* out, int64_t* full_charge);
 

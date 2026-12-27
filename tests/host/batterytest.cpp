@@ -469,12 +469,27 @@ void test_interest_errors_delivery_and_pruning() {
   close(result_pipe[0]);
 }
 
+void test_default_ac_charging_report() {
+  const battery::Report r = battery::default_ac_charging_report();
+  check(r.percent == 100, "default AC report is 100%");
+  check(r.status == battery::kStatusCharging, "default AC report is charging");
+  check(r.plugged != 0 && r.present != 0, "default AC report is plugged and present");
+  check(r.voltage > 0 && r.current > 0 && r.charge > 0, "default AC report has positive electrical readings");
+  battery::report(r);
+  battery::Report got{};
+  int64_t full = 0;
+  check(battery::current(&got, &full), "current() returns default AC report");
+  check(got.percent == 100 && got.status == battery::kStatusCharging && full == r.charge,
+        "current() preserves 100% charging state and full charge");
+}
+
 }  // namespace
 
 int main() {
   test_init_enable_and_wait();
   test_full_charge_edge_cases();
   test_interest_errors_delivery_and_pruning();
+  test_default_ac_charging_report();
 
   if (g_failures) {
     fprintf(stderr, "%d failed\n", g_failures);
