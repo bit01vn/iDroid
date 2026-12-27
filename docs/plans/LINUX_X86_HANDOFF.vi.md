@@ -10,6 +10,47 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Đặt E-core tổng quát cho widget (`--e-cores-widgets`) và cửa sổ readahead mở app (`--launch-readahead-ms`) (`21ed18c1`)
+
+- **Đặt toàn bộ `.appex` widget/poster/intents lên E-core (`--e-cores-widgets`)**:
+  - Kiểm tra thực tế cho thấy hơn 10 extension `.appex` widget/poster/intents vẫn
+    chạy trên `0-19` (tranh P-core lúc boot và lúc mở app) vì không nằm trong danh
+    sách cứng 8 mục `--e-cores` của `scripts/idroid-x86`.
+  - Thêm `launch_boost::is_background_widget_extension()` trong `kernel/launch_boost.h`
+    và cờ `--e-cores-widgets` trong `kernel/main.cpp`, `kernel/proc.h`, `kernel/proc.cpp`.
+    Khớp `WidgetRenderer_*` và các `.appex/` có tên chứa `Widget`, `Poster` hoặc
+    `Intents`, không ảnh hưởng extension tương tác (bàn phím, share sheet, FileProvider).
+    `--p-cores` và `--e-cores` tường minh vẫn có ưu tiên cao hơn.
+  - Thu gọn `IDROID_E_CORES` mặc định trong `scripts/idroid-x86` còn `chronod` và
+    bật `--e-cores-widgets`.
+- **Cấu hình cửa sổ readahead khi mở app (`--launch-readahead-ms`)**:
+  - `LaunchFileWindow` trong `kernel/readahead.h` trước đây cố định `1500 ms`
+    (`kLaunchWindowNs`), hết hạn trước khi cold launch dưới QEMU (10–17 s) kịp
+    `mmap` `Assets.car`, font và gói tài nguyên.
+  - Thêm `readahead::set_launch_window_ms()` (giới hạn `[0, 60000]` ms, giữ mặc
+    định `1500 ms` và trần ngân sách `24 MiB`) cùng cờ `--launch-readahead-ms`
+    trong `kernel/main.cpp`; `scripts/idroid-x86` đặt `IDROID_LAUNCH_READAHEAD_MS`
+    mặc định `15000`.
+- **Kiểm chứng**:
+  - `tests/host/cputopotest.cpp` (`g++ -std=c++20 -O2 -Wall -Wextra -Werror`):
+    PASS (4 test mới cho `is_background_widget_extension` / `select_exec_cluster`).
+  - `tests/host/readaheadtest.cpp` (`g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-unused-function`):
+    PASS (5 test mới cho cấu hình/kẹp biên/tắt cửa sổ readahead).
+  - `./scripts/build-linux-x86.sh`: PASS — 14/14 C++20 platform tests, `fwprep`
+    native, `ikernel` ARM64 tĩnh, `p0probe`, và 69/69 Python tests.
+  - Phiên GPU live (`ikernel` PID `408527`, `gpu-host` PID `408524`, NVIDIA ICD,
+    `GPU-host P-cores: 0-11`, cache/surface RAM 256 MiB, 1488×2266, encoder `cpp`):
+    - Xác nhận tự động đặt E-core (`12-19`) cho `CollectionsPoster`,
+      `MercuryPosterExtension`, `PhotosPosterProvider`, `FindMyWidgetItems`,
+      `HealthBalanceWidget`, `StocksWidget`, `WorldClockWidget` và `chronod`.
+    - Xác nhận đặt P-core (`0-11`) và render sạch (`dropped_frames=0`):
+      **Files** (`413594`, đổi frame đầu `202.9 ms`, ổn định `12.45 s`, `105` frames),
+      **Notes / MobileNotes** (`414041`, đổi frame đầu `203.0 ms`, ổn định `10.49 s`,
+      `97` frames), và **Files warm** (đổi frame đầu `203.0 ms`, ổn định `3.08 s`,
+      `73` frames; phiên đang chạy sống ở `605` frames trên cổng `8080`).
+- **Giới hạn**: Quan sát một lượt sau triển khai, chưa chạy cặp A/B đối xứng nên
+  không khẳng định phần trăm tăng tốc.
+
 ## Kiểm chứng trực tiếp trên guest cho `--p-cores-apps` và P-core của `gpu-host`
 
 - Đã stage `ikernel` và `fwprep` mới bằng `./scripts/idroid-x86 install-runtime`
