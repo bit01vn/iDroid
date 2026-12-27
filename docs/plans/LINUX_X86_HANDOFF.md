@@ -4,6 +4,28 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Bằng chứng mới trong phiên GPU chẩn đoán
+
+- Người dùng xác nhận vuốt đóng app nào cũng có thể bị. Khi người dùng tiếp
+  tục thao tác Cài đặt, đã ngừng gửi input tự động, chỉ ghi panel đọc-only.
+- Recorder 120 giây bắt thêm 3 frame lỗi sequence 2336/2341/2342, ~73% pixel
+  có xanh trội bất thường. Raw PNG/RGBA và metadata ở
+  `build/performance/current-error/repro/`. Cùng cấu hình GPU vừa reboot cũng
+  tái hiện, không phải JPEG cache giữ ảnh từ phiên cũ.
+- Log warn chỉ rõ ASTC4x4LDR format 204 texture 520×520 usage ShaderRead bị
+  runtime từ chối Conversion, rồi RefusedObjectNamed và command buffer
+  InvalidResource. Runtime hiện có decoder ASTC thuần trong translator nhưng
+  không tạo decoded twin cho texture không có ASTC native. Chưa chứng minh
+  lỗi ASTC này là nguyên nhân trực tiếp của corruption nền đa nhiệm.
+- Cảnh báo guest GPU address không giữ pin/no Shared pool cũng có mặt. Đây
+  là hạn chế đã mô tả trong code host, chưa đủ để quy lỗi; không thay giả
+  capability, Vulkan limits hay sửa shader theo tên.
+- Đang build/chạy test GPU tổng hợp có sẵn
+  every_device_orders_each_fetching_draw_after_the_draws_before_it trên NVIDIA,
+  m2v_gpu cfg, LLVM 18 và SPIRV tools riêng trong build. Không có Khronos
+  validation layer, test dùng tùy chọn UNVALIDATED=1 được dự án hỗ trợ và sẽ
+  báo rõ giới hạn. Chưa coi test đang build là đã pass hoặc RED của lỗi này.
+
 ## Chẩn đoán frame lỗi khi vuốt đóng ứng dụng
 
 - Commit viewer/handoff trước đó `f9e26b6f` đã tạo với DCO bit01
