@@ -4,6 +4,23 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Phép thử pool IOSurface và công cụ validation
+
+- Đã thử pool IOSurface 1024 MiB (mặc định của gpu-host) thay vì 256 MiB,
+  chỉ đổi biến dung lượng pool, cùng cache/NVIDIA/renderer/resolution.
+  Kernel 273071, gpu-host 273069. Ảnh surface1024/current.jpg vẫn vỡ nền đa
+  nhiệm với sọc/ô màu trong lúc đóng app. Không coi tăng pool là bản sửa,
+  chưa có bằng chứng hết pool 256 là nguyên nhân. Chưa đổi default sản phẩm.
+- Layer Ubuntu 1.3.275 đã được thử riêng dưới build. Nó báo không hiểu
+  Vulkan pNext/format mới, thông báo đổ stderr thay log helper mong đợi.
+  Vì vậy test exit=0 với layer cũ không được coi là chứng nhận validation
+  sạch. Không sửa test expectation hay tắt kiểm tra để làm xanh.
+- Endpoint tải SDK/kho LunarG trả HTTP 403 từ môi trường này. Đã chuyển sang
+  build nguồn Khronos tag vulkan-sdk-1.4.363.0, commit 15c64e73db67 (đúng
+  phiên bản tài liệu M2V), cùng known-good deps và Werror. Build riêng dưới
+  build/vulkan-validation, giới hạn 3 jobs, không cài hệ thống. Đang build,
+  chưa dùng layer cũ trên guest để quy lỗi theo các cảnh báo không tương thích.
+
 ## Kết quả test Vulkan độc lập
 
 - LLVM 18 không đọc được fixture `captures(none)`; đây là lỗi môi trường,
