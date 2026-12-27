@@ -1167,6 +1167,49 @@ int main() {
   }
 
   // Clean up.
+  // Virtual GPU bundle overlay: maps /System/Library/Extensions/reims-graphics.bundle outside root.
+  {
+    char bundle_dir[] = "/tmp/idroid-gpubundle-XXXXXX";
+    if (!mkdtemp(bundle_dir)) return 2;
+    char plist_host[path::kMax];
+    snprintf(plist_host, sizeof plist_host, "%s/Info.plist", bundle_dir);
+    int bfd = open(plist_host, O_CREAT | O_WRONLY, 0644);
+    if (bfd >= 0) close(bfd);
+    path::set_gpu_bundle(bundle_dir);
+
+    char resolved[path::kMax] = {};
+    char guest_out[path::kMax] = {};
+    char stripped[path::kMax] = {};
+    int rc = path::resolve("/System/Library/Extensions/reims-graphics.bundle/Info.plist",
+                           true, resolved, guest_out);
+    bool ok_gpu = rc == 0 && strcmp(resolved, plist_host) == 0 &&
+                  strcmp(guest_out, "/System/Library/Extensions/reims-graphics.bundle/Info.plist") == 0 &&
+                  path::strip_root(plist_host, stripped) &&
+                  strcmp(stripped, "/System/Library/Extensions/reims-graphics.bundle/Info.plist") == 0;
+    if (!ok_gpu) {
+      fprintf(stderr, "FAIL virtual gpu bundle resolve/strip_root (rc=%d resolved=%s guest=%s stripped=%s)\n",
+              rc, resolved, guest_out, stripped);
+      ++failures;
+    } else {
+      printf("ok virtual gpu bundle resolve/strip_root\n");
+    }
+
+    // Prefix boundary: a sibling name must still stay inside rootfs.
+    rc = path::resolve("/System/Library/Extensions/reims-graphics.bundle2/Info.plist",
+                       true, resolved, guest_out);
+    bool ok_sibling = rc == 0 && strncmp(resolved, path::root(), path::root_len()) == 0;
+    if (!ok_sibling) {
+      fprintf(stderr, "FAIL virtual gpu bundle sibling boundary (rc=%d resolved=%s)\n", rc, resolved);
+      ++failures;
+    } else {
+      printf("ok virtual gpu bundle sibling boundary\n");
+    }
+
+    path::set_gpu_bundle(nullptr);
+    unlink(plist_host);
+    rmdir(bundle_dir);
+  }
+
   at("/dir/file", p); unlink(p);
   at("/dir/sub", p); rmdir(p);
   at("/dir", p); rmdir(p);

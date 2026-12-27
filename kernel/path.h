@@ -102,9 +102,17 @@ inline bool has_nofollow_prefix(const char* guest) {
   return guest && strncmp(guest, "/.nofollow/", 11) == 0;
 }
 
+inline constexpr char kGpuBundleGuestPath[] = "/System/Library/Extensions/reims-graphics.bundle";
+inline constexpr size_t kGpuBundleGuestLen = sizeof(kGpuBundleGuestPath) - 1;
+
 void set_root(const char* host_root);
 const char* root();
 size_t root_len();
+// Virtual read-only overlay for reims-graphics.bundle outside rootfs so Metal can load
+// the driver without modifying the iOS/iPadOS root filesystem.
+void set_gpu_bundle(const char* host_dir);
+const char* gpu_bundle();
+size_t gpu_bundle_len();
 // Installs a cross-process shared generation counter for the system path cache (optional;
 // falls back to a process-local counter in standalone tests).
 void init_shared_cache_gen(std::atomic<uint32_t>* shared_gen);
@@ -117,10 +125,18 @@ void invalidate_sys_cache();
 // Invalidates the system path cache when a host-side guest mutation touches a cached iOS prefix.
 void maybe_invalidate_sys_cache_host(const char* host_path);
 
-// Strips root() from host_path when host_path is root() itself or a descendant under root()/.
+// Strips root() (or the virtual gpu_bundle() overlay) from host_path.
 inline bool strip_root(const char* host_path, char* guest_out) {
+  if (!host_path) return false;
+  const size_t bl = gpu_bundle_len();
+  if (bl && strncmp(host_path, gpu_bundle(), bl) == 0 &&
+      (host_path[bl] == '\0' || host_path[bl] == '/')) {
+    memcpy(guest_out, kGpuBundleGuestPath, kGpuBundleGuestLen);
+    strcpy(guest_out + kGpuBundleGuestLen, host_path + bl);
+    return true;
+  }
   const size_t rl = root_len();
-  if (!rl || !host_path || strncmp(host_path, root(), rl) != 0) return false;
+  if (!rl || strncmp(host_path, root(), rl) != 0) return false;
   if (rl == 1 && root()[0] == '/') {
     strcpy(guest_out, host_path);
     return true;

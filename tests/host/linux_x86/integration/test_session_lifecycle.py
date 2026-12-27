@@ -279,6 +279,26 @@ class SessionLifecycleTest(unittest.TestCase):
             time.sleep(0.02)
         self.assertEqual(opened_url.read_text(), "http://127.0.0.1:8080")
 
+    def test_gpu_bundle_directory_is_forwarded_to_ikernel_without_modifying_root(self):
+        bundle_dir = self.directory / "reims-graphics.bundle"
+        bundle_dir.mkdir()
+        (bundle_dir / "Info.plist").write_text("<plist/>")
+        captured_args = self.directory / "captured-ikernel-args"
+        self.translator.write_text(
+            '#!/bin/sh\n'
+            f'printf "%s\\n" "$@" > "{captured_args}"\n'
+            'exec sleep 60\n'
+        )
+        self.environment["IDROID_GPU_BUNDLE"] = str(bundle_dir)
+
+        result = self.command("session", "start", "--root", str(self.root), "--web-port", "0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args_text = captured_args.read_text()
+        self.assertIn("--gpu-bundle\n" + str(bundle_dir), args_text)
+        self.assertFalse(
+            (self.root / "System" / "Library" / "Extensions" / "reims-graphics.bundle").exists()
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

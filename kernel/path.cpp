@@ -34,6 +34,8 @@ namespace {
 char g_root[kMax];
 char g_shm[kMax + 32];
 size_t g_root_len;
+char g_gpu_bundle[kMax];
+size_t g_gpu_bundle_len;
 char g_cwd[kMax] = "/";
 // A thread's own working directory (__pthread_chdir, __pthread_fchdir), or empty: the
 // process's. Relative paths the thread names are taken from it while it has one.
@@ -57,6 +59,15 @@ void pop(char* p, size_t* len) {
 
 bool to_host(const char* guest, char* host) {
   size_t n = strlen(guest);
+  if (g_gpu_bundle_len > 0 && n >= kGpuBundleGuestLen &&
+      memcmp(guest, kGpuBundleGuestPath, kGpuBundleGuestLen) == 0 &&
+      (n == kGpuBundleGuestLen || guest[kGpuBundleGuestLen] == '/')) {
+    const size_t suffix_len = n - kGpuBundleGuestLen;
+    if (g_gpu_bundle_len + suffix_len + 1 > kMax) return false;
+    memcpy(host, g_gpu_bundle, g_gpu_bundle_len);
+    memcpy(host + g_gpu_bundle_len, guest + kGpuBundleGuestLen, suffix_len + 1);
+    return true;
+  }
   if (g_root_len + n + 1 > kMax) return false;
   memcpy(host, g_root, g_root_len);
   memcpy(host + g_root_len, guest, n + 1);
@@ -238,6 +249,27 @@ void maybe_invalidate_sys_cache_host(const char* host_path) {
 
 const char* root() { return g_root; }
 size_t root_len() { return g_root_len; }
+
+void set_gpu_bundle(const char* host_dir) {
+  if (!host_dir || !host_dir[0]) {
+    g_gpu_bundle[0] = 0;
+    g_gpu_bundle_len = 0;
+    invalidate_sys_cache();
+    return;
+  }
+  char abs[kMax];
+  const char* b = realpath(host_dir, abs) ? abs : host_dir;
+  size_t len = strlen(b);
+  while (len > 1 && b[len - 1] == '/') --len;
+  if (len >= kMax) len = kMax - 1;
+  memcpy(g_gpu_bundle, b, len);
+  g_gpu_bundle[len] = 0;
+  g_gpu_bundle_len = len;
+  invalidate_sys_cache();
+}
+
+const char* gpu_bundle() { return g_gpu_bundle; }
+size_t gpu_bundle_len() { return g_gpu_bundle_len; }
 
 void set_shm_parent(const char* dir) {
   char abs[kMax];

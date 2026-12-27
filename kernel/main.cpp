@@ -119,6 +119,7 @@ int main(int argc, char** argv) {
   const char* display = nullptr;
   const char* gpu_record = nullptr;
   const char* gpu_host = nullptr;
+  const char* gpu_bundle = nullptr;
   const char* scratch = nullptr;
   const char* fold_volume = nullptr;
   const char* battery_socket = nullptr;
@@ -246,6 +247,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--adaptive-phase")) iokit::g_adaptive_phase = true;
     else if (!strcmp(argv[i], "--no-frame-pace")) iokit::g_frame_pace = false;
     else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
+    else if (!strcmp(argv[i], "--gpu-bundle") && i + 1 < argc) gpu_bundle = argv[++i];
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
     else if (!strcmp(argv[i], "--gpu-only") && i + 1 < argc) gpu::allow_only(argv[++i]);
     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
@@ -298,6 +300,7 @@ int main(int argc, char** argv) {
   threads::qos_nice_init();
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
+  if (gpu_bundle) path::set_gpu_bundle(gpu_bundle);
   if (bluetooth::socket_path) {
     // Keep the idle VM fallback for other roots or a developer's own transport.
     const auto& model = identity::get();

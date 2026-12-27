@@ -152,6 +152,13 @@ cmd_session_lifecycle() {
   if [ ! -x "$IDROID_SESSION_GPU_HOST" ]; then
     IDROID_SESSION_GPU_HOST="$ROOT/build/linux-gpu/host/bin/gpu-host"
   fi
+  if [ -n "${IDROID_GPU_BUNDLE:-}" ] && [ -d "$IDROID_GPU_BUNDLE" ]; then
+    export IDROID_SESSION_GPU_BUNDLE="$IDROID_GPU_BUNDLE"
+  elif [ -d "$RUNTIME_DIR/reims-graphics.bundle" ]; then
+    export IDROID_SESSION_GPU_BUNDLE="$RUNTIME_DIR/reims-graphics.bundle"
+  elif [ -d "$ROOT/build/gpu/bundle/reims-graphics.bundle" ]; then
+    export IDROID_SESSION_GPU_BUNDLE="$ROOT/build/gpu/bundle/reims-graphics.bundle"
+  fi
   export IDROID_SESSION_REPOSITORY="$ROOT"
   export IDROID_X86_STATE="$STATE_DIR"
   PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m tools.linux_x86.linux_session "$@"
@@ -189,9 +196,23 @@ case "${1:-}" in
       stage_native_runtime 0
     fi
     if [ -n "${IDROID_GPU_SOCKET:-}" ]; then
+      if [ -n "${IDROID_SESSION_GPU_BUNDLE:-}" ] && [ -d "$IDROID_SESSION_GPU_BUNDLE" ]; then
+        exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
+          --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
+          --gpu-bundle "$IDROID_SESSION_GPU_BUNDLE" \
+          --root "$1" --scratch "$2" --gpu "$IDROID_GPU_SOCKET" \
+          --panel-port "$3" "$4"
+      fi
       exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
         --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
         --root "$1" --scratch "$2" --gpu "$IDROID_GPU_SOCKET" \
+        --panel-port "$3" "$4"
+    fi
+    if [ -n "${IDROID_SESSION_GPU_BUNDLE:-}" ] && [ -d "$IDROID_SESSION_GPU_BUNDLE" ]; then
+      exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
+        --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
+        --gpu-bundle "$IDROID_SESSION_GPU_BUNDLE" \
+        --root "$1" --scratch "$2" --guest-env CA_DISABLE_ASYNCHRONOUS=1 \
         --panel-port "$3" "$4"
     fi
     exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
