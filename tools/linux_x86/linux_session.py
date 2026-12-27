@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import subprocess
 import sys
 import time
@@ -70,6 +71,7 @@ class LinuxSession:
             self.terminate(state.get(name))
             (self.directory / f"{name}.pid").unlink(missing_ok=True)
         (self.directory / "gpu.sock").unlink(missing_ok=True)
+        shutil.rmtree(self.directory / "scratch" / ".ikernel-shm", ignore_errors=True)
         self.record.unlink(missing_ok=True)
 
     def status(self, state):
@@ -130,8 +132,9 @@ class LinuxSession:
             if not root.is_dir():
                 raise RuntimeError("--root must be an existing directory")
             self.stop(state)
-            # Retain the existing scratch directory: it can hold persistent guest state.
+            # Retain scratch root, but clear transient .ikernel-shm so launchd never sees stale ASL/arena state.
             scratch = self.directory / "scratch"
+            shutil.rmtree(scratch / ".ikernel-shm", ignore_errors=True)
             scratch.mkdir(exist_ok=True)
             state = {"panel_port": arguments.panel_port, "web_port": arguments.web_port}
             command = ["sh", str(Path(os.environ["IDROID_SESSION_REPOSITORY"]) / "scripts/idroid-x86"),
