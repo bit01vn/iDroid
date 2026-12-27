@@ -85,6 +85,35 @@
   "verification": {
     "reproduction_test_command": "python3 tests/host/linux_x86/integration/test_gpu_blur_startup.py",
     "full_regression_test_command": "python3 -c \"import pathlib,subprocess,sys; files=sorted(pathlib.Path('tests/host/linux_x86').rglob('test_*.py')); sys.exit(subprocess.call([sys.executable,'-m','unittest',*[str(p) for p in files]]))\"",
-    "static_check_command": "sh -n scripts/idroid-x86 && python3 -m py_compile tests/host/linux_x86/integration/test_gpu_blur_startup.py"
+    "static_check_command": "sh -n scripts/idroid-x86 && python3 -m py_compile tests/host/linux_x86/integration/test_gpu_blur_startup.py",
+    "live_check_summary": {
+      "production_commit": "50382a65",
+      "runtime_pids": {
+        "ikernel": 312573,
+        "gpu_host": 312569
+      },
+      "resolution": [
+        1488,
+        2266
+      ],
+      "diagnostic_wrappers": false,
+      "closing_apps_checked": [
+        "Files",
+        "Settings",
+        "Games"
+      ],
+      "raw_frames_during_final_close": 278,
+      "green_heuristic_captures": 0,
+      "home_trials_completed": 6,
+      "latency_proxy_ms": {
+        "p50": 291.4534265,
+        "p95": 318.724658
+      },
+      "limitations": [
+        "After-only timing; not a controlled speedup claim or input-to-photon measurement.",
+        "Cold launch, black cards, widget watchdogs and the instruction-level compute defect remain open.",
+        "61 Linux Python tests passed; three broader Vulkan surface tests still fail as recorded in the handoff."
+      ]
+    }
   }
 }

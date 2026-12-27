@@ -4,6 +4,54 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Kết quả runtime thường sau commit 50382a65
+
+- Đã restart bằng launcher chính, không wrapper QEMU/GPU-host, không trace
+  draws và không Vulkan validation layer. Kernel 312573 / gpu-host 312569;
+  cmdline xác nhận đủ 4 system-env; NVIDIA, cache/surface RAM 256 MiB,
+  1488×2266, encoder cpp. Guest vẫn đang chạy tại cổng web 8080.
+- Đóng Files và Settings mới mở, rồi Games từ đa nhiệm: ảnh nền vẫn mờ đúng,
+  chưa tái hiện nền xanh/sọc ở các thao tác này. Files và Settings có thumbnail
+  thật sau khi app render; Camera/Games cũ có lúc vẫn đen. Không coi các thẻ
+  đen hoặc toàn bộ lỗi đồ họa là đã xử lý.
+- Settings đen ở mẫu 10 s, hiện Cài đặt chung ở 30/60 s; PID Preferences
+  318364 giữ nguyên qua ba mốc. Sau đó vào được Giới thiệu. Không có
+  Preferences watchdog/0x8badf00d trong cửa sổ quan sát; vẫn có watchdog
+  ChronodWidgetExtension. Chưa kết luận lỗi Settings watchdog đã hết.
+- Có 2 lượt raw ban đầu 214/92 frame không thấy xanh trội, nhưng cửa sổ
+  chúng kết thúc trước thao tác đóng tương ứng; không dùng để chứng minh
+  thao tác đóng đã sạch. Lượt cuối khởi động recorder và đóng Games trong
+  cùng script: 278 frame/20 s, không frame nào vượt heuristic xanh; kiểm
+  timestamp xác nhận capture kéo dài qua thao tác đóng. Heuristic không
+  phát hiện mọi kiểu corruption. Ảnh sau đóng cũng được kiểm tra trực tiếp.
+- Phép đo Home đầu bị ngắt exit 143 sau 4 lượt, lưu riêng dữ liệu dở dang.
+  Đã chạy lại tách khỏi phiên lệnh, từ trang Home 2, đủ 6/6 lượt đổi ảnh và
+  ổn định lại. Proxy first-changed JPEG: p50 291.45 ms, p95 318.72 ms.
+  223 frame trong các cửa sổ 2 s đầu: encode p50/p95 4.37/7.72 ms,
+  queue 0.056/0.092 ms, receive-to-encode-done 4.43/7.77 ms; dropped
+  pending-frame delta 0. Frame interval p50/p95 20.21/114.71 ms, có cả idle
+  sau gesture nên không quy ra FPS animation hoặc input-to-photon.
+- Đây là số đo sau sửa, không có baseline đồng điều kiện để kết luận phần
+  trăm tăng tốc. Cold launch vẫn chậm, proxy phản hồi còn khoảng 0.3 s;
+  không gọi hệ thống đã mượt hoàn toàn. Không giảm resolution/hiệu ứng.
+- Toàn bộ evidence giữ trong
+  build/performance/current-error/deployed-render-blurs/, bộ đo hoàn tất ở
+  measured-pages/{page-trials.json,page-summary.json,measurement.log}.
+  Không đưa log/ảnh/raw/firmware vào git. 61 test Python Linux x86 và
+  CodingPlan Issue Fix Gate đã qua cho thay đổi launcher ở commit trên.
+
+### Bước tiếp theo có bằng chứng dẫn đường
+
+1. Đo chuỗi thời gian input của cùng gesture: panel-touch trong
+   kernel/hostlink.cpp, IDTM/mach_time_of và HID enqueue trong kernel/iokit.cpp,
+   rồi present/scanout và encode. Tách ngưỡng nhận gesture/độ trễ quan sát
+   JPEG khỏi thời gian thực chờ trong guest; chưa tối ưu tiếp bằng phỏng đoán.
+2. Điều tra cold launch 10–30 s và ChronodWidgetExtension watchdog; đối chiếu
+   IPC/stack và memory pressure. RLIMIT_NICE vẫn 0, chưa sửa bảo mật host
+   hoặc tăng cache/pool để che vấn đề.
+3. ASTC unsupported và các thẻ/widget đen còn cần RCA/test riêng. Ba lỗi
+   surface GPU suite đã ghi ở dưới vẫn mở; không tuyên bố toàn bộ GPU test xanh.
+
 ## Triển khai policy blur vào launcher Linux GPU
 
 - Cô lập chỉ 4 cờ CA chọn render-pass blur (không đổi RenderBox, precompiled
