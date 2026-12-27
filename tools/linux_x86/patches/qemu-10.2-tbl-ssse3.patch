@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# QEMU 10.2.0, target/arm/tcg/vec_helper.c. Existing LGPL notices retained.
+# Accelerate one-register TBL/TBX on SSSE3-enabled x86 builds.
+diff --git a/target/arm/tcg/vec_helper.c b/target/arm/tcg/vec_helper.c
+index 33a136b..d5b857c 100644
+--- a/target/arm/tcg/vec_helper.c
++++ b/target/arm/tcg/vec_helper.c
+@@ -26,6 +26,10 @@
+ #include "crypto/clmul.h"
+ #include "vec_internal.h"
+ 
++#ifdef __SSSE3__
++#include <tmmintrin.h>
++#endif
++
+ /*
+  * Data for expanding active predicate bits to bytes, for byte elements.
+  *
+@@ -2807,6 +2811,26 @@ void HELPER(simd_tblx)(void *vd, void *vm, CPUARMState *env, uint32_t desc)
+         uint64_t d[2];
+     } result;
+ 
++#ifdef __SSSE3__
++    if (table_len == 16) {
++        const void *table = aa64_vfp_qreg(env, rn);
++        __m128i index = _mm_loadu_si128((const __m128i *)vm);
++        __m128i values = _mm_loadu_si128((const __m128i *)table);
++        __m128i valid = _mm_cmpeq_epi8(
++            _mm_and_si128(index, _mm_set1_epi8(0xf0)), _mm_setzero_si128());
++        __m128i selected = _mm_and_si128(_mm_shuffle_epi8(values, index), valid);
++
++        /* Load every aliased input before writing the destination. */
++        if (is_tbx) {
++            __m128i previous = _mm_loadu_si128((const __m128i *)vd);
++            selected = _mm_or_si128(selected, _mm_andnot_si128(valid, previous));
++        }
++        _mm_storeu_si128((__m128i *)vd, selected);
++        clear_tail(vd, oprsz, simd_maxsz(desc));
++        return;
++    }
++#endif
++
+     /*
+      * We must construct the final result in a temp, lest the output
+      * overlaps the input table.  For TBL, begin with zero; for TBX,

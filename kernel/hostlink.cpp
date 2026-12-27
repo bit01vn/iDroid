@@ -441,8 +441,15 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
   uint64_t h2 = 0xbf58476d1ce4e5b9ull ^ h1;
   uint64_t h3 = 0x94d049bb133111ebull ^ h2;
 #ifdef __aarch64__
-  const uint8x16_t kSwiz = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15};
   const uint8x16_t kAlpha = {0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff};
+  // Keep the byte swap in lane arithmetic. TBL is a per-byte helper on
+  // QEMU TCG, while these shifts and masks translate to host vector ops.
+  auto opaque_rgba = [&](uint8x16_t pixels) {
+    uint32x4_t words = vreinterpretq_u32_u8(pixels);
+    uint32x4_t swapped = vorrq_u32(vshlq_n_u32(words, 16), vshrq_n_u32(words, 16));
+    words = vbslq_u32(vdupq_n_u32(0x00ff00ff), swapped, words);
+    return vorrq_u8(vreinterpretq_u8_u32(words), kAlpha);
+  };
 #endif
   for (uint32_t y = 0; y < p.height; ++y) {
     const uint8_t* s = p.pixels + y * p.bytes_per_row;
@@ -468,12 +475,20 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
       uint8x16_t v1 = vld1q_u8(s + 16);
       uint8x16_t v2 = vld1q_u8(s + 32);
       uint8x16_t v3 = vld1q_u8(s + 48);
-      vst1q_u8(d, vorrq_u8(vqtbl1q_u8(v0, kSwiz), kAlpha));
-      vst1q_u8(d + 16, vorrq_u8(vqtbl1q_u8(v1, kSwiz), kAlpha));
-      vst1q_u8(d + 32, vorrq_u8(vqtbl1q_u8(v2, kSwiz), kAlpha));
-      vst1q_u8(d + 48, vorrq_u8(vqtbl1q_u8(v3, kSwiz), kAlpha));
-      uint64x2_t q0 = veorq_u64(vreinterpretq_u64_u8(v0), vreinterpretq_u64_u8(v2));
-      uint64x2_t q1 = veorq_u64(vreinterpretq_u64_u8(v1), vreinterpretq_u64_u8(v3));
+      vst1q_u8(d, opaque_rgba(v0));
+      vst1q_u8(d + 16, opaque_rgba(v1));
+      vst1q_u8(d + 32, opaque_rgba(v2));
+      vst1q_u8(d + 48, opaque_rgba(v3));
+      // Mix each region before the next one. XORing v0 with v2 (and v1
+      // with v3) first cancels repeated changes, including solid colors.
+      uint64x2_t q0 = vreinterpretq_u64_u8(v0);
+      uint64x2_t q1 = vreinterpretq_u64_u8(v1);
+      h0 = (h0 ^ vgetq_lane_u64(q0, 0)) * kPrime;
+      h1 = (h1 ^ vgetq_lane_u64(q0, 1)) * kPrime;
+      h2 = (h2 ^ vgetq_lane_u64(q1, 0)) * kPrime;
+      h3 = (h3 ^ vgetq_lane_u64(q1, 1)) * kPrime;
+      q0 = vreinterpretq_u64_u8(v2);
+      q1 = vreinterpretq_u64_u8(v3);
       h0 = (h0 ^ vgetq_lane_u64(q0, 0)) * kPrime;
       h1 = (h1 ^ vgetq_lane_u64(q0, 1)) * kPrime;
       h2 = (h2 ^ vgetq_lane_u64(q1, 0)) * kPrime;
