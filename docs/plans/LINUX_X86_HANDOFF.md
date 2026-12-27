@@ -4,6 +4,24 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Validation layer đã kiểm chứng trên NVIDIA
+
+- Build Khronos VVL vulkan-sdk-1.4.363.0 hoàn tất exit 0, Werror,
+  cài riêng build/vulkan-validation/install. Không đổi hệ thống.
+- Chạy không có UNVALIDATED: 5/5 test validation helper qua, gồm xác nhận
+  layer tool version 363, cố ý API sai maxLod và hazard hai fill không
+  barrier (chỉ record, không submit). Vì vậy đã xác minh log và sync
+  validation hoạt động, không suy từ việc không thấy lỗi.
+- Chạy lại fetch 23/23, real_size_renders 4/4, extended_range 18 qua/1
+  ignored với layer và sync validation: đều qua. Có VUID renderPass-09652
+  thuộc false positive của VVL <=363 đã được upstream M2V ghi nhận/lọc sẵn;
+  không thêm ignore hay thay expectation trong lượt này.
+- Logs: build/performance/current-error/gpu-test/*-validated.log và
+  validation-proof.log. Các suite tổng hợp vẫn chưa tái hiện lỗi guest.
+- Bước tiếp: reboot phiên chẩn đoán với layer đã kiểm chứng + trace draws,
+  trả surface RAM về 256 MiB do phép thử 1024 không sửa lỗi. Giữ resolution
+  1488×2266 và cache 256 MiB. Không dùng phiên trace để so FPS sản phẩm.
+
 ## Phép thử pool IOSurface và công cụ validation
 
 - Đã thử pool IOSurface 1024 MiB (mặc định của gpu-host) thay vì 256 MiB,
