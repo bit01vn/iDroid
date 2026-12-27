@@ -4,6 +4,24 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Kết quả test Vulkan độc lập
+
+- LLVM 18 không đọc được fixture `captures(none)`; đây là lỗi môi trường,
+  không phải RED của corruption. Đã lấy LLVM 21.1.8 từ apt.llvm.org/noble,
+  kiểm SHA256 theo package metadata, giải nén riêng build/llvm-21, không đổi
+  compiler hệ thống và không sửa fixture cho vừa assembler cũ.
+- Với LLVM 21, test cơ bản pass. Toàn suite fetch trên NVIDIA GTX 1660 Ti
+  23/23 qua; real_size_renders 4/4 qua (gồm 2560×1600 và tự sample attachment
+  qua view); extended_range 18 qua/1 ignored có sẵn, gồm XR blend MRT và
+  4x MSAA qua input attachments. Không chạy ca ignored/hazard ngoài phạm vi.
+- Các test này dùng UNVALIDATED=1 vì host chưa có Khronos layer, nên không
+  xác nhận không có VUID/synchronization errors. Logs trong
+  build/performance/current-error/gpu-test/; chưa có test độc lập tái hiện
+  corruption của guest. Không nới expected result hoặc capability để làm xanh.
+- Raw frame lỗi cùng các test độc lập qua hướng việc điều tra tiếp về đường
+  tích hợp IOSurface/tài nguyên/chuyển cảnh, chưa chứng minh component cụ thể.
+  Chưa đổi code GPU sau test vì chưa có RCA và reproduction test phù hợp.
+
 ## Bằng chứng mới trong phiên GPU chẩn đoán
 
 - Người dùng xác nhận vuốt đóng app nào cũng có thể bị. Khi người dùng tiếp
