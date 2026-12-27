@@ -4,6 +4,28 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Tái hiện đóng Files dưới Vulkan validation
+
+- Guest chẩn đoán kernel 281844 / gpu-host 281840, surface RAM 256 MiB,
+  cache 256 MiB, NVIDIA, 1488×2266. Xác minh libVkLayer_khronos_validation
+  đã nạp trong /proc/281840/maps; layer log hoạt động.
+- Người dùng cho tạm dừng input. Đã mở Files, vào đa nhiệm bằng swipe ngắn
+  giữ rồi nhả, sau đó đóng thẻ Files. Ảnh switcher-released.jpg nền bình
+  thường; close-files-5.jpg nền xanh/vỡ. Artifacts và UTC thao tác trong
+  build/performance/current-error/validated-guest/.
+- Recorder bắt raw lỗi sequence 1188/1193/1194, xanh trội ~30%. Validation
+  chỉ có false positive renderPass-09652 đã biết; chưa phát hiện sync VUID
+  mới trong lần tái hiện. Không kết luận từ đó GPU hoàn toàn đúng.
+- Trace nền compositor sample BGR10_XR (554) IOSurface 372×567. Surface 71
+  không có GPU writes ghi nhận tại snapshot. Đọc-only RAM của nó và decode
+  BGR10XR với pitch 1504 cũng thấy cùng hình xanh/vỡ, nên cần lần nguồn tạo
+  snapshot/CPU pixels, thay vì chỉ tập trung shader compositing cuối.
+- Review tìm thấy Linux GPU launcher chưa truyền các compatibility env
+  đang có trong scripts/boot-gpu.sh, đặc biệt CA_DISABLE_COMPRESSED_CG_IMAGES.
+  Điều này phù hợp việc ASTC thumbnail bị từ chối, nhưng chưa chứng minh là
+  nguyên nhân nền lỗi. Bước tiếp thử riêng flag này qua wrapper chẩn đoán,
+  cùng capture/gesture; chưa sửa production trước phép thử.
+
 ## Validation layer đã kiểm chứng trên NVIDIA
 
 - Build Khronos VVL vulkan-sdk-1.4.363.0 hoàn tất exit 0, Werror,
