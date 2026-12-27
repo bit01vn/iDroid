@@ -10,6 +10,51 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Kiểm chứng trực tiếp trên guest cho `--p-cores-apps` và P-core của `gpu-host`
+
+- Đã stage `ikernel` và `fwprep` mới bằng `./scripts/idroid-x86 install-runtime`
+  và qua bài test Mach-O live (`./scripts/idroid-x86 smoke` →
+  `IDROID_HOST_KERNEL_MACHO_OK pid=100`, `cpu_topo: 20 CPUs (12 P, 8 E)`).
+- Trước khi dừng phiên cũ, đã xác nhận `gpu-host` PID `312569` có affinity
+  `0-19` và `ikernel` PID `312573` vẫn dùng danh sách cứng
+  `--p-cores SpringBoard,backboardd,Preferences,Files`.
+- Khởi động phiên GPU live mới (`--gpu --translation-cache-mib 256 --surface-ram 256`,
+  NVIDIA ICD, 1488×2266, encoder `cpp`):
+  - Xác nhận `gpu-host` được pin vào **`0-11`** (`taskset -cp` và
+    `idroid-x86 status`: `GPU-host P-cores: 0-11`), `SpringBoard` và
+    `backboardd` trên **`0-11`**, còn `chronod`/`WorldClockWidget`/
+    `StocksWidget`/`WidgetRenderer_` trên **`12-19`**.
+  - Xác nhận `--p-cores-apps` tự động đặt P-core (không còn tên app cứng trong
+    `--p-cores`) và render đủ giao diện cho 4 app khác nhau, `dropped_frames=0`,
+    trung vị encode ~`4.15–4.78 ms` / queue ~`0.053–0.059 ms`:
+    - **Calculator** (phiên 1, PID `393810`): `cpus_allowed=0-11`, đổi frame đầu
+      `205.0 ms`, render đầy đủ giao diện (`20×30 = 600`).
+    - **Settings / Preferences** (phiên 1, PID `394824`): `cpus_allowed=0-11`,
+      đổi frame đầu `203.8 ms`, ổn định đầy đủ `Cài đặt chung` ở `17.14 s`
+      (`121` frames).
+    - **Files** (phiên 2, PID `404187`): `cpus_allowed=0-11`, đổi frame đầu
+      `203.1 ms`, ổn định đầy đủ ở `12.90 s` (`138` frames); mở lại (warm):
+      đổi frame đầu `202.8 ms`, ổn định ở `2.93 s` (`68` frames).
+    - **Notes / MobileNotes** (phiên 2, PID `404618`): `cpus_allowed=0-11`,
+      đổi frame đầu `204.1 ms`, ổn định đầy đủ ở `9.88 s` (`89` frames).
+  - Các daemon nền sinh ra lúc mở app (`splashboardd`, `diskarbitrationd`,
+    `localspeechrecognition`, `DesktopServicesHelper`, `contentlinkingd`,
+    `findmylocated`, `accountsd`) vẫn giữ nguyên trên `0-19` đúng như thiết kế.
+- **Ghi nhận lỗi & hướng tiếp theo**:
+  - Ở phiên 1 (`388521`/`388519`), gửi `/api/key {"name":"home"}` khi thoát
+    Settings làm đứng khung hình ở frame `997` (dump stack cho thấy luồng chính
+    `SpringBoard` và một luồng `backboardd` cùng đang chờ `mach_msg2_trap`). Đã
+    khởi động lại sạch sang phiên 2 (`399740`/`399738`); thao tác vuốt cạnh dưới
+    về Home hoạt động ổn định qua Files, Notes và Files warm (`1079` frames,
+    đang chạy sống tại cổng `8080`).
+  - Nhiều `.appex` widget chưa nằm trong `--e-cores` (`PhotosPosterProvider`,
+    `FindMyWidgetItems`, `TipsWidget`, `RemindersWidget`, `CalendarWidgetExtension`,
+    `PhotosReliveWidget`, `WeatherWidget`, `GeneralMapsWidget`) vẫn chạy trên
+    `0-19`; bước tiếp theo nên bổ sung chính sách E-core tổng quát cho widget/extension.
+  - Đây là số đo quan sát sau triển khai, chưa có cặp A/B cùng kịch bản với bản
+    cũ nên không khẳng định phần trăm tăng tốc. Ảnh chụp kiểm chứng lưu tại
+    `build/performance/pcore-apps-test/` (git-ignored).
+
 ## Cải thiện độ mượt khi mở app: đặt toàn bộ foreground app và `gpu-host` lên P-core (`56e7f868`)
 
 - **Đặt toàn bộ foreground app lên P-core tổng quát (`--p-cores-apps`)**: Trước
