@@ -118,14 +118,26 @@ class PanelBridgeIntegration(unittest.TestCase):
         self.assertGreater(image.getpixel((0, 0))[1], 240)
 
     def test_http_controls_deliver_wire_records_and_report_disconnection(self):
+        started = time.monotonic_ns()
         self.assertEqual(self.request("/api/touch", {"phase": 0, "x": .25, "y": .5})[0], 204)
+        magic, timestamp, reserved = struct.unpack("<IQQ", panel.recv_exact(self.peer, 20))
+        self.assertEqual(magic, 0x4d544449)  # IDTM, existing panel clock record.
+        self.assertEqual(reserved, 0)
+        self.assertGreaterEqual(timestamp, started)
+        self.assertLessEqual(timestamp, time.monotonic_ns())
         self.assertEqual(struct.unpack("<3I2f", panel.recv_exact(self.peer, 20)),
                          (panel.TOUCH, 0, 0, .25, .5))
         self.assertEqual(self.request("/api/key", {"name": "home"})[0], 204)
         keys = struct.unpack("<10I", panel.recv_exact(self.peer, 40))
         self.assertEqual(keys, (panel.KEY, 12, 64, 1, 0, panel.KEY, 12, 64, 0, 0))
         self.assertEqual(self.request("/api/swipe", {"duration": .02})[0], 204)
-        records = struct.unpack("<3I2f3I2f3I2f3I2f", panel.recv_exact(self.peer, 80))
+        wire = panel.recv_exact(self.peer, 160)
+        records = []
+        for offset in range(0, len(wire), 40):
+            magic, timestamp, reserved = struct.unpack("<IQQ", wire[offset:offset + 20])
+            self.assertEqual((magic, reserved), (0x4d544449, 0))
+            self.assertGreater(timestamp, 0)
+            records.extend(struct.unpack("<3I2f", wire[offset + 20:offset + 40]))
         self.assertEqual([records[index] for index in (2, 7, 12, 17)], [0, 1, 1, 2])
         self.assertEqual([records[index] for index in (1, 6, 11, 16)], [0, 0, 0, 0])
         self.assertEqual(self.request("/api/touch", {"phase": .5})[0], 400)
@@ -134,6 +146,20 @@ class PanelBridgeIntegration(unittest.TestCase):
         self.wait_for(lambda: not self.bridge.connected)
         for endpoint, body in (("touch", {}), ("swipe", {}), ("key", {"name": "home"})):
             self.assertEqual(self.request("/api/" + endpoint, body)[0], 503)
+
+    def test_every_touch_phase_has_its_own_ordered_timestamp(self):
+        self.wait_for(lambda: self.bridge.connected)
+        previous = 0
+        for phase in (0, 1, 2, 3):
+            started = time.monotonic_ns()
+            self.assertTrue(self.bridge.touch(phase, .25, .5, finger=1))
+            record = panel.recv_exact(self.peer, 40)
+            magic, timestamp, reserved = struct.unpack("<IQQ", record[:20])
+            self.assertEqual((magic, reserved), (0x4d544449, 0))
+            self.assertGreaterEqual(timestamp, max(previous, started))
+            self.assertEqual(struct.unpack("<IIIff", record[20:]),
+                             (panel.TOUCH, 1, phase, .25, .5))
+            previous = timestamp
 
     def test_malformed_frame_disconnects_without_waiting_for_payload(self):
         self.wait_for(lambda: self.bridge.connected)

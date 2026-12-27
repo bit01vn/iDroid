@@ -99,19 +99,22 @@ class LinuxProcessSampleSource(PerformanceSampleSource):
                 unit="count",
             )
         )
-        if matched_count > 0 and smaps_errors == matched_count:
-            samples.append(
-                PerformanceSample(
-                    run=run,
-                    scenario=scenario,
-                    source="procfs",
-                    monotonic_ns=now_ns,
-                    metric="total_pss_mib",
-                    value=None,
-                    unit="MiB",
-                    missing_reason="smaps_rollup_unreadable",
+        if smaps_errors:
+            reason = ("smaps_rollup_unreadable" if smaps_errors == matched_count
+                      else "smaps_rollup_incomplete")
+            for metric in ("total_pss_mib", "total_rss_mib", "total_swap_mib"):
+                samples.append(
+                    PerformanceSample(
+                        run=run,
+                        scenario=scenario,
+                        source="procfs",
+                        monotonic_ns=now_ns,
+                        metric=metric,
+                        value=None,
+                        unit="MiB",
+                        missing_reason=reason,
+                    )
                 )
-            )
         else:
             samples.extend(
                 (

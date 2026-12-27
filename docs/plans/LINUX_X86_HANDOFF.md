@@ -1,5 +1,409 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Trạng thái hiện tại — GPU và CPU topology
+
+- GPU fix đã commit tại metal2vulkan `57560cb497f6`, Signed-off-by bit01
+  <bit01.vn@gmail.com>, Upstream-Status Pending. Đã xuất patch qua
+  `scripts/gpu-sources.sh save metal2vulkan`, series hiện 93 patches.
+- Native lib/worker/gpu-host đã build và stage thành công. Guest kernel 205385,
+  gpu-host 205383 đã lên Home, wallpaper và dock trong suốt hiển thị được,
+  frame vẫn 1488×2266. Ảnh `build/performance/response-code/gpu/fixed/home-ready.jpg`.
+  Lỗi backboardd MaxFragmentDualSrcAttachments cũ không lặp trong cửa sổ đo.
+- 10 lần vuốt Home, nghỉ 3 giây giữa lượt, first-changed-JPEG proxy p50
+  308.3 ms, p95 656.0 ms. CPU stamped trước đó 435.6/880.2 ms, nhưng khác
+  renderer/wallpaper nên chỉ là so sánh tham khảo một lượt. Không phải phép
+  đo browser input-to-glass. Trong cửa sổ 1 giây sau mỗi gesture ghi 21–32
+  frame thay đổi. Khoảng cách giữa các frame trong cùng cửa sổ p50 19.3 ms,
+  p95 96.6 ms. Recv RGBA p50/p95 3.55/5.64 ms, encode 5.44/10.05 ms.
+  Đây là thời gian stage server, không gồm browser display. Vẫn có giật,
+  chưa đạt mục tiêu phản hồi ≤100 ms.
+- RCA CPU topology phát hiện `init()` cắt cpufreq ở 16 policies, máy này có
+  20 policies nên classifier thiếu coverage và trả homogeneous. Điều này
+  làm launch_boost mất P-core mask. Test discovery dùng sysfs giả 20 CPU
+  (12 P + 8 E) chạy production init, RED trả 20 P/0 E. Đã thay mảng 16 bằng
+  vùng heap theo ncpu, GREEN đúng 12 P/8 E trên native và ARM64/QEMU.
+  cputopotest hiện có cũng qua. Đăng ký test mới trong test-host.sh.
+  Kernel đã build thành công. Audit CodingPlan không có lỗi, cpu_topo.h có
+  cảnh báo ngân sách độ dài file 366 dòng. Compile test với -Wall -Wextra
+  -Werror qua. Test-host shell syntax và diff whitespace qua.
+- GPU kernel cũ đã mở Settings General, Preferences PID 213455 giữ nguyên
+  trong 16 mẫu/32 giây, log delta không có watchdog/abort. Thử chạm About
+  chưa thấy đổi màn sau 5 giây nên chưa nghiệm thu điều hướng đó.
+  Files PID 214432 giữ nguyên qua 32 giây, hiển thị Recents/No Recents và
+  nhận touch chuyển Browse/On My iPad is Empty thành công.
+  Cây guest + gpu-host 135 process có PSS 18.79 GiB, host dùng swap ~1.93 GiB,
+  memory PSI avg10/60/300 đều 0. Giới hạn ngân sách RAM ban đầu vẫn chưa đạt.
+  Đã stage/restart kernel topology mới, PID 215115, gpu-host 215113.
+  Log runtime xác nhận `cpu_topo: 20 CPUs (12 P, 8 E)`.
+  Suite Linux x86 chạy lại qua 57/57, panel 24/24. Test panel cần chạy ngoài
+  sandbox để socket local không bị EPERM. CodingPlan Issue Fix Gate cho
+  CPU topology qua reproduction + cputopotest regression + static check.
+  RCA manifest `build/performance/response-code/cpu-topology-rca.json`.
+  Đã xác nhận Home hiển thị đầy đủ. VRAM gpu-host 557 MiB.
+  Sau Home ổn định 60 giây, đo 10 lượt vuốt mới dưới gpu/topology.
+  Proxy first-changed-JPEG p50 290.9 ms/p95 671.1 ms; số frame trong
+  cửa sổ 1 giây 23–33; khoảng cách frame nội cửa sổ p50 20.6 ms/p95 84.1 ms.
+  So với GPU trước 308.3/656.0 ms, chưa đủ bằng chứng topology làm Home
+  nhanh hơn ổn định. Tác dụng launch_boost cần phép đo mở app riêng.
+  SHA256 kernel và lib GPU built/staged khớp, manifest runtime-binaries.json.
+  Boot vẫn có jetsam daemon và ChronodWidgetExtensionWatchdog của widget
+  WorldClock/Stocks, chưa giải quyết toàn bộ watchdog hệ thống.
+  Log kernel/gpu-host của lượt trước đã lưu trong gpu/fixed.
+
+- Trên kernel topology mới, Settings Preferences PID 219953 giữ nguyên qua
+  16 mẫu/32 giây và log delta không có watchdog. General → About đã hiển thị
+  thành công khi chờ 10 giây sau touch. Chưa đo chính xác thời gian điều hướng,
+  không dùng timeout quan sát đó làm latency. Ảnh và samples ở gpu/topology.
+
+- Files trên kernel mới PID 220660 giữ nguyên qua 16 mẫu/32 giây, hiển thị
+  Browse/On My iPad is Empty. Log delta không có watchdog hoặc signal kill
+  cho Settings/Files trong cửa sổ này. Chưa nghiệm thu 5 lần cold launch mỗi
+  app hoặc chạy bền 30 phút như ngưỡng kế hoạch.
+
+- Kiểm tra 15 ảnh khi vuốt, đã xem các mốc ~351/595/838 ms. Chưa thấy
+  sọc hay vỡ hình rõ trong ba ảnh này, không coi là nghiệm thu mọi chuyển cảnh.
+  Ảnh moving-*.jpg và thời điểm moving.json giữ ở gpu/topology.
+- Snapshot cuối toàn bộ cây guest + GPU PSS 16.87 GiB, không thiếu PID khi
+  đọc smaps. Host swap dùng ~1.94 GiB, memory PSI avg10/60/300 đều 0. Khác
+  snapshot trước về thời điểm và số process, chưa chứng minh mức giảm do
+  topology hoặc đạt ngân sách RAM trung vị. Không đổi cache mặc định CLI.
+- Log cuối gpu-host không có MaxFragmentDualSrcAttachments/Metal failed to
+  build render pipeline cũ. Guest còn chạy kernel 215115/gpu-host 215113,
+  NVIDIA ICD tường minh, cache 256 MiB, encoder C++, frame 1488×2266.
+  Guest để ở Home, web viewer http://127.0.0.1:8080.
+- Phạm vi kiểm chứng GPU vẫn có giới hạn. Floor 58/58 và clippy qua, toàn bộ
+  runtime 424 pass/2 ignored/1 fail one_path tại source không đổi. Suite
+  translation còn shared-clone (hai biến thể) và private-files thất bại như
+  baseline trước sửa QEMU. Không đánh dấu toàn bộ dự án xanh.
+
+## Bước tối ưu kế tiếp sau lượt GPU
+
+1. Thu cùng đồng hồ timeline nhận touch, enqueue/dequeue HID, guest xử lý event,
+   submit/present và nhận JPEG để định vị phần trễ còn lại ~300 ms. Chỉ thêm
+   instrumentation giới hạn dung lượng khi có test, không đổi watchdog.
+2. Lặp ba lượt cùng cảnh/renderer và chạy bền 30 phút. Lượt hiện tại mới là
+   smoke + 10 gesture mỗi kernel, chưa đủ đánh dấu đạt ngưỡng kế hoạch.
+3. Đo cache/working set theo tiến trình và thời điểm jetsam trước khi đổi mặc
+   định cache. 256 MiB đang là cấu hình thử, chưa chứng minh đạt ngân sách
+   RAM trung vị +10% qua các lượt cùng tải.
+4. Kiểm tra ảnh giữa chuyển động và những lỗi còn lại theo pipeline cụ thể.
+   Input attachments không có coherent tile ordering vẫn có giới hạn đã ghi
+   trong README upstream. Không dùng việc hết pipeline refusal để kết luận
+   mọi trường hợp render đều đúng.
+
+Các mục dưới đây giữ lịch sử thử nghiệm, gồm cả các cấu hình đã hoàn tác.
+
+## Lịch sử triển khai fallback GPU
+
+- Lỗi duyệt tự động hết credits ở bước cài Rust đã hết sau yêu cầu tiếp tục.
+  Rust nightly-2026-11-03 được cài trong build/toolchains, không đổi Rust hệ thống.
+- Test RED mới tại `metal2vulkan-runtime/src/tests/floor.rs` mô hình hóa device
+  có feedback loop và dualSrcBlend=true nhưng limit dual-source=1 < output=8.
+  Mục tiêu chọn input attachments sẵn có để cho phép XR blend fallback, vẫn
+  giữ feedback-loop feature cho trường hợp planes không làm inputs được.
+- Kế hoạch chỉ thay capability selection ở floor.rs, cập nhật mô tả runtime,
+  và tăng RUNTIME_VERSION. Không đổi guard Vulkan limit hoặc mã shader theo tên.
+  Test RED đã xác nhận; sau sửa, 58/58 test floor qua. Chạy toàn bộ runtime
+  cho 424 pass, 2 ignored, 1 fail one_path ở các đoạn device.rs/render.rs có sẵn
+  (vendor branches và env diagnostics), không nằm trong diff của bản sửa.
+  Đã tăng RUNTIME_VERSION 2717 → 2718 và cập nhật README.
+  Rust release build đã tới SDL, đang bổ sung headers Wayland/EGL trong sysroot
+  riêng dưới build để giữ desktop backend, không disable nó để né lỗi build.
+  Đã bổ sung cả X11/Xcursor/XInput2/XRandR theo build check của reims-vgpu-window.
+  Script tái hiện build native nằm ở
+  `build/performance/response-code/gpu/build-native-reims.sh`, dùng toolchain
+  và sysroot build/gpu-sysroot/root. Build chạy nền với PID/log/exit-status,
+  vì phiên lệnh trước bị SIGTERM trong khi compile. Chỉ cargo clean gói SDL
+  trong target mới tạo của lượt này, không đụng runtime đang chạy.
+  Native Rust release build đã hoàn tất exit=0 trong 3m49s, tạo lib 188 MiB
+  và compiler 15 MiB. CARGO_TARGET_DIR=work/src/reims-vgpu/target phải được
+  truyền khi chạy scripts/build-linux-gpu-host.sh để không lấy lại lib cũ.
+- Probe thư viện cũ trên NVIDIA đã xác nhận feedback_loop=true,
+  render_pass_inputs=false, tile_image_color_read=false, raster_order=false.
+  Probe thư viện mới trên cùng NVIDIA xác nhận render_pass_inputs=true,
+  feedback_loop=true, tile_image_color_read=false, raster_order=false. Probe
+  trước/sau đều thoát sạch. Log floor-before.log/floor-after.log giữ trong build.
+  C++ gpu-host đã rebuild thành công, đã stage lib/worker/runtime và restart
+  GPU: kernel PID 205385, gpu-host 205383. Trong cửa sổ đầu 77 giây,
+  backboardd chưa lặp lại pipeline refusal/abort cũ, VRAM 264 MiB (trước 99).
+  Sau đó đã lên Home và nghiệm thu 10 lượt vuốt như mục mới nhất ở trên.
+  Clippy runtime --lib --no-deps -D warnings qua. Bổ sung test giữ nguyên
+  đường coherent tile-image, test floor vẫn 58/58 qua.
+- Người dùng cung cấp email DCO bit01.vn@gmail.com; tên ký dự kiến dùng tài khoản
+  bit01 như đã thông báo. Commit/export đã hoàn tất ở mục mới nhất.
+
+## Lịch sử lần GPU thất bại trước bản sửa
+
+- Đã có bundle chính thức, guest đã tạo context/compile pipeline qua NVIDIA
+  (gpu-host PID 164168, VRAM từ 77 lên 99 MiB, có socket guest nối).
+- GPU boot chưa đạt. Backboardd abort lặp lại với “Metal failed to build render
+  pipeline”, shader `buffer_image_blit_frag_lph`. Translator từ chối
+  MaxFragmentDualSrcAttachments required=2, available=1.
+- Đã đối chiếu source: guard cũng kiểm tra số attachment mà shader ghi khi
+  dual-source được dùng. Đây không phải bằng chứng “đếm nhầm hai nguồn”.
+  Không bỏ guard hay nâng giả giới hạn thiết bị.
+- NVIDIA có attachmentFeedbackLoopLayout, dynamic rendering local read và
+  fragmentShaderPixelInterlock. Runtime hiện chọn feedback-loop dynamic
+  rendering, không chọn render-pass input attachments khi raster_order=false.
+  Đang kiểm tra khả năng dùng fallback XR blend có sẵn qua input attachments.
+- Đã rollback sang CPU tối ưu, guest PID 168842, vẫn 1488×2266/cache 256 MiB.
+  Giữ log GPU dưới build để chẩn đoán; không để runtime crash-loop.
+
+## Hướng GPU được mở lại nhờ artifact phát hành
+
+- Người dùng xác nhận không có Mac/bundle và yêu cầu giữ nguyên độ phân giải.
+  Đã kiểm tra APK release thay vì coi thiếu SDK local là blocker cuối cùng.
+- `scripts/build-apk.sh` đóng bundle iOS vào assets/gpu. Release stable
+  v0.12.0 có source lock khác, không dùng tùy tiện.
+- Beta chính thức từ [GitHub releases](https://github.com/tiann/iDroid/releases/tag/beta)
+  được API báo tên 0.12.0-407-g97075175. GPU source lock beta trùng repo,
+  reims-vgpu 3b899cbdf39314775630789ea9969b660c89e82a và metal2vulkan
+  2d78d33a4aeacb7a25ba39c3d42dea265a008d6a.
+- Đã tải APK vào build/downloads và đối chiếu đúng SHA256 API
+  `8078272ab3f66068a1e06c0e84e621e13f332866d3c3e5680f82d1ba7e44340c`.
+  Đã trích riêng assets/gpu/reims-graphics.bundle vào
+  `build/gpu/bundle/reims-graphics.bundle`. File xác nhận Mach-O arm64e,
+  iPhoneOS, minimum 26.0, wire-version-3; host header RGFX_VERSION=3.
+  Không cần Mac local cho lượt thử này. Đang restart với --gpu và overlay,
+  không commit binary hay sửa rootfs. NVIDIA ICD được chọn tường minh.
+- Đo viewer timestamp trên cùng guest CPU trước chuyển GPU, chia batch
+  3+3+4, đủ 10/10 có JPEG thay đổi. p50/p95 435,6/880,2 ms so với
+  516,4/792,6 ms trước timestamp. p50 giảm nhưng p95 tăng, khác thời điểm,
+  chưa có bằng chứng cải thiện ổn định. Giữ timestamp vì bảo toàn thời gian
+  sự kiện theo giao thức, không tuyên bố đã giải quyết độ trễ render.
+
+## Tối ưu tiếp, giữ nguyên độ phân giải theo lựa chọn người dùng
+
+- Giữ 1488×2266 và cache runtime 256 MiB. Đang tối ưu mã scanout.
+- Benchmark đúng hàm scan sản xuất, 30 mẫu sau 3 lần làm nóng, frame
+  1488×2266, chạy ARM64 qua QEMU hiện tại. Baseline median 12,511 ms,
+  p95 13,321 ms. Lệnh và dữ liệu trong `build/performance/response-code/`.
+- QEMU hiện tại dịch TBL/TBX bằng helper simd_tblx. Mỗi frame scanout gọi
+  tra bảng cho mọi vector 16 byte để đổi BGRA thành RGBA.
+- Kế hoạch sửa riêng phép swizzle tại `kernel/hostlink.cpp`. Dùng REV32
+  và EXT 1 byte để đưa R,G,B về đúng vị trí, sau đó giữ alpha luôn 255.
+  Không đổi hash, wire format, stride, độ phân giải hay đường RGBA16F.
+  Phương án REV32/EXT bị compiler gộp lại thành TBL nên chỉ đạt 12,32 ms,
+  đã thay bằng dịch 16 bit hai chiều và mask 0x00ff00ff.
+  Benchmark median/p95 đạt **4,317/4,371 ms**, checksum không đổi, giảm
+  khoảng 65,5% median so với baseline 12,511/13,321 ms.
+  Disassembly xác nhận SHL/USHR/BIT thay cho TBL trong scan.
+  Đây mới là thời gian scanout, chưa phải độ trễ tương tác toàn hệ thống.
+- Bổ sung kế hoạch tăng tốc QEMU TBL/TBX một bảng 16 byte bằng PSHUFB
+  trên build host có SSSE3. Các trường hợp khác giữ helper cũ. Giữ nguyên
+  nghĩa index ngoài bảng, TBX, D/Q và alias register. Test tổng hợp tại
+  `tests/host/linux_x86/translated_table_lookup_test.c` đã qua bản cũ.
+  Bản vá xuất vào `tools/linux_x86/patches/`, nguồn QEMU chỉ nằm trong build.
+  Test đã qua: đủ 256 index, TBL/TBX, D/Q, destination alias table/index,
+  D-form clear upper lane, và trường hợp bảng hai register dùng fallback.
+  QEMU đã rebuild. Workload TBL cùng binary guest chạy QEMU cũ/mới cho
+  median 12,600 → 5,761 ms, checksum không đổi. Scan lane arithmetic cho
+  median lặp lại 4,299 ms. Patch reverse-check thành công trên source build.
+  Đã stage cả QEMU và kernel mới, guest PID 156260, cache 256 MiB,
+  panel 27042, viewer 8080, giữ nguyên 1488×2266. Home đã được xác minh bằng ảnh.
+  Bộ translation sau tối ưu vẫn có các lỗi shared-clone/private-files đã ghi
+  trước đó. Process-vm, DC ZVA, mremap, scanout và table-lookup đều qua.
+  Settings đã mở được sau thay đổi, Preferences host PID 159319 còn sống
+  qua cửa sổ 32,5 giây, ảnh có nội dung trang AutoFill & Passwords. Không có
+  termination Preferences trong log lượt này. Có jetsam/watchdog của widget,
+  nên không gọi phiên này là không có lỗi toàn hệ thống.
+  Đang trở về Home và đo với thời gian nghỉ 3 giây giữa vuốt.
+- Kiểm tra tiếp đường input. Viewer chưa gửi IDTM trước IDTC, nên thời
+  gian touch được gán lúc xử lý trong guest. Bổ sung timestamp host monotonic
+  cho mỗi down/move/up/cancel bằng record IDTM đã có trong hợp đồng L10/L16,
+  gộp timestamp và touch trong một lần send_raw để giữ thứ tự. Không đổi API HTTP.
+  File sửa `docker/idroid_web_panel/panel_bridge.py`, test integration TCP/HTTP
+  `scripts/test_web_panel_bridge.py`. Mục tiêu giữ spacing khi input bị dồn,
+  chưa có số đo để coi đây là nguyên nhân toàn bộ độ trễ.
+  Test HTTP thiếu IDTM đã RED rồi GREEN. Bộ panel 24/24 qua sau cập nhật,
+  hai test Node pointer/recovery qua. Viewer đã stage và restart riêng,
+  PID 161380, guest vẫn PID 156260, encoder C++.
+- Lượt Home sau tối ưu kernel/QEMU (trước thêm timestamp), nghỉ 3 giây
+  giữa vuốt, đạt 10/10 có JPEG đổi, p50/p95 516,4/792,6 ms. Có 256 frame
+  trong ring lọc khoảng đo. Không so phần trăm với lượt cũ nghỉ 1 giây.
+  Lượt timestamp đầu bị SIGTERM sau sáu ảnh, chưa có JSON kết quả hoàn chỉnh,
+  không dùng để kết luận. Viewer và guest còn sống. Đang chạy lại từng batch
+  ngắn có ghi tiến độ từng lượt để tránh mất mẫu.
+- Lượt probe đầu tại `response-code/live-before/swipe.json` chạy nhầm trên
+  trang Date & Time của Settings, đã loại khỏi so sánh độ mượt Home.
+  Phải xác nhận ảnh Home trước mọi lượt đo lại.
+- `scripts/test_panel_scan.py` được mở rộng kiểm tra chính xác từng byte
+  ở các width 1/15/16/17/31/32/33/1488, nhiều hàng có padding và alpha khác
+  nhau. Mục tiêu benchmark giảm ít nhất 15% trên cùng host trước khi deploy.
+
+## Kết quả mới nhất trên runtime đã sửa
+
+- Bản sửa hash scanout đã build và triển khai. Cache 256 MiB mở được Settings
+  **5/5 tiến trình mới** cùng một phiên boot, không tăng watchdog, có trang
+  General và điều hướng About. Cache 64 MiB trên cùng kernel vẫn watchdog.
+- Vuốt ở 256 MiB có JPEG thay đổi **10/10 lượt**, p50 405,7 ms, p95 693,6 ms,
+  so với 7/10 và p50 602,3 ms ở lượt 64 MiB sau sửa. Mỗi cấu hình chỉ một
+  lượt đo, khác trạng thái widget/cache, chưa coi là kết luận A/B thống kê.
+  Độ trễ này tới JPEG server và có thể lẫn animation trước, chưa đo browser.
+- Ring riêng lượt 256 MiB có 67 frame, encode p50/p95 7,81/12,34 ms,
+  receive 4,99/8,84 ms. Interval p50/p95 234/398 ms chứa cả khoảng nghỉ
+  giữa vuốt, không dùng để tuyên bố FPS. Trải nghiệm còn chậm, chưa đạt
+  mục tiêu 100 ms hay 30 FPS của kế hoạch.
+- Cache 256 MiB làm tăng PSS lên khoảng 18,8 GiB và host SwapUsed khoảng
+  1,8 GiB ở máy RAM 32 GiB. Chưa đổi mặc định CLI vì chưa đạt ngân sách RAM.
+  Runtime giữ 256 MiB để người dùng kiểm tra, Metal vẫn thiếu bundle arm64e.
+- Đã xác minh ảnh cuối là Home, giữ guest chạy tại 127.0.0.1:8080.
+  Cấu hình và checksum cuối ở `build/performance/settings-render-256/final-runtime.json`.
+- Regression scanout qua trước/sau RED/GREEN. Full translation suite còn
+  lỗi shared-clone và private-files trên QEMU hiện có, không báo tất cả PASS.
+  Các lỗi này chưa chứng minh là nguyên nhân Settings hay lỗi render còn lại.
+
+## Điều tra Settings và frame bị bỏ khi vuốt
+
+- Preferences mới PID 137092 có ba mẫu main thread đi từ vòng Mach receive,
+  qua SettingsHost/SiriSetup/Foundation, rồi tới cây layout UIKit/SwiftUICore.
+  Các mẫu khác nhau, chưa chứng minh deadlock hoặc một IPC bị mất.
+  Artifact tại `build/performance/settings-render-rca/`.
+- `perf` bị host chặn với perf_event_paranoid=4. Không đổi cấu hình host.
+- RCA scanout xác nhận một lỗi độc lập. Nhánh NEON của `hostlink::scan`
+  XOR các vùng v0/v2 và v1/v3 trước khi băm. Hai ảnh 16 pixel có màu phẳng
+  khác nhau cho cùng hash. Bên gửi bỏ frame khi hash trùng, gây giữ ảnh cũ.
+- RED bằng `python3 scripts/test_panel_scan.py` chạy đúng hàm scan trích từ
+  mã sản xuất qua cross-compiler và QEMU, thất bại với
+  `PANEL_SCAN_CHANGED_FRAME_SUPPRESSED`.
+- Kế hoạch sửa tại `kernel/hostlink.cpp`, giữ bốn accumulator hiện có,
+  đưa từng vùng vào FNV theo thứ tự thay vì XOR mất dữ liệu trước băm.
+  Không đổi wire format, pixel conversion hay hành vi Settings. Test
+  `scripts/test_panel_scan.py` kiểm tra ảnh ổn định, ảnh đổi màu và RGBA đầu ra.
+  GREEN đã qua, kernel build thành công và runtime đã restart với PID 138073,
+  cùng cache 64 MiB và encoder C++. Đang chờ Home để thử lại.
+- Bộ translation chạy ngoài sandbox có process_vm, DC ZVA, mremap alias và
+  scan regression PASS. Các test shared-clone (hai biến thể) và private-files
+  vẫn FAIL trên QEMU hiện có. Không báo toàn bộ suite PASS.
+- Guest sau sửa ở cache 64 MiB vẫn watchdog Settings, host PID 141242,
+  guest PID 182. Scanout fix không giải quyết được cold launch này.
+- Thử lại 10 vuốt với kernel mới. 7/10 có JPEG thay đổi, p50 602,3 ms,
+  lớn nhất/p95 987,9 ms, 3 timeout 2 giây. Ring lọc riêng khoảng thử có 86
+  frame, encode p50/p95 5,18/9,73 ms, receive 3,65/5,69 ms. Một lượt mỗi bản,
+  khác trạng thái widget nên chưa kết luận mức cải thiện. Lỗi bỏ frame đã được
+  sửa bằng regression tổng hợp, trải nghiệm guest vẫn chưa đạt.
+- Đang thử riêng cache 256 MiB (guest PID 142273) để kiểm tra chi phí dịch
+  lại mã. Không tăng timeout watchdog và không đổi cache mặc định.
+  Boot 45 giây, 14 mẫu, PSS p50/p95 14.075/15.932 MiB, PSI some avg10
+  p50/p95 0,04/0,51%, swap tiến trình 0 MiB. Đây là cửa sổ boot khác pha
+  nên không so trực tiếp với PSS idle của cache 64 MiB.
+- Cache 256 MiB đã có kết quả khác biệt. Preferences host PID 145187 hiện
+  trang General ở mẫu 16,2 giây, còn sống qua 32,5 giây và hơn một phút.
+  Chạm About sau đó đã hiện trang thông tin thiết bị. Không có termination
+  của Preferences trong log lượt này. Artifact tại
+  `build/performance/settings-render-256/`.
+- Đọc bộ đếm tb_flush_count của QEMU qua /proc/PID/mem bị host từ chối
+  quyền, dù biết offset từ symbol/disassembly của bản QEMU tự build.
+  Không sửa quyền ptrace host. Vì vậy mới có tương quan cache lớn với mở
+  app thành công, chưa có phép đo trực tiếp chứng minh cache flush là cơ chế.
+- Hoàn tất **5/5 lượt mở mới Settings** ở 256 MiB. Host PID lần lượt
+  145187, 146311, 146538, 146804, 147142. Mỗi lượt quan sát 32,5 giây,
+  có ảnh trang General, tiến trình còn sống, không có watchdog Preferences
+  trong log từng lượt. Giữa lượt gửi SIGTERM riêng Preferences (đang chỉ đọc),
+  rồi trở về Home. Lượt đầu còn xác minh điều hướng General → About.
+  Các lượt chung một phiên boot, chưa phải 5 cold boot. Không đổi mặc định CLI.
+- Phiên hiện tại PID 142273 dùng cache 256 MiB. Lệnh khởi động lại để giữ
+  cấu hình đã kiểm tra là `idroid-x86 session start --root /home/bit01/idroid-ipad/root --translation-cache-mib 256 --panel-port 27042 --web-port 8080`.
+  Cần dùng đường dẫn QEMU, ikernel và helper trong runtime qua các biến
+  IDROID_QEMU_AARCH64, IDROID_IKERNEL, IDROID_EXEC_HELPER như lượt triển khai.
+  Chưa xác minh 128 hoặc 192 MiB có đủ thay thế cho 256 MiB hay không.
+- Chi phí cache 256 MiB cần lưu ý. Mẫu repeated-settings 20 giây cho PSS
+  p50/p95 18.779,72/18.841,21 MiB, khoảng 21% trên mẫu app-launch 64 MiB
+  trước đó, khác thời điểm và tập tiến trình. Host MemAvailable 9.719 MiB,
+  SwapUsed 1.829 MiB, PSI avg10 0%. Tổng Swap trong smaps là 11.809 MiB
+  có thể cộng trùng các trang shared, không dùng số này làm swap vật lý.
+  Chưa đạt mục tiêu tăng PSS tối đa 10% của kế hoạch. Cần cân nhắc thử 128/192
+  MiB trước khi chọn mặc định cho máy ít RAM.
+- Đo scheduler trên lần mở Settings sau sửa scanout. Trong 11,25 giây,
+  main thread chạy 10,56 giây CPU và chỉ chờ runqueue 0,010 giây.
+  Không có dump stack trong lượt này. Đây là bằng chứng CPU-bound ở cửa sổ đo,
+  không xác định được hàm tốn CPU nếu thiếu profiler.
+- Microbenchmark memcpy 150 lần frame 1488×2266 mất 0,418 s với CPU max,
+  0,400 s với SVE tắt. Một lượt này chưa đủ kết luận lợi ích, không đổi CPU flags.
+
+## Triển khai runtime và kiểm tra guest tiếp nối
+
+- Đã chạy `idroid-x86 install-runtime` ngoài sandbox. Checksum kernel build và
+  runtime trùng `a7d946e755b2282ee9be35cb598890c7ae8010c0943ab082ac6568eb72444b60`.
+- Đính chính trạng thái trước đây. Sandbox không thấy đầy đủ tiến trình/socket
+  host nên báo STOPPED, nhưng ngoài sandbox phiên PID 112569 vẫn chạy từ build
+  trong repo, cache 64 MiB. Đã stop phiên này theo yêu cầu triển khai và restart.
+- Phiên mới PID 131453 dùng QEMU từ runtime ext4, kernel runtime, cache 64 MiB,
+  panel 27042, viewer 8080, encoder C++. Chưa bật GPU do thiếu bundle arm64e.
+  Argv thực xác nhận `--guest-env CA_DISABLE_ASYNCHRONOUS=1` từ launcher hiện có.
+  Giữ cấu hình này khi đo, không coi đây là thử nghiệm A/B của cờ đó.
+- Home đã xuất hiện sau khoảng 3 phút. Một số widget trắng, wallpaper đen.
+  Đã yêu cầu một stack dump SpringBoard bằng SIG30 trong giai đoạn boot,
+  có thể làm chậm vài giây. Log có watchdog WidgetRenderer, DockFolderViewService
+  và WorldClockWidget. Không gọi đây là boot sạch watchdog.
+- Đo boot-to-idle 60 giây bằng `scripts/measure_linux_x86.py`, 24 mẫu procfs.
+  PSS p50 16.565,36 MiB / p95 16.982,09 MiB, swap guest theo procfs 0 MiB,
+  memory PSI some avg10 0%. Chỉ có một frame trong cửa sổ này.
+  Artifact tại `build/performance/runtime-verification-idle/`.
+- Đã thử 10 vuốt ngang, mỗi vuốt 350 ms, chờ JPEG thay đổi tối đa 2 giây,
+  lấy ảnh vùng giữa màn hình để bỏ status bar/dock. 7/10 lượt có thay đổi,
+  từ 93 đến 1.811 ms, 3/10 timeout. Ảnh có vùng xám và màn hình đen trong
+  animation. Đây là phản hồi JPEG server có thể bị ảnh hưởng bởi animation
+  trước đó, chưa phải độ trễ input-to-display hoặc một mẫu FPS hợp lệ.
+- Ring panel sau vuốt có 86 frame kể từ boot, encode p50 5,75 ms / p95
+  khoảng 10 ms, receive p50 3,95 ms / p95 khoảng 9,1 ms. Ring chứa cả idle
+  và boot nên không dùng interval toàn ring để tính FPS khi cuộn.
+  `/api/metrics` báo encoder=pillow do đọc thuộc tính `name` không tồn tại,
+  trong khi `/api/status` và argv xác nhận C++. Dùng status để xác nhận backend.
+- Artifact ảnh, log thử mở app, raw timing và checksum được lưu dưới
+  `build/performance/runtime-verification/`.
+- **Settings FAIL trong một lượt cold launch.** Preferences host PID 135646,
+  guest PID 204 có mặt từ mẫu 2,1 giây đến 22,3 giây, biến mất ở mẫu 24,4 giây.
+  Không thấy cửa sổ Settings trong các ảnh. Log xác nhận RunningBoard PID 26
+  kết thúc với namespace 0xa, code 0x8badf00d. Xem Settings.log và Settings.json.
+- **Files mở được trong một lượt.** Ảnh 6,1 giây đã có cửa sổ trắng trong
+  animation, ảnh 26,4 giây có toolbar Recents/Shared/Browse. Chạm Recents sau
+  lượt quan sát hiển thị trạng thái chọn và nội dung “On My iPad is Empty”.
+  Sau khi chờ tiếp, Recents hiện đầy đủ “No Recents” và hướng dẫn tài liệu
+  vừa mở sẽ xuất hiện tại đây. Process host PID 135959 tên **Files**, không phải DocumentsApp nên bộ lọc tên
+  trong Files.json không bắt được. Đã đối chiếu bằng ps con của launchd và ảnh.
+  Không có log termination của Files trong cửa sổ kiểm tra. Chưa thử đọc/ghi file
+  và chưa đạt ma trận 5 lần mở mỗi app.
+- Phản hồi JPEG trong 7 lượt vuốt có thay đổi có p50 602,7 ms, p95 1.811,1 ms,
+  cộng 3 timeout ở 2 giây. Kết quả chưa đạt mục tiêu tương tác, không quy đổi
+  thành độ trễ màn hình trình duyệt. Không có cơ sở tuyên bố 30/60 FPS.
+- Mẫu 15 giây khi thử app cho PSS p50 15.543,95 MiB, p95 15.686,23 MiB,
+  PSI 0%, swap tiến trình guest 0 MiB. Ring 256 frame kể từ trước cửa sổ đo
+  cho encode p50 4,81 / p95 9,41 ms và receive 3,41 / 5,30 ms. Không coi
+  ring này là toàn bộ frame sinh riêng trong 15 giây. Artifact tại
+  `build/performance/runtime-verification-apps/`.
+- Ưu tiên tiếp theo là timeline cold launch Preferences và nguyên nhân lỗi
+  render khi vuốt. Metal vẫn chưa được kiểm thử vì thiếu bundle arm64e.
+  Chưa có số đo A/B để kết luận bản sửa staging làm nhanh guest.
+  Giữ cache runtime 64 MiB, không đổi mặc định CLI, trở về Home sau thử.
+
+## Review tiếp nối tại `429e5b4d`
+
+Đã sửa hai lỗi với test thất bại trước bản sửa.
+
+- `PanelRuntime.stage` chỉ cài thư viện khi nguồn tồn tại, không dọn bản cũ.
+  LinuxSession chọn encoder theo file đích nên có thể nạp bản không còn được đóng gói.
+  Sửa tại tầng staging, unlink file cũ và giữ nguyên mapping của tiến trình đang chạy.
+- `LinuxProcessSampleSource` cộng số liệu đọc được rồi coi đó là tổng khi có
+  tiến trình không đọc được smaps. Sửa tại adapter, trả giá trị thiếu cho cả
+  PSS/RSS/Swap cùng lý do khi dữ liệu không đầy đủ.
+- Phạm vi file gồm hai module trên và hai test integration tương ứng.
+  Hợp đồng stage vẫn trả tuple entrypoint/encoder tùy chọn. Metric thiếu vẫn dùng
+  `PerformanceSample(value=None, missing_reason=...)`. Không đổi chiều phụ thuộc.
+- RED đã xác minh bằng hai suite integration, 7 test, 4 assertion thất bại đúng
+  lỗi. GREEN sau sửa, 7/7 test qua. Test encoder xác nhận mapping cũ vẫn đọc được
+  sau unlink và stage lặp lại thành công. Test procfs xác nhận thiếu một tiến
+  trình sẽ không công bố tổng RAM thấp giả.
+- Review audit phát hiện `MetricSummary` và `SummarizePerformanceRun` cùng file.
+  Đã chuyển kiểu kết quả sang `domain/value_objects/metric_summary.py`, giữ import
+  cũ khả dụng qua module use case. Audit strict qua 34 file, 0 lỗi, 0 cảnh báo.
+- Suite Linux x86 qua 57/57 test sau hai bản sửa. Test thống kê qua 2/2 sau
+  tách kiểu dữ liệu. Diff không có lỗi whitespace.
+- Chưa triển khai vào runtime hay đo lại guest. Các thay đổi tăng độ tin cậy
+  staging và số đo, chưa có bằng chứng tăng FPS. Bước tiếp theo xác minh đường
+  Metal guest và timeline mở Settings trên phiên bản runtime thực tế.
+- Phát hiện cũ về build bỏ 18 test đã được xử lý trong HEAD hiện tại.
+
 ## Kế hoạch cải thiện độ mượt
 
 Xem [kế hoạch đo và tối ưu Linux x86](LINUX_X86_PERFORMANCE_PLAN.md).
@@ -115,7 +519,7 @@ trước và sau mỗi thay đổi vào mục này.
 
 ---
 
-## 2. Chi tiết 3 Patch QEMU 10.2.0 & Cờ Build/Runtime Bắt Buộc
+## 2. Các patch QEMU 10.2.0 & Cờ Build/Runtime Bắt Buộc
 
 Mọi patch áp dụng từ root của checkout QEMU `v10.2.0` (`698104725efad4b29079d857dfdebbd804e34c99`):
 
@@ -125,7 +529,15 @@ Mọi patch áp dụng từ root của checkout QEMU `v10.2.0` (`698104725efad4b
    - Implement `TARGET_NR_process_vm_readv` & `TARGET_NR_process_vm_writev` trong `linux-user/syscall.c` (QEMU 10.2.0 gốc trả `-ENOSYS`, khiến `memobj::make_entry` zero-fill firehose buffer và gây crash `libdispatch` trên 19 daemon).
 3. **[qemu-10.2-dcz-64.patch](../../tools/linux_x86/patches/qemu-10.2-dcz-64.patch)**
    - Đổi `cpu->dcz_blocksize = 7` (512B) → `4` (64B) trong `aarch64_max_tcg_initfn` (`target/arm/tcg/cpu64.c`) để khớp `dc zva` 64B của `arm64e` `dyld`/`bzero >= 32 KiB` (tránh ghi đè stack gây `SIGSEGV` trên `SpringBoard` + 8 daemon).
-4. **Cờ build & runtime bắt buộc:**
+4. **[qemu-10.2-mremap-zero-alias.patch](../../tools/linux_x86/patches/qemu-10.2-mremap-zero-alias.patch)**
+   - Hỗ trợ alias shared mapping khi old_size=0, xem regression M19.
+5. **Tối ưu TBL/TBX trên host x86 SSSE3 (bổ sung):**
+   - [qemu-10.2-tbl-ssse3.patch](../../tools/linux_x86/patches/qemu-10.2-tbl-ssse3.patch)
+     tăng tốc helper khi table_len=16. Chỉ build có `__SSSE3__` mới dùng nhánh
+     này. Build hiện tại dùng `-march=native` trên i5-13500. Build không có SSSE3
+     và bảng nhiều register giữ nguyên thuật toán cũ.
+   - Chạy `translated_table_lookup_test.c` và bộ translation test trước deploy.
+6. **Cờ build & runtime bắt buộc:**
    - `--target-list=aarch64-linux-user --disable-plugins` (tránh assert `plugins/core.c:292` sau `fork()`).
    - `-cpu max,pauth=off -tb-size 16` (khớp `fwprep -nopauth`, giữ SME `tpidr2_el0` cho `pthread_exit`, và giới hạn TCG JIT cache 16 MiB/tiến trình).
 

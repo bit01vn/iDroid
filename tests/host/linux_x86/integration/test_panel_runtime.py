@@ -2,6 +2,7 @@
 """Installed panel completeness and atomic replacement, without firmware."""
 import mmap
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -37,6 +38,25 @@ class PanelRuntimeTest(unittest.TestCase):
             self.assertIn('--native-encoder', result.stdout)
             if (ROOT / 'build/panel-native/libidroid-panel-encoder.so').is_file():
                 self.assertTrue(native.is_file())
+
+    def test_stage_without_encoder_removes_old_library_but_preserves_mapping(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory) / "repository"
+            shutil.copytree(ROOT / "docker", repository / "docker",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            source = repository / "build/panel-native/libidroid-panel-encoder.so"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"old-library")
+            runtime = Path(directory) / "runtime"
+            _, native = PanelRuntime().stage(repository, runtime)
+            with native.open("rb") as original, mmap.mmap(
+                    original.fileno(), 0, access=mmap.ACCESS_READ) as mapping:
+                source.unlink()
+                _, installed = PanelRuntime().stage(repository, runtime)
+                self.assertIsNone(installed)
+                self.assertFalse(native.exists())
+                self.assertEqual(mapping[:], b"old-library")
+                PanelRuntime().stage(repository, runtime)
 
     def test_replace_does_not_truncate_mapped_library(self):
         with tempfile.TemporaryDirectory() as directory:

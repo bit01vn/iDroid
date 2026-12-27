@@ -7,6 +7,7 @@ import threading
 import time
 from .frame_encoder import FrameEncoder
 
+INPUT_TIME = 0x4d544449  # IDTM, host monotonic nanoseconds.
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
 MAX_FRAME_BYTES = 64 << 20  # Same bound as the reference tools/panel.py client.
 
@@ -157,7 +158,10 @@ class PanelBridge:
             return False
 
     def _send_touch(self, phase: int, x: float, y: float, finger: int = 0) -> bool:
-        return self.send_raw(struct.pack("<IIIff", TOUCH, finger, phase, float(x), float(y)))
+        # One write keeps the timestamp paired with its touch across senders.
+        record = struct.pack("<IQQ", INPUT_TIME, time.monotonic_ns(), 0)
+        record += struct.pack("<IIIff", TOUCH, finger, phase, float(x), float(y))
+        return self.send_raw(record)
 
     def touch(self, phase: int, x: float, y: float, finger: int = 0) -> bool:
         with self.input_lock:

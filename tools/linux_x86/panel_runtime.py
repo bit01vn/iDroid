@@ -33,7 +33,10 @@ class PanelRuntime:
         native = target / source_native.name
         if source_native.is_file():
             self.install(source_native, native)
-        return entrypoint, native if source_native.is_file() else None
+            return entrypoint, native
+        # Unlink preserves existing mappings while future viewers use Pillow.
+        native.unlink(missing_ok=True)
+        return entrypoint, None
 
 
 if __name__ == '__main__':

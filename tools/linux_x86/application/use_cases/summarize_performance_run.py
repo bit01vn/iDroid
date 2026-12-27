@@ -4,30 +4,14 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
 import math
+
+from tools.linux_x86.domain.value_objects.metric_summary import MetricSummary
 
 from tools.linux_x86.domain.ports.performance_sample_source import (
     PerformanceSampleSource,
 )
 from tools.linux_x86.domain.value_objects.performance_sample import PerformanceSample
-
-
-@dataclass(frozen=True)
-class MetricSummary:
-    """Aggregated statistics for one (run, scenario, metric, unit) series."""
-
-    run: str
-    scenario: str
-    metric: str
-    unit: str
-    sample_count: int
-    missing_count: int
-    p50: float | None
-    p95: float | None
-    maximum: float | None
-    over_100ms_ratio: float | None
-    missing_reasons: tuple[str, ...]
 
 
 class SummarizePerformanceRun:

@@ -39,6 +39,26 @@ class LinuxProcessSampleSourceTest(unittest.TestCase):
             self.assertAlmostEqual(by_metric["total_swap_mib"].value or 0.0, 1.0)
             self.assertAlmostEqual(by_metric["memory_psi_some_avg10"].value or 0.0, 1.25)
 
+    def test_partial_process_memory_is_not_reported_as_total(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            proc = Path(temporary)
+            for pid in ("301", "302"):
+                process = proc / pid
+                process.mkdir()
+                (process / "cmdline").write_bytes(b"gpu-host\x00")
+                (process / "stat").write_text(
+                    pid + " (gpu-host) S " + " ".join(["0"] * 20))
+            (proc / "301/smaps_rollup").write_text(
+                "Rss: 20480 kB\nPss: 10240 kB\nSwap: 1024 kB\n")
+            samples = LinuxProcessSampleSource(proc_root=proc).collect_samples("test", "idle")
+            metrics = {sample.metric: sample for sample in samples}
+            self.assertEqual(metrics["process_count"].value, 2)
+            for metric in ("total_pss_mib", "total_rss_mib", "total_swap_mib"):
+                with self.subTest(metric=metric):
+                    self.assertIsNone(metrics[metric].value)
+                    self.assertEqual(metrics[metric].missing_reason,
+                                     "smaps_rollup_incomplete")
+
     def test_records_missing_reason_when_smaps_unreadable(self) -> None:
         with tempfile.TemporaryDirectory(prefix="idroid-procfs-err-") as temporary:
             proc = Path(temporary)

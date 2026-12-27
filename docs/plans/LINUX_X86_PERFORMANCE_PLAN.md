@@ -5,6 +5,21 @@ web panel. Ưu tiên chạm có phản hồi, cuộn đều, mở app dùng đư
 hiệu năng sau 30 phút. Đo WSL riêng nếu cần. Không thay đổi Android hay
 giao thức panel trong đợt này. [Handoff](LINUX_X86_HANDOFF.md) giữ trạng thái triển khai.
 
+## Cập nhật triển khai
+
+Đã giữ nguyên guest 1488×2266 theo quyết định của người dùng. Bundle dự án
+lấy từ APK beta chính thức có source lock khớp, kết hợp native GPU runtime đã
+sửa capability selection, đã chạy guest lên Home với wallpaper. Thiếu Mac
+không còn chặn lượt nghiệm thu này. Chi tiết phiên bản, test và số đo trong
+[handoff](LINUX_X86_HANDOFF.md).
+
+Các mốc tiếp theo dựa trên lượt GPU đầu gồm đo lại sau sửa CPU topology,
+nghiệm thu Settings/Files trên kernel mới, rồi thu timeline touch → event
+queue → guest render → server frame để tìm khoảng trễ còn lại. Stage nhận
+RGBA/encode hiện chỉ khoảng 3.55/5.44 ms ở trung vị, trong khi proxy phản hồi
+JPEG khoảng 308 ms. Chưa đủ căn cứ đổi presenter hoặc giảm chất lượng ảnh.
+Cần đo lặp ít nhất ba lượt và chạy bền trước khi đổi mặc định cache.
+
 ## 1. Căn cứ và quyết định ban đầu
 
 Đo một lượt trên host ở `a7caa90f` cùng thay đổi chưa commit, session STOPPED.
