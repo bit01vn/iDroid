@@ -635,6 +635,7 @@ extern int g_nguest_env;
 // Optional comma-separated executable names for cluster affinity.
 extern const char* g_p_core_programs;
 extern const char* g_e_core_programs;
+extern bool g_p_core_apps;
 extern bool g_packages_enabled;  // read-only boot decision for the installer
 extern bool g_tweaks_enabled;
 bool safe_mode_active();         // true after SpringBoard crashes twice with tweaks

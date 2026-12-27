@@ -153,6 +153,18 @@ inline bool should_boost(const char* path, bool app) {
   return true;
 }
 
+enum class ExecCluster { kDefault, kPerformance, kEfficiency };
+
+// Decides cluster affinity on exec(): explicit --p-cores wins, then explicit
+// --e-cores, then opt-in --p-cores-apps for user-facing foreground .app bundles.
+inline ExecCluster select_exec_cluster(const char* path, bool app, bool p_matched,
+                                       bool e_matched, bool p_core_apps) {
+  if (p_matched) return ExecCluster::kPerformance;
+  if (e_matched) return ExecCluster::kEfficiency;
+  if (p_core_apps && should_boost(path, app)) return ExecCluster::kPerformance;
+  return ExecCluster::kDefault;
+}
+
 struct State {
   cpu_set_t saved{};
   cpu_set_t fast{};

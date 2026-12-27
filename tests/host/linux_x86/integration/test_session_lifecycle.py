@@ -318,6 +318,67 @@ class SessionLifecycleTest(unittest.TestCase):
         self.assertIn("--e-cores", args)
         e_idx = args.index("--e-cores")
         self.assertIn("chronod", args[e_idx + 1])
+        self.assertIn("--p-cores-apps", args)
+
+    def test_gpu_host_respects_p_core_opt_out_env(self):
+        fake_gpu_host = self.directory / "fake-gpu-host-affinity"
+        fake_gpu_host.write_text(
+            '#!/bin/sh\n'
+            'sock=""\n'
+            'for arg in "$@"; do sock="$arg"; done\n'
+            'touch "$sock"\n'
+            'exec sleep 60\n'
+        )
+        fake_gpu_host.chmod(0o755)
+        self.environment["IDROID_GPU_HOST"] = str(fake_gpu_host)
+        self.environment["IDROID_GPU_HOST_P_CORES"] = "0"
+
+        result = self.command(
+            "session", "start", "--root", str(self.root), "--web-port", "0", "--gpu"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("GPU-host P-cores:", self.command("status").stdout)
+
+    def test_gpu_host_pins_to_detected_p_cores_on_hybrid_topology(self):
+        allowed = sorted(os.sched_getaffinity(0))
+        if len(allowed) < 3:
+            self.skipTest("requires at least 3 allowed CPUs")
+        fast_cpus = allowed[:2]
+        slow_cpus = allowed[2:]
+        cpufreq = self.directory / "cpufreq"
+        cpufreq.mkdir()
+        p0 = cpufreq / "policy0"
+        p0.mkdir()
+        (p0 / "cpuinfo_max_freq").write_text("4800000\n")
+        (p0 / "related_cpus").write_text(",".join(str(c) for c in fast_cpus) + "\n")
+        p1 = cpufreq / "policy1"
+        p1.mkdir()
+        (p1 / "cpuinfo_max_freq").write_text("3500000\n")
+        (p1 / "related_cpus").write_text(",".join(str(c) for c in slow_cpus) + "\n")
+
+        fake_gpu_host = self.directory / "fake-gpu-host-pinned"
+        fake_gpu_host.write_text(
+            '#!/bin/sh\n'
+            'sock=""\n'
+            'for arg in "$@"; do sock="$arg"; done\n'
+            'touch "$sock"\n'
+            'exec sleep 60\n'
+        )
+        fake_gpu_host.chmod(0o755)
+        self.environment["IDROID_GPU_HOST"] = str(fake_gpu_host)
+        self.environment["IDROID_CPUFREQ_ROOT"] = str(cpufreq)
+        self.environment.pop("IDROID_GPU_HOST_P_CORES", None)
+
+        result = self.command(
+            "session", "start", "--root", str(self.root), "--web-port", "0", "--gpu"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status_out = self.command("status").stdout
+        self.assertIn("GPU-host P-cores:", status_out)
+        import json
+        state = json.loads((self.state / "session.json").read_text())
+        gpu_pid = state["gpu-host"]["pid"]
+        self.assertEqual(os.sched_getaffinity(gpu_pid), set(fast_cpus))
 
 
 if __name__ == "__main__":

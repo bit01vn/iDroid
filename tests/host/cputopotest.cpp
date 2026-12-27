@@ -516,6 +516,35 @@ int main() {
     check(!launch_boost::should_boost(nullptr, true) && !launch_boost::should_boost("", true),
           "launch_boost rejects null or empty paths");
 
+    check(launch_boost::select_exec_cluster(
+              "/Applications/MobileSafari.app/MobileSafari", true, false, false, true) ==
+              launch_boost::ExecCluster::kPerformance,
+          "select_exec_cluster places foreground apps on P-cores when --p-cores-apps is enabled");
+    check(launch_boost::select_exec_cluster(
+              "/var/containers/Bundle/Application/1234/Demo.app/Demo", true, false, false, true) ==
+              launch_boost::ExecCluster::kPerformance,
+          "select_exec_cluster places user-installed apps on P-cores when --p-cores-apps is enabled");
+    check(launch_boost::select_exec_cluster(
+              "/Applications/MobileSafari.app/MobileSafari", true, false, false, false) ==
+              launch_boost::ExecCluster::kDefault,
+          "select_exec_cluster stays default when --p-cores-apps is disabled");
+    check(launch_boost::select_exec_cluster(
+              "/Applications/MobileSafari.app/MobileSafari", true, false, true, true) ==
+              launch_boost::ExecCluster::kEfficiency,
+          "select_exec_cluster lets explicit --e-cores override --p-cores-apps");
+    check(launch_boost::select_exec_cluster(
+              "/System/Library/CoreServices/SpringBoard.app/SpringBoard", true, true, false, true) ==
+              launch_boost::ExecCluster::kPerformance,
+          "select_exec_cluster honors explicit --p-cores");
+    check(launch_boost::select_exec_cluster(
+              "/Applications/Weather.app/PlugIns/WeatherWidget.appex/WeatherWidget", true, false,
+              false, true) == launch_boost::ExecCluster::kDefault,
+          "select_exec_cluster does not promote app extensions under --p-cores-apps");
+    check(launch_boost::select_exec_cluster(
+              "/Applications/Preferences.app/Preferences", false, false, false, true) ==
+              launch_boost::ExecCluster::kDefault,
+          "select_exec_cluster requires app spawn type under --p-cores-apps");
+
     struct FakeAff {
       int64_t now = 1000000000LL;
       cpu_set_t mask{};      // kernel task->cpus_mask

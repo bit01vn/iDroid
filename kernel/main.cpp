@@ -71,7 +71,7 @@ void usage() {
           "[--bluetooth-socket PATH] [--carplay-bluetooth] [--carplay] [--casefold-volume PATH] "
           "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
           "[--gamepad SLOT VID PID FLAGS UUID NAME]... [--keyboard SLOT VID PID FLAGS UUID NAME]... [--mouse SLOT VID PID FLAGS UUID NAME]... "
-          "[--p-cores PROGRAMS] [--e-cores PROGRAMS] "
+          "[--p-cores PROGRAMS] [--e-cores PROGRAMS] [--p-cores-apps] "
           "[--avc-decoder] [--hevc-decoder] [--vp9-decoder] [--av1-decoder] "
           "[--syscall-user-dispatch [--exec-validation-helper /host/executable]] "
           "/guest/program [args...]\n");
@@ -257,6 +257,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--tweaks")) proc::g_tweaks_enabled = true;
     else if (!strcmp(argv[i], "--p-cores") && i + 1 < argc) proc::g_p_core_programs = argv[++i];
     else if (!strcmp(argv[i], "--e-cores") && i + 1 < argc) proc::g_e_core_programs = argv[++i];
+    else if (!strcmp(argv[i], "--p-cores-apps")) proc::g_p_core_apps = true;
     else if (!strcmp(argv[i], "--no-qos-nice")) threads::g_qos_nice = false;
     else if (!strcmp(argv[i], "--rcv-spin") && i + 1 < argc) {
       const int us = atoi(argv[++i]);

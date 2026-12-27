@@ -16,6 +16,11 @@ import time
 from tools.linux_x86.composition.linux_x86_micro_vm_container import (
     LinuxX86MicroVmContainer,
 )
+from tools.linux_x86.host_cpu_topology import (
+    DEFAULT_CPUFREQ_ROOT,
+    detect_host_p_core_cpus,
+    format_cpu_list,
+)
 from tools.linux_x86.infrastructure.adapters.filesystem_vulkan_icd_manifest_catalog_adapter import (
     DEFAULT_VULKAN_ICD_SEARCH_DIRECTORIES,
 )
@@ -140,6 +145,8 @@ class LinuxSession:
             if state.get("gpu_icd"):
                 driver_kind = state.get("gpu_driver_kind", "unknown")
                 print(f"GPU Vulkan ICD: {state['gpu_icd']} ({driver_kind})")
+            if state.get("gpu_host_p_cores"):
+                print(f"GPU-host P-cores: {state['gpu_host_p_cores']}")
         print(f"Panel TCP:      127.0.0.1:{state.get('panel_port', 'unknown')}")
         if state.get("translation_cache_mib") is not None:
             print(f"Translation cache: {state['translation_cache_mib']} MiB per process")
@@ -227,6 +234,16 @@ class LinuxSession:
                     gpu_cmd = [str(gpu_host), "--surface-ram", str(arguments.surface_ram), str(gpu_socket)]
                     gpu_child, state["gpu-host"] = self.launch(gpu_cmd, "gpu-host", gpu_env)
                     children.append(gpu_child)
+                    if gpu_env.get("IDROID_GPU_HOST_P_CORES", "1") != "0":
+                        cpufreq_override = gpu_env.get("IDROID_CPUFREQ_ROOT", "").strip()
+                        cpufreq_root = Path(cpufreq_override) if cpufreq_override else DEFAULT_CPUFREQ_ROOT
+                        p_cores = detect_host_p_core_cpus(cpufreq_root=cpufreq_root)
+                        if p_cores is not None:
+                            try:
+                                os.sched_setaffinity(gpu_child.pid, p_cores)
+                                state["gpu_host_p_cores"] = format_cpu_list(p_cores)
+                            except (AttributeError, OSError):
+                                pass
                     sock_deadline = time.monotonic() + 5.0
                     while time.monotonic() < sock_deadline:
                         if gpu_child.poll() is not None:

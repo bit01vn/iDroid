@@ -75,7 +75,7 @@ struct alignas(4096) ShmRpc {
 };
 
 inline void shm_rpc_init(ShmRpc* rpc) {
-  memset(rpc, 0, offsetof(ShmRpc, req_ring));
+  memset(static_cast<void*>(rpc), 0, offsetof(ShmRpc, req_ring));
   rpc->magic = kShmRpcMagic;
   rpc->version = kShmRpcVersion;
   rpc->ring_bytes = kShmRpcRingBytes;

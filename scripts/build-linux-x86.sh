@@ -59,6 +59,8 @@ PYTHONPATH="$ROOT" python3 -m unittest \
   tests/host/linux_x86/integration/infrastructure/test_synthetic_macho_fixture_writer_adapter.py \
   tests/host/linux_x86/integration/presentation/test_linux_x86_micro_vm_cli_controller.py \
   tests/host/linux_x86/integration/composition/test_linux_x86_micro_vm_container.py \
+  tests/host/linux_x86/unit/test_host_cpu_topology.py \
+  tests/host/linux_x86/integration/test_gpu_blur_startup.py \
   tests/host/linux_x86/integration/test_panel_runtime.py \
   tests/host/linux_x86/integration/test_session_lifecycle.py -v
 

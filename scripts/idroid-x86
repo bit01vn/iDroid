@@ -199,11 +199,11 @@ case "${1:-}" in
     SCRATCH_ARG="$2"
     PANEL_PORT_ARG="$3"
     PROGRAM_ARG="$4"
-    P_CORES="${IDROID_P_CORES:-SpringBoard,backboardd,Preferences,Files}"
+    P_CORES="${IDROID_P_CORES:-SpringBoard,backboardd}"
     E_CORES="${IDROID_E_CORES:-chronod,WidgetRenderer_Default,RemindersWidget,HomeWidgetLockScreen,HomeEnergyWidget,JournalWidgets,StocksWidget,WorldClockWidget}"
     set -- "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
       --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
-      --home-cores --p-cores "$P_CORES" --e-cores "$E_CORES"
+      --home-cores --p-cores "$P_CORES" --e-cores "$E_CORES" --p-cores-apps
     if [ -n "${IDROID_SESSION_GPU_BUNDLE:-}" ] && [ -d "$IDROID_SESSION_GPU_BUNDLE" ]; then
       set -- "$@" --gpu-bundle "$IDROID_SESSION_GPU_BUNDLE"
     fi
