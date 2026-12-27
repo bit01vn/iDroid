@@ -30,7 +30,7 @@
 # to change a patch, move to a newer upstream commit and send a patch upstream.
 set -eu
 . "$(dirname "$0")/../gpu/env.sh"
-SOURCES=$(grep -v -e '^#' -e '^$' "$REPO/gpu/sources.lock")
+SOURCES=$(sed 's/\r$//' "$REPO/gpu/sources.lock" | grep -v -e '^#' -e '^$')
 save=
 if [ "${1:-}" = save ]; then save=1 && shift; fi
 for name in "$@"; do

@@ -66,6 +66,7 @@ HOST_TESTS="
   fdtest
   proclifecycle
   procsignaltest
+  procmemorypressuretest
   airdropenvtest
   waittest
   rlimittest
@@ -93,6 +94,9 @@ HOST_TESTS="
   memobjsnapshotpintest
   memobjsharedsnapshottest
   identitytest
+  devicememorytest
+  terminationreasontest
+  devicememorymachtest
   deviceidtest
   iokittest
   scalertest
@@ -250,6 +254,7 @@ if [ -x "$CXX" ]; then
   link_test bsdlocktest    tests/host/bsdlocktest.cpp "$OBJ/bsd_lock.o" "$OBJ/darwin.o"
   link_test proclifecycle  -Wl,--wrap=waitid -Wl,--wrap=waitpid -Wl,--wrap=wait4 tests/host/proclifecycle.cpp "$OBJ/fileport.o" "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o" "$OBJ/sysv_sem.o" "$OBJ/sysv_shm.o"
   link_test procsignaltest -Wl,--wrap=kill tests/host/procsignaltest.cpp "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o"
+  link_test procmemorypressuretest -Wl,--wrap=kill -Wl,--wrap=fopen -Wl,--wrap=clock_gettime tests/host/procmemorypressuretest.cpp
   link_test airdropenvtest tests/host/airdropenvtest.cpp "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/commpage.o"
   link_test lockreusetest  tests/host/lockreusetest.cpp "$OBJ/counter.o"
   link_test waittest       tests/host/waittest.cpp "$OBJ/shm.o" "$OBJ/counter.o"
@@ -291,6 +296,9 @@ if [ -x "$CXX" ]; then
   link_test memobjsnapshotpintest tests/host/memobjsnapshotpintest.cpp "$OBJ/shm.o" "$OBJ/counter.o"
   link_test memobjsharedsnapshottest tests/host/memobjsharedsnapshottest.cpp "$OBJ/shm.o" "$OBJ/counter.o"
   link_test identitytest   tests/host/identitytest.cpp "$OBJ/identity.o" "$OBJ/path.o" "$OBJ/darwin.o"
+  link_test devicememorytest tests/host/devicememorytest.cpp
+  link_test terminationreasontest tests/host/terminationreasontest.cpp
+  link_test devicememorymachtest -Wl,--wrap=fopen tests/host/devicememorymachtest.cpp "$OBJ/identity.o" "$OBJ/path.o" "$OBJ/darwin.o"
   link_test deviceidtest   tests/host/deviceidtest.cpp "$OBJ/device_id.o" "$OBJ/path.o" "$OBJ/darwin.o"
   link_test iokittest      tests/host/iokittest.cpp "$OBJ/iokit.o" "$OBJ/device_id.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
   link_test scalertest     tests/host/scalertest.cpp "$OBJ/scaler.o" "$OBJ/log.o"
@@ -393,6 +401,12 @@ if [ "$TARGET" = local ]; then
   done
 fi
 # fdtest, xattrtest and machotest need nothing of Android: without the NDK, this machine builds them.
+if [ "$TARGET" = local ] && [ ! -x build/host/procmemorypressuretest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -static -pthread \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -Wl,--wrap=kill -Wl,--wrap=fopen -Wl,--wrap=clock_gettime \
+    tests/host/procmemorypressuretest.cpp -o build/host/procmemorypressuretest
+fi
 if [ "$TARGET" = local ] && [ ! -x build/host/fdtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/fdtest.cpp kernel/bsd_fd.cpp kernel/darwin.cpp kernel/path.cpp -o build/host/fdtest
@@ -491,6 +505,18 @@ if [ "$TARGET" = local ] && [ ! -x build/host/identitytest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     tests/host/identitytest.cpp kernel/identity.cpp kernel/path.cpp kernel/darwin.cpp -o build/host/identitytest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/devicememorytest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 tests/host/devicememorytest.cpp -o build/host/devicememorytest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/terminationreasontest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 tests/host/terminationreasontest.cpp -o build/host/terminationreasontest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/devicememorymachtest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=fopen \
+    tests/host/devicememorymachtest.cpp kernel/identity.cpp kernel/path.cpp kernel/darwin.cpp \
+    -o build/host/devicememorymachtest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/deviceidtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \

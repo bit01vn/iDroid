@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/sysinfo.h>
+#include "device_memory.h"
 #include <sys/uio.h>
 #include <unistd.h>
 #include <time.h>
@@ -430,12 +431,7 @@ void processor_load(uint32_t* ticks, int count) {
   }
 }
 uint64_t memsize() {
-  static const uint64_t cached = [] {
-    struct sysinfo si{};
-    sysinfo(&si);
-    return static_cast<uint64_t>(si.totalram) * si.mem_unit;
-  }();
-  return cached;
+  return identity::physical_memory_bytes();
 }
 
 uint64_t host_page_size() {
@@ -554,12 +550,14 @@ void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_
 uint32_t vm_stats(int32_t* out, uint32_t cap, bool* have_occupancy = nullptr) {
   uint32_t v[40] = {};
   unsigned occupancy = 0;
+  uint64_t host_bytes = 0;
   FILE* f = fopen("/proc/meminfo", "re");
   if (f) {
     char line[128], key[32];
     unsigned long long kb = 0;
     while (fgets(line, sizeof line, f)) {
       if (sscanf(line, "%31s %llu", key, &kb) != 2) continue;
+      if (!strcmp(key, "MemTotal:")) host_bytes = kb * 1024;
       uint32_t pages = static_cast<uint32_t>(kb / 16);
       if (!strcmp(key, "MemFree:")) { v[0] = pages; occupancy |= 1; }
       else if (!strcmp(key, "Active:")) { v[1] = pages; occupancy |= 2; }
@@ -571,6 +569,9 @@ uint32_t vm_stats(int32_t* out, uint32_t cap, bool* have_occupancy = nullptr) {
     }
     fclose(f);
   }
+  const uint64_t guest_bytes = memsize();
+  for (unsigned index : {0u, 1u, 2u, 3u, 34u, 35u})
+    v[index] = device_memory::occupancy_pages(v[index], host_bytes, guest_bytes);
   if (have_occupancy) *have_occupancy = occupancy == 7;
   uint32_t n = cap < 40 ? cap : 40;
   memcpy(out, v, n * 4);

@@ -114,6 +114,10 @@ int main() {
       };
       auto exists = [](const std::string& p) { return access(p.c_str(), F_OK) == 0; };
       path::set_root(proot.c_str());
+      if (identity::physical_memory_bytes() != (4ull << 30)) {
+        fprintf(stderr, "FAIL iPad mini 6 physical RAM profile\n");
+        ++cfails;
+      }
 
       // 1. Initial unmodified iPad boot leaves cache and display_scale() untouched and writes no marker.
       write_cache();

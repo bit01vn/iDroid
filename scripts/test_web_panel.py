@@ -8,7 +8,9 @@ import types
 import unittest
 
 # The panel only uses Pillow when decoding frames; provide the module for the parse tests.
-if "PIL" not in sys.modules:
+try:
+    from PIL import Image
+except ImportError:
     pil = types.ModuleType("PIL")
     image = types.ModuleType("PIL.Image")
     image.Image = object
@@ -51,7 +53,7 @@ class ControlBody(unittest.TestCase):
         def __init__(self):
             self.calls = []
 
-        def touch(self, phase, x, y, finger=1):
+        def touch(self, phase, x, y, finger=0):
             self.calls.append(("touch", phase, x, y))
             return True
 
@@ -61,6 +63,7 @@ class ControlBody(unittest.TestCase):
 
         def swipe(self, x0, y0, x1, y1, duration=0.25):
             self.calls.append(("swipe", x0, y0, x1, y1, duration))
+            return True
 
     def post(self, path, body):
         import email.message

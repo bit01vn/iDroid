@@ -34,6 +34,9 @@ unsigned display_scale();
 
 // Read once a process, from the root set at start.
 const Identity& get();
+// Device physical capacity for known profiles, host capacity otherwise.
+// This is a hardware report, not the host's current available memory.
+uint64_t physical_memory_bytes();
 // Whether the root is a phone's (the firmware iDroid was made for), a watch's, an Apple TV's, or a Mac's.
 bool phone();
 bool watch();

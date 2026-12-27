@@ -4,6 +4,7 @@
 
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/sysinfo.h>
 
 #include <cerrno>
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include <string>
 
 #include "path.h"
+#include "device_memory.h"
 
 namespace idroid::identity {
 namespace {
@@ -73,6 +75,13 @@ const Identity& get() {
 }
 
 unsigned display_scale() { return g_scale; }
+
+uint64_t physical_memory_bytes() {
+  struct sysinfo information{};
+  sysinfo(&information);
+  return device_memory::physical_bytes(get().machine,
+      static_cast<uint64_t>(information.totalram) * information.mem_unit);
+}
 
 bool configure_device_model(const char* model) {
   if (!model || !ios()) return false;

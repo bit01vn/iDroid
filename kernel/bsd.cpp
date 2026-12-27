@@ -68,6 +68,7 @@
 #include "loader.h"
 #include "lock.h"
 #include "log.h"
+#include "termination_reason.h"
 #include "lock.h"
 #include "memobj.h"
 #include "open_guard.h"
@@ -4998,8 +4999,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (n == B_terminate_with_payload && static_cast<int32_t>(a[0]) != proc::self_pid()) {
         // terminate_with_payload(pid, namespace, code, payload, size, reason_string, flags):
         // another process (RunningBoard ending an app or extension): SIGKILL with a reason.
-        ILOG(kMissing, "terminate_with_payload: pid %d ends pid %d: %s", proc::self_pid(),
-             static_cast<int32_t>(a[0]), reason);
+        termination_reason::record(proc::self_pid(), static_cast<int32_t>(a[0]),
+                                   a[1], a[2], a[6], reason);
         const uint64_t k[3] = {a[0], 9, 0};
         return proc::kill(c, k);
       }

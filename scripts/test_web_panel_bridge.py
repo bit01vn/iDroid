@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Isolated TCP/HTTP checks for the web panel; no guest or fixed ports required."""
+import http.client
+import importlib.util
+import io
+import json
+from pathlib import Path
+import socket
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+from PIL import Image
+
+spec = importlib.util.spec_from_file_location(
+    "web_panel_bridge", Path(__file__).resolve().parents[1] / "docker/web-panel.py")
+panel = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(panel)
+
+
+class PanelBridgeIntegration(unittest.TestCase):
+    def setUp(self):
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen()
+        self.listener.settimeout(4)
+        self.bridge = panel.PanelBridge(*self.listener.getsockname())
+        self.server = panel.ThreadingHTTPServer(
+            ("127.0.0.1", 0), panel.make_handler(self.bridge))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.peers = []
+        self.bridge.start()
+        self.peer = self.accept()
+
+    def tearDown(self):
+        if hasattr(self.bridge, "stop"):
+            self.bridge.stop()
+        for peer in self.peers:
+            peer.close()
+        self.listener.close()
+        self.server.shutdown()
+        self.server.server_close()
+
+    def accept(self):
+        peer, _ = self.listener.accept()
+        peer.settimeout(4)
+        self.peers.append(peer)
+        return peer
+
+    def request(self, path, body=None):
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+        connection.request("GET" if body is None else "POST", path,
+                           None if body is None else json.dumps(body),
+                           {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        result = response.status, response.read()
+        connection.close()
+        return result
+
+    def wait_for(self, predicate):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.01)
+        self.fail("panel state did not converge")
+
+    def frame(self, peer, color):
+        peer.sendall(struct.pack("<4I", panel.FRAME, 2, 2, 1) + bytes(color) * 4)
+
+    def test_http_page_loads_packaged_controls(self):
+        status, body = self.request("/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"<!doctype html>", body)
+        self.assertIn(b"/stream.mjpg", body)
+        self.assertIn(b"/api/touch", body)
+
+    def test_control_socket_disables_tcp_packet_coalescing(self):
+        self.wait_for(lambda: self.bridge.connected)
+        with self.bridge.lock:
+            self.assertEqual(self.bridge.sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 1)
+
+    def test_copied_docker_panel_runs_outside_repository(self):
+        docker = Path(__file__).resolve().parents[1] / "docker"
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "panel"
+            destination.mkdir()
+            shutil.copy2(docker / "web-panel.py", destination)
+            shutil.copytree(docker / "idroid_web_panel", destination / "idroid_web_panel")
+            result = subprocess.run(
+                [sys.executable, str(destination / "web-panel.py"), "--help"],
+                cwd=temporary, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("--panel-port", result.stdout)
+
+    def test_frames_and_disconnect_do_not_publish_stale_readiness(self):
+        self.frame(self.peer, (255, 0, 0, 255))
+        self.wait_for(lambda: self.bridge.frames == 1)
+        status, image = self.request("/frame.jpg")
+        self.assertEqual(status, 200)
+        self.assertEqual(Image.open(io.BytesIO(image)).size, (2, 2))
+        self.peer.shutdown(socket.SHUT_RDWR)
+        self.peer.close()
+        self.wait_for(lambda: not self.bridge.connected)
+        self.assertEqual(self.request("/frame.jpg")[0], 503)
+        self.peer = self.accept()
+        self.wait_for(lambda: self.bridge.connected)
+        state = json.loads(self.request("/api/status")[1])
+        self.assertEqual((state["frames"], state["width"], state["height"]), (0, 0, 0))
+        self.frame(self.peer, (0, 255, 0, 255))
+        self.wait_for(lambda: self.bridge.frames == 1)
+        image = Image.open(io.BytesIO(self.request("/frame.jpg")[1]))
+        self.assertGreater(image.getpixel((0, 0))[1], 240)
+
+    def test_http_controls_deliver_wire_records_and_report_disconnection(self):
+        self.assertEqual(self.request("/api/touch", {"phase": 0, "x": .25, "y": .5})[0], 204)
+        self.assertEqual(struct.unpack("<3I2f", panel.recv_exact(self.peer, 20)),
+                         (panel.TOUCH, 0, 0, .25, .5))
+        self.assertEqual(self.request("/api/key", {"name": "home"})[0], 204)
+        keys = struct.unpack("<10I", panel.recv_exact(self.peer, 40))
+        self.assertEqual(keys, (panel.KEY, 12, 64, 1, 0, panel.KEY, 12, 64, 0, 0))
+        self.assertEqual(self.request("/api/swipe", {"duration": .02})[0], 204)
+        records = struct.unpack("<3I2f3I2f3I2f3I2f", panel.recv_exact(self.peer, 80))
+        self.assertEqual([records[index] for index in (2, 7, 12, 17)], [0, 1, 1, 2])
+        self.assertEqual([records[index] for index in (1, 6, 11, 16)], [0, 0, 0, 0])
+        self.assertEqual(self.request("/api/touch", {"phase": .5})[0], 400)
+        self.peer.shutdown(socket.SHUT_RDWR)
+        self.peer.close()
+        self.wait_for(lambda: not self.bridge.connected)
+        for endpoint, body in (("touch", {}), ("swipe", {}), ("key", {"name": "home"})):
+            self.assertEqual(self.request("/api/" + endpoint, body)[0], 503)
+
+    def test_malformed_frame_disconnects_without_waiting_for_payload(self):
+        self.wait_for(lambda: self.bridge.connected)
+        self.peer.sendall(struct.pack("<4I", panel.FRAME, 0xffffffff, 0xffffffff, 1))
+        self.wait_for(lambda: not self.bridge.connected)
+        self.assertEqual(self.bridge.frames, 0)
+
+    def test_idle_stream_disconnect_releases_handler(self):
+        finished = threading.Event()
+        original = self.server.RequestHandlerClass
+
+        class ObservedHandler(original):
+            def finish(self):
+                try:
+                    super().finish()
+                finally:
+                    finished.set()
+
+        self.server.RequestHandlerClass = ObservedHandler
+        connection = socket.create_connection(self.server.server_address, timeout=3)
+        connection.sendall(b"GET /stream.mjpg HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        self.assertIn(b"200", connection.recv(1024))
+        connection.shutdown(socket.SHUT_RDWR)
+        connection.close()
+        self.assertTrue(finished.wait(2), "idle viewer leaked its stream handler")
+
+    def test_mjpeg_updates_when_frame_count_repeats_after_reconnection(self):
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+        connection.request("GET", "/stream.mjpg?retry=123")
+        response = connection.getresponse()
+
+        def read_image():
+            self.assertEqual(response.readline(), b"--frame\r\n")
+            self.assertEqual(response.readline(), b"Content-Type: image/jpeg\r\n")
+            length = int(response.readline().split(b":")[1])
+            self.assertEqual(response.readline(), b"\r\n")
+            image = Image.open(io.BytesIO(response.read(length)))
+            self.assertEqual(response.read(2), b"\r\n")
+            return image
+
+        try:
+            self.frame(self.peer, (255, 0, 0, 255))
+            self.assertGreater(read_image().getpixel((0, 0))[0], 240)
+            self.peer.shutdown(socket.SHUT_RDWR)
+            self.peer.close()
+            self.peer = self.accept()
+            self.frame(self.peer, (0, 255, 0, 255))
+            self.assertGreater(read_image().getpixel((0, 0))[1], 240)
+        finally:
+            response.close()
+            connection.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // sysctl: the values an iPhone 14 (iPhone14,7, D27AP, A15) on iOS 27.2.1 (24B156) reports,
-// with host counts for CPUs and memory, and the device and system of the root (identity.h).
+// with host CPU counts and the device memory/system of the root (identity.h).
 #include <sys/sysinfo.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -67,9 +67,7 @@ int ncpu() { return static_cast<int>(sysconf(_SC_NPROCESSORS_CONF)); }
 int hwcap(unsigned long bit) { return (getauxval(AT_HWCAP) & bit) != 0 ? 1 : 0; }
 int hwcap2(unsigned long bit) { return (getauxval(AT_HWCAP2) & bit) != 0 ? 1 : 0; }
 int64_t memsize() {
-  struct sysinfo si;
-  sysinfo(&si);
-  return static_cast<int64_t>(si.totalram) * si.mem_unit;
+  return static_cast<int64_t>(identity::physical_memory_bytes());
 }
 
 Value str(const char* s) { return {T::kStr, s}; }

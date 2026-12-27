@@ -1,0 +1,203 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>iDroid (Docker)</title>
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  body {
+    margin: 0; background: #111; color: #eee; font-family: system-ui, -apple-system, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-height: 100vh; gap: 12px;
+  }
+  #stage {
+    position: relative; background: #000; border-radius: 28px; overflow: hidden;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.7), 0 0 0 2px #333;
+    max-height: 86vh; display: flex; align-items: center; justify-content: center;
+  }
+  #screen {
+    display: block; max-height: 86vh; max-width: 92vw; width: auto; height: auto;
+    touch-action: none; cursor: pointer;
+  }
+  #status {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.75); font-size: 15px; padding: 24px; text-align: center;
+    pointer-events: none;
+  }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  button {
+    background: #222; color: #eee; border: 1px solid #444; border-radius: 8px;
+    padding: 8px 14px; font-size: 13px; cursor: pointer;
+  }
+  button:hover { background: #333; }
+  .meta { font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <img id="screen" src="/stream.mjpg" alt="iOS screen" draggable="false">
+    <div id="status">Booting iOS... waiting for backboardd framebuffer</div>
+  </div>
+  <div class="bar">
+    <button onclick="pageSwipe(false)">Previous Home Page</button>
+    <button onclick="pageSwipe(true)">Next Home Page</button>
+    <button onclick="homeSwipe()">Home Swipe</button>
+    <button onclick="sendKey('power')">Wake / Power</button>
+    <button onclick="sendKey('volup')">Vol +</button>
+    <button onclick="sendKey('voldown')">Vol -</button>
+    <button onclick="controlCenter()">Control Center</button>
+  </div>
+  <div class="meta" id="meta">Connecting...</div>
+<script>
+const img = document.getElementById('screen');
+const statusEl = document.getElementById('status');
+const metaEl = document.getElementById('meta');
+
+let activePointer = null;
+let lastCoordinates = [0.5, 0.5];
+const sendQueue = [];
+let flushing = false;
+let streamFailed = false;
+let streamRetryTimer = null;
+let streamRetryDelay = 500;
+
+async function boundedFetch(path, options = {}, readJson = false) {
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(path, {...options, signal: controller.signal, cache: 'no-store'});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return readJson ? await response.json() : response;
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
+img.addEventListener('error', () => {
+  streamFailed = true;
+  statusEl.style.display = 'flex';
+  statusEl.textContent = 'Reconnecting image stream...';
+  if (streamRetryTimer !== null) return;
+  streamRetryTimer = setTimeout(() => {
+    streamRetryTimer = null;
+    img.src = `/stream.mjpg?retry=${Date.now()}`;
+    streamRetryDelay = Math.min(5000, streamRetryDelay * 2);
+  }, streamRetryDelay);
+});
+img.addEventListener('load', () => {
+  streamFailed = false;
+  streamRetryDelay = 500;
+  if (streamRetryTimer !== null) clearTimeout(streamRetryTimer);
+  streamRetryTimer = null;
+  statusEl.style.display = 'none';
+});
+
+function coords(e) {
+  const r = img.getBoundingClientRect();
+  return [
+    Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+    Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)),
+  ];
+}
+
+async function flushQueue() {
+  if (flushing) return;
+  flushing = true;
+  try {
+    while (sendQueue.length > 0) {
+      const item = sendQueue.shift();
+      try {
+        await boundedFetch(item.path, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(item.body),
+        });
+      } catch (_) {
+        sendQueue.length = 0;
+        activePointer = null;
+        metaEl.textContent = 'Input failed. Release the pointer and try again.';
+        try {
+          await boundedFetch('/api/touch', {method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({phase: 3, x: lastCoordinates[0], y: lastCoordinates[1]})});
+        } catch (_) {}
+      }
+    }
+  } finally {
+    flushing = false;
+  }
+}
+
+function post(path, body) {
+  // Coalesce consecutive move events already queued while keeping down/up/cancel strictly ordered.
+  if (
+    path === '/api/touch' &&
+    body.phase === 1 &&
+    sendQueue.length > 0 &&
+    sendQueue[sendQueue.length - 1].path === '/api/touch' &&
+    sendQueue[sendQueue.length - 1].body.phase === 1
+  ) {
+    sendQueue[sendQueue.length - 1].body = body;
+  } else {
+    sendQueue.push({path, body});
+  }
+  flushQueue();
+}
+
+img.addEventListener('pointerdown', (e) => {
+  if (activePointer !== null) return;
+  e.preventDefault();
+  img.setPointerCapture(e.pointerId);
+  activePointer = e.pointerId;
+  const [x, y] = coords(e);
+  lastCoordinates = [x, y];
+  post('/api/touch', {phase: 0, x, y});
+});
+img.addEventListener('pointermove', (e) => {
+  if (activePointer !== e.pointerId) return;
+  const [x, y] = coords(e);
+  lastCoordinates = [x, y];
+  post('/api/touch', {phase: 1, x, y});
+});
+function endPointer(e, phase, useLast = false) {
+  if (activePointer !== e.pointerId) return;
+  activePointer = null;
+  const [x, y] = useLast ? lastCoordinates : coords(e);
+  post('/api/touch', {phase, x, y});
+}
+img.addEventListener('pointerup', (e) => endPointer(e, 2));
+img.addEventListener('pointercancel', (e) => endPointer(e, 3));
+img.addEventListener('lostpointercapture', (e) => endPointer(e, 3, true));
+
+function sendKey(name) { post('/api/key', {name}); }
+function pageSwipe(next) {
+  post('/api/swipe', {x0: next ? 0.82 : 0.18, y0: 0.81, x1: next ? 0.18 : 0.82, y1: 0.81, duration: 0.6});
+}
+function homeSwipe() { post('/api/swipe', {x0: 0.5, y0: 0.995, x1: 0.5, y1: 0.4, duration: 0.25}); }
+function controlCenter() { post('/api/swipe', {x0: 0.85, y0: 0.0, x1: 0.85, y1: 0.45, duration: 0.25}); }
+
+async function pollStatus() {
+  try {
+    const s = await boundedFetch('/api/status', {}, true);
+    if (s.connected && s.frames > 0 && !streamFailed) {
+      statusEl.style.display = 'none';
+      metaEl.textContent = `Connected | ${s.width}x${s.height} | frame #${s.frames} | panel ${s.power ? 'on' : 'off'}`;
+    } else {
+      statusEl.style.display = 'flex';
+      statusEl.textContent = streamFailed ? 'Reconnecting image stream...' : s.connected
+        ? 'Connected to panel link; waiting for first iOS frame...'
+        : 'Booting iOS... waiting for backboardd panel link (port 27042)';
+      metaEl.textContent = s.connected ? 'Waiting for first frame...' : 'Waiting for backboardd...';
+    }
+  } catch (e) {
+    statusEl.style.display = 'flex';
+    statusEl.textContent = 'Waiting for viewer connection...';
+    metaEl.textContent = 'Not connected';
+  }
+  setTimeout(pollStatus, 1000);
+}
+pollStatus();
+</script>
+</body>
+</html>
