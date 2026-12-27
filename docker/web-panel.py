@@ -5,6 +5,7 @@ import argparse
 import importlib.util
 import json
 import select
+import socket
 from pathlib import Path
 import sys
 from http import HTTPStatus
@@ -116,6 +117,10 @@ def make_handler(bridge: PanelBridge):
             elif urlparse(self.path).path == "/stream.mjpg":
                 self.close_connection = True
                 self.connection.settimeout(5)
+                try:
+                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store")

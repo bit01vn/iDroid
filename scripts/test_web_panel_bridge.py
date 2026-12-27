@@ -212,6 +212,72 @@ class PanelBridgeIntegration(unittest.TestCase):
             response.close()
             connection.close()
 
+    def test_slow_encoder_drops_intermediate_frame_without_blocking_power(self):
+        first_started = threading.Event()
+        release_first = threading.Event()
+        real_encoder = self.bridge.encoder
+        encoded_colors = []
+
+        class BlockingFirstEncoder:
+            backend = "blocking-test"
+            name = "blocking-test"
+
+            def encode(self, width, height, rgba):
+                color = tuple(rgba[:4])
+                encoded_colors.append(color)
+                if len(encoded_colors) == 1:
+                    first_started.set()
+                    release_first.wait(timeout=3.0)
+                return real_encoder.encode(width, height, rgba)
+
+        self.bridge.encoder = BlockingFirstEncoder()
+        self.frame(self.peer, (255, 0, 0, 255))
+        self.assertTrue(first_started.wait(2.0), "encoder did not start first frame")
+        # While frame 1 is still encoding, send frame 2 (green), frame 3 (blue), and POWER=0.
+        self.frame(self.peer, (0, 255, 0, 255))
+        self.frame(self.peer, (0, 0, 255, 255))
+        self.peer.sendall(struct.pack("<4I", panel.POWER, 0, 60, 0))
+        # POWER must be processed immediately by the decoupled TCP reader without waiting for encode().
+        self.wait_for(lambda: self.bridge.power is False)
+        release_first.set()
+        self.wait_for(lambda: self.bridge.frames == 2)
+        self.assertEqual(encoded_colors, [(255, 0, 0, 255), (0, 0, 255, 255)])
+        metrics = self.bridge.metrics_snapshot()
+        self.assertGreaterEqual(metrics.get("dropped_frames", 0), 1)
+
+    def test_disconnect_discards_pending_unencoded_frame(self):
+        first_started = threading.Event()
+        release_first = threading.Event()
+        real_encoder = self.bridge.encoder
+        calls = 0
+
+        class BlockingFirstEncoder:
+            backend = "blocking-test"
+            name = "blocking-test"
+
+            def encode(self, width, height, rgba):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    first_started.set()
+                    release_first.wait(timeout=3.0)
+                return real_encoder.encode(width, height, rgba)
+
+        self.bridge.encoder = BlockingFirstEncoder()
+        self.frame(self.peer, (255, 0, 0, 255))
+        self.assertTrue(first_started.wait(2.0))
+        self.frame(self.peer, (0, 255, 0, 255))
+        # Give TCP reader a moment to queue the pending green frame, then disconnect.
+        time.sleep(0.05)
+        self.peer.shutdown(socket.SHUT_RDWR)
+        self.peer.close()
+        self.wait_for(lambda: not self.bridge.connected)
+        release_first.set()
+        self.peer = self.accept()
+        self.wait_for(lambda: self.bridge.connected)
+        time.sleep(0.05)
+        self.assertEqual(self.bridge.frames, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

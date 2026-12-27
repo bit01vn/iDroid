@@ -299,6 +299,26 @@ class SessionLifecycleTest(unittest.TestCase):
             (self.root / "System" / "Library" / "Extensions" / "reims-graphics.bundle").exists()
         )
 
+    def test_session_forwards_hybrid_core_placement_flags_to_ikernel(self):
+        captured_args = self.directory / "captured-core-args"
+        self.translator.write_text(
+            '#!/bin/sh\n'
+            f'printf "%s\\n" "$@" > "{captured_args}"\n'
+            'exec sleep 60\n'
+        )
+
+        result = self.command("session", "start", "--root", str(self.root), "--web-port", "0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = captured_args.read_text().splitlines()
+        self.assertIn("--home-cores", args)
+        self.assertIn("--p-cores", args)
+        p_idx = args.index("--p-cores")
+        self.assertIn("SpringBoard", args[p_idx + 1])
+        self.assertIn("backboardd", args[p_idx + 1])
+        self.assertIn("--e-cores", args)
+        e_idx = args.index("--e-cores")
+        self.assertIn("chronod", args[e_idx + 1])
+
 
 if __name__ == "__main__":
     unittest.main()

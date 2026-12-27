@@ -195,30 +195,24 @@ case "${1:-}" in
     else
       stage_native_runtime 0
     fi
-    if [ -n "${IDROID_GPU_SOCKET:-}" ]; then
-      if [ -n "${IDROID_SESSION_GPU_BUNDLE:-}" ] && [ -d "$IDROID_SESSION_GPU_BUNDLE" ]; then
-        exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
-          --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
-          --gpu-bundle "$IDROID_SESSION_GPU_BUNDLE" \
-          --root "$1" --scratch "$2" --gpu "$IDROID_GPU_SOCKET" \
-          --panel-port "$3" "$4"
-      fi
-      exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
-        --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
-        --root "$1" --scratch "$2" --gpu "$IDROID_GPU_SOCKET" \
-        --panel-port "$3" "$4"
-    fi
-    if [ -n "${IDROID_SESSION_GPU_BUNDLE:-}" ] && [ -d "$IDROID_SESSION_GPU_BUNDLE" ]; then
-      exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
-        --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
-        --gpu-bundle "$IDROID_SESSION_GPU_BUNDLE" \
-        --root "$1" --scratch "$2" --guest-env CA_DISABLE_ASYNCHRONOUS=1 \
-        --panel-port "$3" "$4"
-    fi
-    exec "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
+    ROOT_ARG="$1"
+    SCRATCH_ARG="$2"
+    PANEL_PORT_ARG="$3"
+    PROGRAM_ARG="$4"
+    P_CORES="${IDROID_P_CORES:-SpringBoard,backboardd,Preferences,Files}"
+    E_CORES="${IDROID_E_CORES:-chronod,WidgetRenderer_Default,RemindersWidget,HomeWidgetLockScreen,HomeEnergyWidget,JournalWidgets,StocksWidget,WorldClockWidget}"
+    set -- "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
       --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
-      --root "$1" --scratch "$2" --guest-env CA_DISABLE_ASYNCHRONOUS=1 \
-      --panel-port "$3" "$4"
+      --home-cores --p-cores "$P_CORES" --e-cores "$E_CORES"
+    if [ -n "${IDROID_SESSION_GPU_BUNDLE:-}" ] && [ -d "$IDROID_SESSION_GPU_BUNDLE" ]; then
+      set -- "$@" --gpu-bundle "$IDROID_SESSION_GPU_BUNDLE"
+    fi
+    if [ -n "${IDROID_GPU_SOCKET:-}" ]; then
+      set -- "$@" --root "$ROOT_ARG" --scratch "$SCRATCH_ARG" --gpu "$IDROID_GPU_SOCKET"
+    else
+      set -- "$@" --root "$ROOT_ARG" --scratch "$SCRATCH_ARG" --guest-env CA_DISABLE_ASYNCHRONOUS=1
+    fi
+    exec "$@" --panel-port "$PANEL_PORT_ARG" "$PROGRAM_ARG"
     ;;
   install-runtime) shift; cmd_install_runtime "$@" ;;
   init) shift; cmd_init "$@" ;;

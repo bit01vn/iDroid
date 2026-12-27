@@ -2,6 +2,17 @@
 
 ## Trạng thái hiện tại — GPU và CPU topology
 
+- **M24 (P-core/E-core placement + async 1-slot PanelBridge encoder + `TCP_NODELAY` trên `/stream.mjpg`):**
+  - Benchmark `probe_translation_cache.py --cache-mib 64` trên Intel Core i5-13500 (`12 P` CPUs `0-11`, `8 E` CPUs `12-19`) xác nhận vòng lặp warm `qemu-aarch64` trên E-core (`7.33 ms`) chậm hơn **>2×** so với P-core (`3.40 ms`), trong khi live `backboardd` (CPU 15), worker `SpringBoard` (CPU 18) và `gpu-host` (CPU 14) chạy trên E-core còn widget nền (`RemindersWidget`, `HomeWidgetLockS`, `chronod`, ...) chiếm 4+ core.
+  - Đã bật `--home-cores`, `--p-cores SpringBoard,backboardd,Preferences,Files` và `--e-cores chronod,WidgetRenderer_Default,RemindersWidget,HomeWidgetLockScreen,HomeEnergyWidget,JournalWidgets,StocksWidget,WorldClockWidget` trong [scripts/idroid-x86](../../scripts/idroid-x86) (tôn trọng biến môi trường `IDROID_P_CORES`/`IDROID_E_CORES`, không sửa firmware).
+  - Đã tách luồng nhận TCP khỏi luồng encode JPEG bất đồng bộ **1-slot latest-frame** trong [docker/idroid_web_panel/panel_bridge.py](../../docker/idroid_web_panel/panel_bridge.py) (bỏ frame trung gian khi encoder chậm, không chặn input/POWER, hủy frame tồn khi reconnect) và bật `TCP_NODELAY` cho `/stream.mjpg` trong [docker/web-panel.py](../../docker/web-panel.py).
+  - **Kết quả đo live GPU (`ikernel PID 233980`, `gpu-host PID 233977`, NVIDIA ICD, cache `256 MiB`):**
+    - `SpringBoard`, `backboardd`, `Preferences`, `Files` đều ghim `Cpus_allowed_list: 0-11` (P-cores); `chronod` ghim `12-19` (E-cores).
+    - **Mở app:** `Settings` (`Preferences`) spawn `0.30s` / hiện giao diện **`3.82s`** (0 watchdog); `Files` bắt đầu animation **`0.68s`** / hiện giao diện **`0.79s`**.
+    - **10 lượt vuốt Home:** `first_changed_p50_ms` `290.9 ms` → **`286.5 ms`**, `p95` `671.1 ms` → **`643.9 ms`**; số frame/1s tăng trung bình `27.0` → **`28.8`** (đỉnh **`36` FPS**, `dropped_frames=0`); `active_intervals` `p50=20.5 ms`, `p95=81.1 ms` (so với `20.6 / 84.1 ms`).
+    - **Nhận định gốc:** Đo với `duration=0.10s` vs `0.35s` cho thấy độ trễ ~250 ms đầu khi vuốt nằm ở luồng chính `SpringBoard` (`~94%` 1 P-core dưới QEMU TCG xử lý UIKit gesture + layout + CoreAnimation commit), không nằm ở GPU (`1.32 ms`), `hostlink::scan()` (`4.33 ms`), hay JPEG encoder (`5.4 ms`).
+  - **Kiểm thử:** `18/18` `test_web_panel*.py` (gồm 2 test mới cho 1-slot drop + reconnect discard) và `18/18` `test_session_lifecycle.py` (gồm `test_session_forwards_hybrid_core_placement_flags_to_ikernel`) **PASS**.
+
 - GPU fix đã commit tại metal2vulkan `57560cb497f6`, Signed-off-by bit01
   <bit01.vn@gmail.com>, Upstream-Status Pending. Đã xuất patch qua
   `scripts/gpu-sources.sh save metal2vulkan`, series hiện 93 patches.

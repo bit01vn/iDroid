@@ -51,13 +51,21 @@ class PanelBridge:
         self.encoder = encoder if encoder is not None else FrameEncoder()
         self._last_frame_ns: int | None = None
         self._frame_metrics: deque[dict[str, float | int]] = deque(maxlen=256)
+        self._encode_cond = threading.Condition()
+        self._pending_frame: tuple[int, int, int, bytearray, float] | None = None
+        self._connection_gen = 0
+        self.dropped_frames = 0
 
     def start(self) -> None:
-        t = threading.Thread(target=self._loop, daemon=True)
-        t.start()
+        threading.Thread(target=self._encode_loop, daemon=True).start()
+        threading.Thread(target=self._loop, daemon=True).start()
 
     def stop(self) -> None:
         self.stopped.set()
+        with self._encode_cond:
+            self._pending_frame = None
+            self._connection_gen += 1
+            self._encode_cond.notify_all()
         with self.lock:
             s = self.sock
         if s is not None:
@@ -65,6 +73,53 @@ class PanelBridge:
                 s.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
+
+    def _encode_loop(self) -> None:
+        while not self.stopped.is_set():
+            with self._encode_cond:
+                while self._pending_frame is None and not self.stopped.is_set():
+                    self._encode_cond.wait(timeout=0.5)
+                if self.stopped.is_set():
+                    return
+                item = self._pending_frame
+                self._pending_frame = None
+            if item is None:
+                continue
+            conn_gen, width, height, rgba, recv_ms = item
+            encode_start_ns = time.monotonic_ns()
+            try:
+                jpg = self.encoder.encode(width, height, rgba)
+            except Exception:
+                continue
+            done_ns = time.monotonic_ns()
+            with self._encode_cond:
+                still_current = (conn_gen == self._connection_gen)
+            if not still_current:
+                continue
+            with self.cond:
+                if not self.connected:
+                    continue
+                interval_ms = (
+                    (done_ns - self._last_frame_ns) / 1_000_000.0
+                    if self._last_frame_ns is not None
+                    else None
+                )
+                self._last_frame_ns = done_ns
+                self.width = width
+                self.height = height
+                self.frames += 1
+                self.frame_revision += 1
+                self.jpeg = jpg
+                entry: dict[str, float | int] = {
+                    "monotonic_ns": done_ns,
+                    "frame": self.frames,
+                    "recv_ms": recv_ms,
+                    "encode_ms": (done_ns - encode_start_ns) / 1_000_000.0,
+                }
+                if interval_ms is not None:
+                    entry["frame_interval_ms"] = interval_ms
+                self._frame_metrics.append(entry)
+                self.cond.notify_all()
 
     def _loop(self) -> None:
         while not self.stopped.is_set():
@@ -75,6 +130,11 @@ class PanelBridge:
                 # not let Nagle's algorithm batch small interactive samples.
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 s.settimeout(None)
+                with self._encode_cond:
+                    self._connection_gen += 1
+                    conn_gen = self._connection_gen
+                    self._pending_frame = None
+                    self.dropped_frames = 0
                 with self.lock:
                     self.sock = s
                     self.connected = True
@@ -85,31 +145,12 @@ class PanelBridge:
                             raise ValueError(f"invalid panel frame dimensions: {a}x{b}")
                         recv_start_ns = time.monotonic_ns()
                         rgba = recv_exact(s, a * b * 4)
-                        encode_start_ns = time.monotonic_ns()
-                        jpg = self.encoder.encode(a, b, rgba)
-                        done_ns = time.monotonic_ns()
-                        with self.cond:
-                            interval_ms = (
-                                (done_ns - self._last_frame_ns) / 1_000_000.0
-                                if self._last_frame_ns is not None
-                                else None
-                            )
-                            self._last_frame_ns = done_ns
-                            self.width = a
-                            self.height = b
-                            self.frames += 1
-                            self.frame_revision += 1
-                            self.jpeg = jpg
-                            entry: dict[str, float | int] = {
-                                "monotonic_ns": done_ns,
-                                "frame": self.frames,
-                                "recv_ms": (encode_start_ns - recv_start_ns) / 1_000_000.0,
-                                "encode_ms": (done_ns - encode_start_ns) / 1_000_000.0,
-                            }
-                            if interval_ms is not None:
-                                entry["frame_interval_ms"] = interval_ms
-                            self._frame_metrics.append(entry)
-                            self.cond.notify_all()
+                        recv_ms = (time.monotonic_ns() - recv_start_ns) / 1_000_000.0
+                        with self._encode_cond:
+                            if self._pending_frame is not None:
+                                self.dropped_frames += 1
+                            self._pending_frame = (conn_gen, a, b, rgba, recv_ms)
+                            self._encode_cond.notify()
                     elif magic == POWER:
                         with self.lock:
                             self.power = bool(a)
@@ -122,6 +163,9 @@ class PanelBridge:
                         ):
                             raise ValueError("invalid panel record magic")
             except Exception:
+                with self._encode_cond:
+                    self._connection_gen += 1
+                    self._pending_frame = None
                 with self.cond:
                     self.connected = False
                     self.sock = None
@@ -137,10 +181,13 @@ class PanelBridge:
                 self.stopped.wait(1.0)
 
     def metrics_snapshot(self) -> dict:
+        with self._encode_cond:
+            dropped = self.dropped_frames
         with self.lock:
             return {
                 "connected": self.connected,
                 "frames": self.frames,
+                "dropped_frames": dropped,
                 "encoder": getattr(self.encoder, "name", "pillow"),
                 "recent_frames": list(self._frame_metrics),
             }
