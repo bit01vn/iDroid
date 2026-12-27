@@ -1,5 +1,26 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+**Quy ước hiện tại:** cập nhật tài liệu sau mỗi mốc triển khai/kiểm chứng và tạo
+commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
+firmware, ảnh/log guest hoặc build artifacts vào commit.
+
+## Chẩn đoán frame lỗi khi vuốt đóng ứng dụng
+
+- Commit viewer/handoff trước đó `f9e26b6f` đã tạo với DCO bit01
+  <bit01.vn@gmail.com>.
+- Người dùng làm rõ trigger là vuốt đóng ứng dụng trong đa nhiệm, sau mô tả
+  ban đầu về vuốt Home. Đã chụp trạng thái đa nhiệm với nền xanh/hoa văn lặp.
+- Lần bắt tiếp theo lấy được frame RGBA lỗi trực tiếp từ TCP panel, sequence
+  14675, 1488×2266. Encoder cũ và mới tạo JPEG giống từng byte trên chính
+  buffer lỗi. Ảnh encoder cũ cũng xanh. Bằng chứng nằm trong
+  `build/performance/current-error/corrupt/`. Lỗi có từ trước bước JPEG,
+  cần phân biệt tiếp GPU/IOSurface/scanout, không quy cho SIMD resampler.
+- Đã lưu toàn bộ log/state của phiên lỗi trong pre-diagnostic-boot, rồi boot
+  cùng cấu hình GPU/NVIDIA/cache 256 MiB/surface RAM 256 MiB với
+  `REIMS_VGPU_LOG=warn`. Không đổi resolution, shader hay Vulkan limits.
+  Phiên chẩn đoán kernel 259071, gpu-host 259069. Đang chờ boot để lấy lý do
+  lệnh GPU thất bại. Chưa sửa shader/render path khi chưa có test tái hiện.
+
 ## Lỗi vỡ hình vừa được báo lại
 
 - Người dùng báo lỗi, đã đọc trực tiếp viewer, không gửi input. Ảnh
