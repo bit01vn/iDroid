@@ -13,6 +13,13 @@ import subprocess
 import sys
 import time
 
+from tools.linux_x86.composition.linux_x86_micro_vm_container import (
+    LinuxX86MicroVmContainer,
+)
+from tools.linux_x86.infrastructure.adapters.filesystem_vulkan_icd_manifest_catalog_adapter import (
+    DEFAULT_VULKAN_ICD_SEARCH_DIRECTORIES,
+)
+
 
 class LinuxSession:
     """Serialize lifecycle changes and signal only identified session processes."""
@@ -130,6 +137,9 @@ class LinuxSession:
         print(f"ikernel PID:    {state['ikernel']['pid']}")
         if self.alive(state.get("gpu-host")):
             print(f"gpu-host PID:   {state['gpu-host']['pid']}")
+            if state.get("gpu_icd"):
+                driver_kind = state.get("gpu_driver_kind", "unknown")
+                print(f"GPU Vulkan ICD: {state['gpu_icd']} ({driver_kind})")
         print(f"Panel TCP:      127.0.0.1:{state.get('panel_port', 'unknown')}")
         if state.get("translation_cache_mib") is not None:
             print(f"Translation cache: {state['translation_cache_mib']} MiB per process")
@@ -201,7 +211,19 @@ class LinuxSession:
                     gpu_socket = self.directory / "gpu.sock"
                     gpu_socket.unlink(missing_ok=True)
                     gpu_env = dict(os.environ)
-                    gpu_env.setdefault("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/lvp_icd.json")
+                    icd_dirs_override = gpu_env.get("IDROID_VULKAN_ICD_DIRS", "").strip()
+                    search_directories = (
+                        tuple(entry for entry in icd_dirs_override.split(":") if entry)
+                        if icd_dirs_override
+                        else DEFAULT_VULKAN_ICD_SEARCH_DIRECTORIES
+                    )
+                    icd_selection = LinuxX86MicroVmContainer().build_vulkan_icd_selection_use_case(
+                        search_directories=search_directories
+                    ).execute(explicit_vk_icd_filenames=gpu_env.get("VK_ICD_FILENAMES"))
+                    if icd_selection.manifest_path is not None:
+                        gpu_env["VK_ICD_FILENAMES"] = icd_selection.manifest_path
+                        state["gpu_icd"] = icd_selection.manifest_path
+                    state["gpu_driver_kind"] = icd_selection.driver_kind
                     gpu_cmd = [str(gpu_host), "--surface-ram", str(arguments.surface_ram), str(gpu_socket)]
                     gpu_child, state["gpu-host"] = self.launch(gpu_cmd, "gpu-host", gpu_env)
                     children.append(gpu_child)

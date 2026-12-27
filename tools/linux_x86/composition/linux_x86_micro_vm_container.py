@@ -12,6 +12,13 @@ from tools.linux_x86.application.use_cases.build_qemu_arm64_micro_vm_command_use
 from tools.linux_x86.application.use_cases.evaluate_substrate_probe_output_use_case import (
     EvaluateSubstrateProbeOutputUseCase,
 )
+from tools.linux_x86.application.use_cases.select_linux_vulkan_icd_use_case import (
+    SelectLinuxVulkanIcdUseCase,
+)
+from tools.linux_x86.infrastructure.adapters.filesystem_vulkan_icd_manifest_catalog_adapter import (
+    DEFAULT_VULKAN_ICD_SEARCH_DIRECTORIES,
+    FilesystemVulkanIcdManifestCatalogAdapter,
+)
 from tools.linux_x86.infrastructure.adapters.p0_probe_stdout_parser_adapter import (
     P0ProbeStdoutParserAdapter,
 )
@@ -58,3 +65,12 @@ class LinuxX86MicroVmContainer:
             build_host_kernel_command_use_case=build_host_kernel_use_case,
             synthetic_fixture_writer=fixture_writer,
         )
+
+    def build_vulkan_icd_selection_use_case(
+        self,
+        search_directories: tuple[str, ...] = DEFAULT_VULKAN_ICD_SEARCH_DIRECTORIES,
+    ) -> SelectLinuxVulkanIcdUseCase:
+        manifest_catalog = FilesystemVulkanIcdManifestCatalogAdapter(
+            search_directories=search_directories
+        )
+        return SelectLinuxVulkanIcdUseCase(manifest_catalog=manifest_catalog)

@@ -91,6 +91,7 @@ const char* process_cwd() { return "."; }
 }
 namespace darwin { int open_flags_to_linux(int flags, const char*) { return flags; } }
 namespace proc { namespace d = idroid::darwin; bool is_image_fd(int) { return false; } void set_cwd(const char*) {} }
+struct ExecValidationService { static bool is_descriptor(int) { return false; } };
 namespace trap {
 namespace d = idroid::darwin;
 struct Ctx {};
