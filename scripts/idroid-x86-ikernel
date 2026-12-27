@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Transparent ARM64 ikernel launcher for Linux x86_64 host-kernel execution.
+# Usable directly as `fwprep install -ikernel scripts/idroid-x86-ikernel` so
+# cross-ISA firmware preparation can execute guest /sbin/newfs_apfs on x86_64.
+set -eu
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+TRANSLATOR="${IDROID_QEMU_AARCH64:-$ROOT/build/host-kernel-tools/qemu-user-build/qemu-aarch64}"
+IKERNEL="${IDROID_IKERNEL:-$ROOT/build/linux-arm64/ikernel}"
+HELPER="${IDROID_EXEC_HELPER:-$ROOT/build/native-exec-validation/exec-validation-helper}"
+
+exec "$TRANSLATOR" -cpu max,pauth=off "$IKERNEL" \
+  --syscall-user-dispatch \
+  --exec-validation-helper "$HELPER" \
+  "$@"

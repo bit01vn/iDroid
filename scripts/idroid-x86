@@ -3,8 +3,9 @@
 
 # Waydroid-style host-kernel CLI for running iDroid on Linux x86_64 (including WSL 2)
 # without a separate ARM64 VM:
+#   scripts/idroid-x86 init --ipsw /path/to/Restore.ipsw --root ~/idroid-ipad/root [--device iPad14,1]
 #   scripts/idroid-x86 smoke
-#   scripts/idroid-x86 session start --root /path/on/linux/ext4/root [--panel-port 27042] [--web-port 8080]
+#   scripts/idroid-x86 session start --root ~/idroid-ipad/root [--panel-port 27042] [--web-port 8080]
 #   scripts/idroid-x86 status
 #   scripts/idroid-x86 show-full-ui [--web | --native]
 #   scripts/idroid-x86 session stop
@@ -14,7 +15,9 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 TRANSLATOR="${IDROID_QEMU_AARCH64:-$ROOT/build/host-kernel-tools/qemu-user-build/qemu-aarch64}"
 IKERNEL="${IDROID_IKERNEL:-$ROOT/build/linux-arm64/ikernel}"
 HELPER="${IDROID_EXEC_HELPER:-$ROOT/build/native-exec-validation/exec-validation-helper}"
-STATE_DIR="${IDROID_X86_STATE:-${XDG_RUNTIME_DIR:-/tmp}/idroid-x86-session}"
+FWPREP="${IDROID_FWPREP:-$ROOT/build/linux-x86_64/fwprep}"
+IKERNEL_WRAPPER="$ROOT/scripts/idroid-x86-ikernel"
+STATE_DIR="${IDROID_X86_STATE:-/tmp/idroid-x86-session}"
 
 require_bins() {
   for b in "$TRANSLATOR" "$IKERNEL" "$HELPER"; do
@@ -23,6 +26,38 @@ require_bins() {
       exit 2
     fi
   done
+}
+
+cmd_init() {
+  require_bins
+  if [ ! -x "$FWPREP" ]; then
+    echo "idroid-x86 init: missing fwprep executable: $FWPREP" >&2
+    exit 2
+  fi
+  IPSW=""
+  GUEST_ROOT=""
+  DEVICE="iPhone14,7"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --ipsw) IPSW="$2"; shift 2 ;;
+      --root) GUEST_ROOT="$2"; shift 2 ;;
+      --device) DEVICE="$2"; shift 2 ;;
+      *) echo "idroid-x86 init: unknown arg $1" >&2; exit 2 ;;
+    esac
+  done
+  if [ -z "$IPSW" ] || [ ! -f "$IPSW" ] || [ -z "$GUEST_ROOT" ]; then
+    echo "usage: $0 init --ipsw FILE --root /path/on/linux/ext4/root [--device iPhone14,7|iPad14,1]" >&2
+    exit 2
+  fi
+  BASE_DIR="$(dirname "$GUEST_ROOT")"
+  mkdir -p "$BASE_DIR/firmware"
+  "$FWPREP" install \
+    -local-ipsw \
+    -device "$DEVICE" \
+    -nopauth \
+    -firmware "$BASE_DIR/firmware" \
+    -root "$GUEST_ROOT" \
+    -ikernel "$IKERNEL_WRAPPER" < "$IPSW"
 }
 
 cmd_smoke() {
@@ -80,6 +115,7 @@ cmd_session_start() {
     --exec-validation-helper "$HELPER" \
     --root "$GUEST_ROOT" \
     --scratch "$STATE_DIR/scratch" \
+    --guest-env CA_DISABLE_ASYNCHRONOUS=1 \
     --panel-port "$PANEL_PORT" \
     "$PROGRAM" >"$STATE_DIR/ikernel.log" 2>&1 &
   echo $! >"$STATE_DIR/ikernel.pid"
@@ -124,14 +160,17 @@ cmd_session_stop() {
   for pf in "$STATE_DIR/web-panel.pid" "$STATE_DIR/ikernel.pid"; do
     if [ -f "$pf" ]; then
       PID="$(cat "$pf")"
-      kill "$PID" 2>/dev/null || true
+      kill -TERM "$PID" 2>/dev/null || true
       rm -f "$pf"
     fi
   done
+  pkill -9 -f "$IKERNEL" 2>/dev/null || true
+  pkill -9 -f "$HELPER --serve" 2>/dev/null || true
   echo "Session:        STOPPED"
 }
 
 case "${1:-}" in
+  init) shift; cmd_init "$@" ;;
   smoke) shift; cmd_smoke "$@" ;;
   status) cmd_status ;;
   show-full-ui) shift; cmd_show_ui "$@" ;;
