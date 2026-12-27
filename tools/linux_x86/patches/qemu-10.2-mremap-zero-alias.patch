@@ -1,0 +1,46 @@
+diff --git a/linux-user/mmap.c b/linux-user/mmap.c
+index 423c778..745bc65 100644
+--- a/linux-user/mmap.c
++++ b/linux-user/mmap.c
+@@ -1110,7 +1110,9 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+     int prot;
+     void *host_addr;
+ 
+-    if (!guest_range_valid_untagged(old_addr, old_size) ||
++    abi_ulong check_old_size = old_size ? old_size : new_size;
++
++    if (!guest_range_valid_untagged(old_addr, check_old_size) ||
+         ((flags & MREMAP_FIXED) &&
+          !guest_range_valid_untagged(new_addr, new_size)) ||
+         ((flags & MREMAP_MAYMOVE) == 0 &&
+@@ -1125,7 +1127,7 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+         host_addr = mremap(g2h_untagged(old_addr), old_size, new_size,
+                            flags, g2h_untagged(new_addr));
+ 
+-        if (reserved_va && host_addr != MAP_FAILED) {
++        if (reserved_va && host_addr != MAP_FAILED && old_size != 0) {
+             /*
+              * If new and old addresses overlap then the above mremap will
+              * already have failed with EINVAL.
+@@ -1144,7 +1146,7 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+             host_addr = mremap(g2h_untagged(old_addr), old_size, new_size,
+                                flags | MREMAP_FIXED,
+                                g2h_untagged(mmap_start));
+-            if (reserved_va) {
++            if (reserved_va && host_addr != MAP_FAILED && old_size != 0) {
+                 mmap_reserve_or_unmap(old_addr, old_size);
+             }
+         }
+@@ -1186,8 +1188,10 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+     } else {
+         new_addr = h2g(host_addr);
+         prot = page_get_flags(old_addr);
+-        page_set_flags(old_addr, old_addr + old_size - 1, 0, PAGE_VALID);
+-        shm_region_rm_complete(old_addr, old_addr + old_size - 1);
++        if (old_size != 0) {
++            page_set_flags(old_addr, old_addr + old_size - 1, 0, PAGE_VALID);
++            shm_region_rm_complete(old_addr, old_addr + old_size - 1);
++        }
+         page_set_flags(new_addr, new_addr + new_size - 1,
+                        prot | PAGE_VALID, PAGE_VALID);
+         shm_region_rm_complete(new_addr, new_addr + new_size - 1);
