@@ -11,6 +11,48 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## General widget E-core placement (`--e-cores-widgets`) and launch readahead window (`--launch-readahead-ms`) (`21ed18c1`)
+
+- **General background widget/poster/intents E-core placement (`--e-cores-widgets`)**:
+  - Live inspection showed ~10+ `.appex` widget/poster/intents extensions running
+    on `0-19` (competing for P-cores during boot and app launches) because they
+    were not in `scripts/idroid-x86`'s hardcoded 8-item `--e-cores` list.
+  - Added `launch_boost::is_background_widget_extension()` in `kernel/launch_boost.h`
+    and `--e-cores-widgets` in `kernel/main.cpp`, `kernel/proc.h`, `kernel/proc.cpp`.
+    Matches `WidgetRenderer_*` and `.appex/` binaries whose basename contains
+    `Widget`, `Poster`, or `Intents`, while excluding interactive extensions
+    (keyboards, share sheets, FileProvider). Explicit `--p-cores` and `--e-cores`
+    still take precedence.
+  - Simplified `scripts/idroid-x86`'s default `IDROID_E_CORES` to `chronod` and
+    enabled `--e-cores-widgets`.
+- **Configurable cold-launch file readahead window (`--launch-readahead-ms`)**:
+  - `kernel/readahead.h`'s `LaunchFileWindow` previously hardcoded `1500 ms`
+    (`kLaunchWindowNs`), which expired before QEMU-translated cold launches
+    (10–17 s) `mmap`'d `Assets.car`, fonts, and resource bundles.
+  - Added `readahead::set_launch_window_ms()` (clamped `[0, 60000]` ms, keeping
+    the 1500 ms default and unchanged 24 MiB budget) and `--launch-readahead-ms`
+    in `kernel/main.cpp`; `scripts/idroid-x86` defaults `IDROID_LAUNCH_READAHEAD_MS`
+    to `15000`.
+- **Verification**:
+  - `tests/host/cputopotest.cpp` (`g++ -std=c++20 -O2 -Wall -Wextra -Werror`):
+    PASS (4 new `is_background_widget_extension` / `select_exec_cluster` checks).
+  - `tests/host/readaheadtest.cpp` (`g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-unused-function`):
+    PASS (5 new configurable/clamped/zero window checks).
+  - `./scripts/build-linux-x86.sh`: PASS — 14/14 C++20 platform tests, native
+    `fwprep`, static ARM64 `ikernel`, `p0probe`, and 69/69 Linux x86 Python tests.
+  - Live GPU guest (`ikernel` PID `408527`, `gpu-host` PID `408524`, NVIDIA ICD,
+    `GPU-host P-cores: 0-11`, 256 MiB cache/surface RAM, 1488×2266, `cpp` encoder):
+    - Verified automatic E-core (`12-19`) placement on `CollectionsPoster`,
+      `MercuryPosterExtension`, `PhotosPosterProvider`, `FindMyWidgetItems`,
+      `HealthBalanceWidget`, `StocksWidget`, `WorldClockWidget`, and `chronod`.
+    - Verified P-core (`0-11`) placement and clean rendering (`dropped_frames=0`):
+      **Files** (`413594`, first-change `202.9 ms`, settled `12.45 s`, `105` frames),
+      **Notes / MobileNotes** (`414041`, first-change `203.0 ms`, settled `10.49 s`,
+      `97` frames), and **Files warm** (first-change `203.0 ms`, settled `3.08 s`,
+      `73` frames; session live at `605` frames on port `8080`).
+- **Limitations**: Single-run post-deploy observations without a matched A/B
+  baseline; no percentage speedup is claimed.
+
 ## Live guest verification of `--p-cores-apps` and `gpu-host` P-core placement
 
 - Staged the newly built `ikernel` and `fwprep` via `./scripts/idroid-x86 install-runtime`
