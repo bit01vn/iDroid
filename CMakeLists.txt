@@ -59,6 +59,7 @@ add_executable(ikernel
   kernel/sandbox.cpp
   kernel/sem.cpp
   kernel/proc.cpp
+  kernel/exec_validation_service.cpp
   kernel/memobj.cpp
   kernel/iokit.cpp
   kernel/battery.cpp
@@ -74,3 +75,9 @@ add_executable(ikernel
 )
 target_include_directories(ikernel PRIVATE kernel)
 target_link_options(ikernel PRIVATE -static)
+
+# Build this target natively on the actual Linux host for translated execution.
+# The Android/default ikernel path never starts it.
+add_executable(exec-validation-helper EXCLUDE_FROM_ALL tools/exec_validation_server.cpp)
+target_include_directories(exec-validation-helper PRIVATE kernel)
+target_link_options(exec-validation-helper PRIVATE -static)

@@ -53,6 +53,7 @@
 #include "diskimage.h"
 #include "fsevents.h"
 #include "fileport.h"
+#include "exec_validation_service.h"
 #include "gpu.h"
 #include "iosurface.h"
 #include "lock.h"
@@ -457,6 +458,7 @@ struct LockedOpen {
 // For an empty slot, serialize the replacement with descriptor delivery.
 template<class F>
 int change_fd(int fd, F change) {
+  if (ExecValidationService::is_descriptor(fd)) { errno = EBADF; return -1; }
   {
     Hold hold(g_open_lock);
     if (fd >= 0 && fd == g_collector_fd) {
@@ -2903,6 +2905,7 @@ Sys checked_truncate(const char* name, int64_t length) {
 
 bool is_open_receiver(int fd) {
   if (fd < fileport::kPrivate) return false;
+  if (ExecValidationService::is_descriptor(fd)) return true;
   Hold hold(g_open_lock);
   if (fd >= 0 && fd == g_collector_fd) return true;
   for (int pending : g_pending_opens)

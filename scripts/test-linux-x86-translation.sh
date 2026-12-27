@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Run firmware-free ARM64 substrate checks through a Linux user-mode translator.
+set -eu
+
+if [ "$#" -ne 1 ]; then
+  echo "usage: $0 QEMU_AARCH64" >&2
+  exit 2
+fi
+case "$(uname -sm)" in
+  "Linux x86_64") ;;
+  *) echo "Run this test on x86_64 Linux (including WSL 2)." >&2; exit 2 ;;
+esac
+
+translator=$(command -v "$1") || { echo "Cannot find translator: $1" >&2; exit 2; }
+workspace=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+temporary_directory=$(mktemp -d)
+trap 'rm -f -- "$temporary_directory/darwin-trap" "$temporary_directory/shared-clone" "$temporary_directory/private-files"; rmdir -- "$temporary_directory"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+compiler=${AARCH64_CC:-aarch64-linux-gnu-gcc}
+test_directory=$workspace/tests/host/linux_x86
+"$compiler" -std=c11 -O2 -static -pthread -Wall -Wextra -Werror \
+  "$test_directory/translated_darwin_trap_test.c" -o "$temporary_directory/darwin-trap"
+"$compiler" -std=c11 -O2 -static -Wall -Wextra -Werror \
+  "$test_directory/translated_shared_clone_test.c" -o "$temporary_directory/shared-clone"
+"$compiler" -std=c11 -O2 -static -pthread -Wall -Wextra -Werror \
+  "$test_directory/translated_private_files_test.c" -o "$temporary_directory/private-files"
+
+status=0
+if ! timeout --verbose 30s "$translator" "$temporary_directory/darwin-trap" --translated; then
+  echo "Darwin syscall routing check failed." >&2
+  status=1
+fi
+if ! timeout --verbose 30s "$translator" "$temporary_directory/shared-clone"; then
+  echo "Shared-address process creation check failed." >&2
+  status=1
+fi
+if ! timeout --verbose 30s "$translator" "$temporary_directory/shared-clone" --sigchld; then
+  echo "Shared-address creation with SIGCHLD also fails its result contract." >&2
+  status=1
+fi
+if ! timeout --verbose 30s "$translator" "$temporary_directory/private-files"; then
+  echo "Private-thread descriptor isolation check failed." >&2
+  status=1
+fi
+exit "$status"

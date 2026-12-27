@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "fileport.h"
+#include "exec_validation_service.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -274,6 +275,7 @@ bool raise_open_files(rlimit& was, rlimit& now) {
 // reserve descriptors actually allocated, not the entire high range.
 bool is_endpoint(int fd) {
   if (fd < kPrivate) return false;
+  if (ExecValidationService::is_descriptor(fd)) return true;
   if (fd == client || fd == server || fd == added) return true;
   for (unsigned i = 0; i < nshared; ++i)
     if (fd == shared[i].send || fd == shared[i].receive) return true;

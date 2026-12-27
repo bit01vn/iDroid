@@ -26,6 +26,7 @@
 #include "device_id.h"
 #include "diskimage.h"
 #include "fileport.h"
+#include "exec_validation_service.h"
 #include "fsevents.h"
 #include "sensors.h"
 #include "gpu.h"
@@ -72,6 +73,7 @@ void usage() {
           "[--gamepad SLOT VID PID FLAGS UUID NAME]... [--keyboard SLOT VID PID FLAGS UUID NAME]... [--mouse SLOT VID PID FLAGS UUID NAME]... "
           "[--p-cores PROGRAMS] [--e-cores PROGRAMS] "
           "[--avc-decoder] [--hevc-decoder] [--vp9-decoder] [--av1-decoder] "
+          "[--syscall-user-dispatch [--exec-validation-helper /host/executable]] "
           "/guest/program [args...]\n");
   exit(2);
 }
@@ -125,6 +127,8 @@ int main(int argc, char** argv) {
   int first_pid = -1;
   bool sileo_enabled = false;
   bool home_placement = false;
+  bool syscall_user_dispatch = false;
+  const char* exec_validation_helper = nullptr;
   const char* envs[64];
   int nenv = 0;
   envs[nenv++] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
@@ -134,6 +138,9 @@ int main(int argc, char** argv) {
   for (; i < argc && argv[i][0] == '-'; ++i) {
     if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
     else if (!strcmp(argv[i], "--direct-lookup")) path::g_direct_lookup = true;
+    else if (!strcmp(argv[i], "--syscall-user-dispatch")) syscall_user_dispatch = true;
+    else if (!strcmp(argv[i], "--exec-validation-helper") && i + 1 < argc)
+      exec_validation_helper = argv[++i];
     else if (!strcmp(argv[i], "--avc-decoder")) avc::requested |= avc::kAvc;
     else if (!strcmp(argv[i], "--hevc-decoder")) avc::requested |= avc::kHevc;
     else if (!strcmp(argv[i], "--vp9-decoder")) avc::requested |= avc::kVp9;
@@ -268,6 +275,18 @@ int main(int argc, char** argv) {
 
   rlimit was, files;
   bool have_limits = fileport::raise_open_files(was, files);
+  if (exec_validation_helper) {
+    if (!syscall_user_dispatch) {
+      fprintf(stderr, "ikernel: --exec-validation-helper requires --syscall-user-dispatch\n");
+      return 2;
+    }
+    int error = ExecValidationService::start(exec_validation_helper, fileport::kPrivate);
+    if (error) {
+      fprintf(stderr, "ikernel: exec validation helper: %s\n", strerror(error));
+      return 2;
+    }
+    fprintf(stderr, "ikernel: isolated exec validation service enabled\n");
+  }
   log_init();
   if (!have_limits) logf("ikernel: cannot read open-file limit");
   else if (files.rlim_cur != was.rlim_cur || files.rlim_cur <= fileport::kPrivate)
@@ -414,7 +433,7 @@ int main(int argc, char** argv) {
   // create /Applications folders as 0700 root:wheel (unreadable by user darwin).
   umask(0022);
   install_signal_handlers();
-  install_seccomp();
+  install_guest_syscall_dispatch(syscall_user_dispatch);
   char* gargv[64];
   int gargc = 0;
   for (int k = i; k < argc && gargc < 63; ++k) gargv[gargc++] = argv[k];

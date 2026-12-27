@@ -48,11 +48,15 @@ Clauses are numbered so that tests and pull requests can cite them.
 
 ### Trapping system calls
 
-- **S8. seccomp filters with `SECCOMP_RET_TRAP`**, installed with
-  `SECCOMP_FILTER_FLAG_TSYNC` after `PR_SET_NO_NEW_PRIVS` (`install_seccomp`,
-  `kernel/signals.cpp`). The filter traps every system call whose instruction pointer lies
-  in the guest's range and allows the rest, so it needs `instruction_pointer` in
-  `seccomp_data`.
+- **S8. System call trapping by instruction pointer.** By default, `ikernel` installs
+  a seccomp filter with `SECCOMP_RET_TRAP` and `SECCOMP_FILTER_FLAG_TSYNC` after
+  `PR_SET_NO_NEW_PRIVS` (`install_guest_syscall_dispatch`, `kernel/signals.cpp`).
+  The filter traps each syscall issued from the guest address range and allows the rest.
+  The experimental `--syscall-user-dispatch` option requires
+  `PR_SET_SYSCALL_USER_DISPATCH` with `PR_SYS_DISPATCH_INCLUSIVE_ON` and the same guest
+  range. It configures the initial thread, each new guest thread, and guest children after
+  fork. This provides the same Darwin syscall routing inside a compatible user-mode
+  translator.
 - **S9. `SIGSYS` delivery with a full `ucontext`**: general registers, `pc`, `sp`, and the
   FP/SIMD state, readable and writable by the handler, on the thread that made the call.
 - **S10. No outer filter that kills.** A container or sandbox around `ikernel` must not
@@ -64,7 +68,15 @@ Clauses are numbered so that tests and pull requests can cite them.
 
 - **S11. `fork` with copy-on-write**, and threads. Each iOS process is a Linux process;
   each iOS thread a Linux thread. `vfork`-style creation (`CLONE_VM | CLONE_VFORK`) is used
-  for spawns.
+  for native exec/spawn validation and remains the default requirement. The explicit
+  translated `--syscall-user-dispatch --exec-validation-helper /absolute/executable`
+  option instead starts a separate native-host descriptor-I/O service before threads
+  and child-subreaper setup. It requires `O_PATH`, `faccessat2(AT_EMPTY_PATH)`, Unix
+  seqpacket sockets and `SCM_RIGHTS`, and an external ancestor/init that adopts and
+  reaps the service. Guest path/shebang policy and caller-context permission checks
+  remain in ikernel. Guest processes still use copy-on-write fork. Private request
+  descriptors require free host fd slots; transport exhaustion fails closed with a
+  mapped errno. See [the implementation and tests](../plans/linux-x86-host-kernel.md#explicit-translated-exec-validation-service).
 - **S12. Shared memory that survives `fork`** and can be mapped by unrelated processes of
   the same user: `memfd_create`, and `MAP_SHARED` mappings of files in the scratch
   directory. The kernel state shared across processes lives in one such arena.

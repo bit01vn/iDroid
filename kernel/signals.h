@@ -259,7 +259,7 @@ void probes_enable(bool on);
 bool probes_configured();
 extern uint32_t g_probe_after;
 void probe_tick();  // every trap: arms the probes at the program's 2000th
-void install_seccomp();
+void install_guest_syscall_dispatch(bool syscall_user_dispatch);
 
 }  // namespace idroid
 

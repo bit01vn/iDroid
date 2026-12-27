@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+QEMU v10.2.0 (698104725efad4b29079d857dfdebbd804e34c99): implement the Linux
+PR_SYS_DISPATCH_INCLUSIVE_ON API so only translated syscalls in the configured
+address range go through the existing SIGSYS dispatch path.
+
+diff --git a/linux-user/qemu.h b/linux-user/qemu.h
+index 85e68ef..062f04c 100644
+--- a/linux-user/qemu.h
++++ b/linux-user/qemu.h
+@@ -164,6 +164,7 @@ struct TaskState {
+     vaddr sys_dispatch;
+     vaddr sys_dispatch_selector;
+     abi_ulong sys_dispatch_len;
++    bool sys_dispatch_inclusive;
+ 
+     /* Start time of task after system boot in clock ticks */
+     uint64_t start_boottime;
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index 2060e56..e981ae0 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -6350,6 +6350,9 @@ abi_long do_arch_prctl(CPUX86State *env, int code, abi_ulong addr)
+ # define SYSCALL_DISPATCH_FILTER_ALLOW 0
+ # define SYSCALL_DISPATCH_FILTER_BLOCK 1
+ #endif
++#ifndef PR_SYS_DISPATCH_INCLUSIVE_ON
++# define PR_SYS_DISPATCH_INCLUSIVE_ON 2
++#endif
+ #ifndef PR_SME_SET_VL
+ # define PR_SME_SET_VL  63
+ # define PR_SME_GET_VL  64
+@@ -6438,6 +6441,10 @@ static abi_long do_prctl_syscall_user_dispatch(CPUArchState *env,
+         ts->sys_dispatch_len = -1;
+         return 0;
+     case PR_SYS_DISPATCH_ON:
++    case PR_SYS_DISPATCH_INCLUSIVE_ON:
++        if (arg2 == PR_SYS_DISPATCH_INCLUSIVE_ON && (!arg4 || arg3 + arg4 <= arg3)) {
++            return -TARGET_EINVAL;
++        }
+         if (arg3 && arg3 + arg4 <= arg3) {
+             return -TARGET_EINVAL;
+         }
+@@ -6447,6 +6454,7 @@ static abi_long do_prctl_syscall_user_dispatch(CPUArchState *env,
+         ts->sys_dispatch = arg3;
+         ts->sys_dispatch_len = arg4;
+         ts->sys_dispatch_selector = arg5;
++        ts->sys_dispatch_inclusive = arg2 == PR_SYS_DISPATCH_INCLUSIVE_ON;
+         return 0;
+     default:
+         return -TARGET_EINVAL;
+@@ -14137,13 +14145,15 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+ static bool sys_dispatch(CPUState *cpu, TaskState *ts)
+ {
+     abi_ptr pc;
++    bool in_range;
+ 
+     if (likely(ts->sys_dispatch_len == -1)) {
+         return false;
+     }
+ 
+     pc = cpu->cc->get_pc(cpu);
+-    if (likely(pc - ts->sys_dispatch < ts->sys_dispatch_len)) {
++    in_range = pc - ts->sys_dispatch < ts->sys_dispatch_len;
++    if (likely(in_range != ts->sys_dispatch_inclusive)) {
+         return false;
+     }
+     if (unlikely(is_vdso_sigreturn(pc))) {

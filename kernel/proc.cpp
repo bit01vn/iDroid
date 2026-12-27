@@ -7,6 +7,7 @@
 #include "bluetooth_audio.h"
 #include "bsd_aio.h"
 #include "fileport.h"
+#include "exec_validation_service.h"
 #include "fsevents.h"
 #include "gpu.h"
 #include "home_cores.h"
@@ -55,6 +56,7 @@
 #include "log.h"
 #include "maps_reader.h"
 #include "path.h"
+#include "open_guard.h"
 #include "sandbox.h"
 #include "shm.h"
 #include "signals.h"
@@ -1193,26 +1195,43 @@ static int validate_exec_image_impl(const char* path_in, const char* base) {
     int e = path::resolve(path_buf, true, host_path, nullptr, base);
     if (e) return e;
     if (access(host_path, X_OK) != 0) return d::err(errno);
-    int sfd = open(host_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (sfd < 0) {
-      if (errno == EMFILE || errno == ENFILE) return 0;
-      return d::err(errno);
-    }
-    struct stat st;
-    if (fstat(sfd, &st) != 0) {
-      int error = d::err(errno);
-      close(sfd);
-      return error;
-    }
-    if (!S_ISREG(st.st_mode)) {
-      close(sfd);
-      return d::EACCES_;
-    }
     char hdr[kShebangRead];
-    ssize_t n = pread(sfd, hdr, sizeof hdr, 0);
-    int read_error = n < 0 ? d::err(errno) : 0;
-    close(sfd);
-    if (n < 0) return read_error;
+    ssize_t n;
+    if (ExecValidationService::enabled()) {
+      ExecValidationProtocol::Response inspection{};
+      int error;
+      {
+        // Temporary host descriptors must not be guest-close/dup targets or
+        // leak into a concurrent guest fork. The helper never takes this lock.
+        Hold guard(trap::g_open_lock);
+        error = ExecValidationService::inspect(host_path, &inspection);
+      }
+      if (error) return d::err(error);
+      if (inspection.error == EMFILE || inspection.error == ENFILE) return 0;
+      if (inspection.error) return d::err(inspection.error);
+      n = inspection.size;
+      memcpy(hdr, inspection.header, static_cast<size_t>(n));
+    } else {
+      int sfd = open(host_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+      if (sfd < 0) {
+        if (errno == EMFILE || errno == ENFILE) return 0;
+        return d::err(errno);
+      }
+      struct stat st;
+      if (fstat(sfd, &st) != 0) {
+        int error = d::err(errno);
+        close(sfd);
+        return error;
+      }
+      if (!S_ISREG(st.st_mode)) {
+        close(sfd);
+        return d::EACCES_;
+      }
+      n = pread(sfd, hdr, sizeof hdr, 0);
+      int read_error = n < 0 ? d::err(errno) : 0;
+      close(sfd);
+      if (n < 0) return read_error;
+    }
     std::vector<std::string> words;
     if (!parse_shebang(hdr, n, &words)) return 0;
     if (depth == 1) return d::err(ENOEXEC);
@@ -1242,7 +1261,8 @@ static int validate_exec_image_impl(const char* path_in, const char* base) {
   return 0;
 }
 
-static int validate_exec_image(const char* path_in, const char* base = nullptr) {
+int validate_exec_image(const char* path_in, const char* base) {
+  if (ExecValidationService::enabled()) return validate_exec_image_impl(path_in, base);
   struct Request {
     const char* path;
     const char* base;

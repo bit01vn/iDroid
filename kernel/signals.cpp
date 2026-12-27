@@ -66,6 +66,18 @@ namespace {
 // Host-TLS mirror of this thread's ThreadHost so idroid_enter_guest_regs can load
 // ThreadHost* into TPIDR_EL0 even when called from a regular host pthread stack.
 thread_local ThreadHost* g_tls_th = nullptr;
+// Selected before the first guest enters its image or creates a guest thread.
+bool g_syscall_user_dispatch = false;
+
+void enable_guest_syscall_user_dispatch() {
+  // Linux 6.17 UAPI. A userspace translator can implement it independently
+  // of the host kernel version.
+  constexpr unsigned long kInclusiveDispatch = 2;
+  if (prctl(PR_SET_SYSCALL_USER_DISPATCH, kInclusiveDispatch,
+            static_cast<unsigned long>(vm::kGuestLo),
+            static_cast<unsigned long>(vm::guest_hi() - vm::kGuestLo), 0UL) != 0)
+    fatal("guest syscall user dispatch: %s", strerror(errno));
+}
 }  // namespace
 
 // Darwin POSIX signals that ikernel safely maps to Linux signals for guest delivery/masking.
@@ -1287,6 +1299,7 @@ uint32_t live_threads(LiveThread* out, uint32_t max) {
 }
 
 ThreadHost* thread_prepare() {
+  if (g_syscall_user_dispatch) enable_guest_syscall_user_dispatch();
   // 256 KiB, aligned to its size so the handler finds the block from sp.
   constexpr uint64_t kSize = ThreadHost::kStackSize;
   uint64_t base = take_retired();
@@ -2602,6 +2615,7 @@ void guest_signals_reset_default(uint32_t dmask) {
 }
 
 void guest_signals_on_fork(ThreadHost* th) {
+  if (g_syscall_user_dispatch) enable_guest_syscall_user_dispatch();
   g_sigact_lock.store(0, std::memory_order_relaxed);
   __atomic_store_n(&g_pending_guest_sigs, 0, __ATOMIC_RELAXED);
   __atomic_store_n(&g_need_reap_children, 0, __ATOMIC_RELAXED);
@@ -2662,7 +2676,15 @@ void guest_signals_on_exec(ThreadHost* th) {
   }
 }
 
-void install_seccomp() {
+void install_guest_syscall_dispatch(bool syscall_user_dispatch) {
+  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) fatal("no_new_privs");
+  g_syscall_user_dispatch = syscall_user_dispatch;
+  if (g_syscall_user_dispatch) {
+    enable_guest_syscall_user_dispatch();
+    logf("ikernel: guest syscall user dispatch enabled");
+    return;
+  }
+
   // Trap every syscall whose pc is in [kGuestLo, kGuestHi): the guest's code.
   struct sock_filter f[] = {
       BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, instruction_pointer) + 4),
@@ -2672,7 +2694,6 @@ void install_seccomp() {
       BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
   };
   struct sock_fprog prog = {sizeof f / sizeof f[0], f};
-  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) fatal("no_new_privs");
   // TSYNC: every thread of the process gets the filter.
   if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog) != 0)
     fatal("seccomp: %s", strerror(errno));

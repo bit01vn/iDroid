@@ -20,6 +20,9 @@ namespace idroid::proc {
 void init_first(int32_t pid);
 int32_t self_pid();
 
+// Side-effect-free exec preflight. Returns a Darwin errno, or zero.
+int validate_exec_image(const char* path, const char* base = nullptr);
+
 // Private file-table helpers have no guest PID. Pair every successful
 // clone_helper with wait_helper so pid 1 can collect abandoned helpers.
 int clone_helper(int (*fn)(void*), void* stack, int flags, void* arg);

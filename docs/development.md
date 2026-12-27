@@ -11,6 +11,12 @@ For the square touchscreen model, see [HomeView](homeview.md).
 
 ## Common commands
 
+For experimental x86_64 Linux/WSL 2 translation, see the
+[host-kernel plan and exec-validation service](plans/linux-x86-host-kernel.md#explicit-translated-exec-validation-service).
+It requires the patched user-mode translator and an explicitly built native host
+service selected with `--syscall-user-dispatch --exec-validation-helper /absolute/executable`.
+The default native/Android validation route is unchanged.
+
 ```sh
 scripts/build-guest.sh      # tests/guest -> build/guest (needs the iOS SDK)
 scripts/run.sh --log missing /usr/local/bin/foundation   # run one guest program under ikernel
@@ -90,6 +96,9 @@ IDROID_TARGET=local scripts/test-guest.sh
   the machine itself (Go and a C compiler).
 - `run.sh` first ends the processes still running `work/local/ikernel` from an earlier run;
   nothing else of the user's is touched.
+
+For the experimental x86_64 Linux path using an ARM64 user-mode translator, see the
+[host-kernel plan and substrate tests](plans/linux-x86-host-kernel.md).
 
 ### Configuring and inspecting the app's boot
 
