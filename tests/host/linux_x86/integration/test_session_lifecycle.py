@@ -7,8 +7,30 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from tools.linux_x86.linux_session import default_translation_cache_mib
 
 REPOSITORY = Path(__file__).resolve().parents[4]
+
+
+class TranslationCacheSizingTest(unittest.TestCase):
+    def test_cgroup_limit_bounds_host_memory(self):
+        def read_text(path):
+            if str(path) == "/proc/meminfo":
+                return "MemTotal:       33554432 kB\n"
+            return str(8 * 1024**3)
+
+        with patch.object(Path, "read_text", read_text):
+            self.assertEqual(default_translation_cache_mib(), 16)
+
+        def ample_memory(path):
+            if str(path) == "/proc/meminfo":
+                return "MemTotal:       33554432 kB\n"
+            return "max"
+
+        with patch.object(Path, "read_text", ample_memory):
+            self.assertEqual(default_translation_cache_mib(), 64)
 
 
 class SessionLifecycleTest(unittest.TestCase):

@@ -26,6 +26,25 @@ from tools.linux_x86.infrastructure.adapters.filesystem_vulkan_icd_manifest_cata
 )
 
 
+def default_translation_cache_mib() -> int:
+    """Use 64 MiB only when the host and its cgroup can hold many guest processes."""
+    limits = []
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                limits.append(int(line.split()[1]) * 1024)
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        value = (Path("/sys/fs/cgroup/memory.max").read_text()).strip()
+        if value != "max":
+            limits.append(int(value))
+    except (OSError, ValueError):
+        pass
+    return 64 if limits and min(limits) >= 24 * 1024**3 else 16
+
+
 class LinuxSession:
     """Serialize lifecycle changes and signal only identified session processes."""
 
@@ -218,7 +237,8 @@ class LinuxSession:
                 environment.pop("IDROID_SESSION_LOCATION_SOCKET", None)
             if arguments.translation_cache_mib is not None:
                 environment["QEMU_TB_SIZE"] = str(arguments.translation_cache_mib)
-            state["translation_cache_mib"] = environment.get("QEMU_TB_SIZE", "16")
+            environment.setdefault("QEMU_TB_SIZE", str(default_translation_cache_mib()))
+            state["translation_cache_mib"] = environment["QEMU_TB_SIZE"]
             children = []
             try:
                 panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(
