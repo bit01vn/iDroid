@@ -10,6 +10,45 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Tóm tắt hiện tại — điều tra Safari/WebKit crash
+
+**Mục tiêu:** sửa WebContent crash khi tải Google, giữ 1488×2266 rồi chạy guest
+kiểm tra lại. Theo CodingPlan: tái hiện → test hồi quy → sửa → xác minh; cập
+nhật handoff Anh/Việt và commit Signed-off-by sau mỗi mốc. Chỉ push fork/linux,
+không gộp branch này vào master/main.
+
+**Đã bàn giao:** sidebar phải responsive (`f54e04e7`), tự kế thừa route/DNS
+Ethernet/Wi-Fi Linux (`eb991608`), probe DNS/TCP443 guest độc lập tái lập được
+(`f5f2997c`). Đã push cả ba. Safari tải được example.com qua Ethernet. Chưa đo
+chuyển Wi-Fi vật lý, DNS libc riêng hoặc độ ổn định browser lâu dài. Lần kiểm
+feature gần nhất: 123 test Python Linux, 21 test viewer và bốn script browser qua.
+
+**Runtime:** PID ghi nhận gần nhất kernel 630501 / GPU-host 630497 / viewer
+630502 / network provider 630496. NVIDIA, cache dịch 256 MiB, encoder cpp,
+1488×2266; kết nối mạng quản lý trong Linux. Trong đợt điều tra crash này chưa
+restart, chưa áp runtime patch, chưa gửi input guest tự động mới. Người dùng
+đã đồng ý tạm dừng để kiểm tra/restart guest.
+
+**Bằng chứng lỗi:** WebContent dừng tại JSC::JITCode::dfg(), PC 0x19bf59fd4;
+process khác fault tại 0x19c16e28c, stack có mã JIT. Test hai ánh xạ tự viết tái
+hiện RX+32 chạy mã cũ ngay lần cập nhật thứ hai nếu cache maintenance bước
+64 byte. Đối chứng làm mới RX theo bước runtime qua. Commpage ikernel báo
+Cache64/line 64 byte nhưng QEMU max hiện có CTR_EL0=0x80038003, I/D line 32 byte.
+Đây là sai lệch substrate đã chứng minh, có thể gây crash, **chưa xác nhận đã
+sửa Safari**. Giới hạn flush chỉ qua alias RW là vấn đề riêng, không gộp vào fix.
+
+**Bước tiếp theo:** thêm regression lâu dài với alias shared-file và mremap,
+xác nhận RED; thêm patch I/D cache line 64 byte hẹp cho user-mode max; rebuild,
+xác nhận GREEN và các test substrate/network liên quan. Sau đó deploy giữ
+profile hiện tại, tải Google lặp lại, đếm fault WebContent mới và giữ trang đơn
+giản làm đối chứng. Không lấy việc tắt tối ưu JavaScript/bỏ assertion làm fix.
+
+**Git tại mốc này:** plan điều tra và hai handoff đã commit `e3093de9`; chưa
+thêm fix production hoặc regression lâu dài vào source tracked. Probe thử và
+metadata firmware chỉ ở build/webkit-review/ hoặc /tmp. Giữ nguyên những file
+bẩn có sẵn không liên quan trong checkout QEMU build. Chi tiết ranh giới/test:
+[kế hoạch cache line WebKit](webkit-jit-cacheline.vi.md).
+
 ## Điều tra WebKit: tái hiện lệch cache line, chưa chốt sửa Safari
 
 Xác định assertion đầu trong JSC::JITCode::dfg(); lỗi exception sau cũng có frame

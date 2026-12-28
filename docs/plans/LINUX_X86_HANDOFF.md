@@ -11,6 +11,50 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Current checkpoint — Safari/WebKit crash investigation
+
+**Objective:** fix WebContent crashes while loading Google, retain 1488×2266,
+then rerun the guest. Use CodingPlan's reproduce → regression → fix → verify
+sequence; update English/Vietnamese handoffs and create Signed-off-by commits
+at each completed milestone. Push only the separate fork/linux branch.
+
+**Already delivered:** responsive right sidebar (`f54e04e7`), automatic Linux
+Ethernet/Wi-Fi route and DNS inheritance (`eb991608`), and reproducible isolated
+guest DNS/TCP443 validation (`f5f2997c`). All three were pushed. Safari rendered
+example.com through Ethernet. Wi-Fi physical handover, separate libc DNS and
+sustained browser stability remain unverified. Last feature validation: 123
+Linux Python tests, 21 viewer tests and four browser scripts passed.
+
+**Current runtime:** last recorded kernel 630501 / GPU-host 630497 / viewer
+630502 / network provider 630496. NVIDIA, 256 MiB translation cache, cpp encoder,
+1488×2266; Linux connections are managed in Linux. No restart, runtime patch or
+new automated guest input has occurred during this crash investigation yet.
+The user has authorized a quiet guest-test/restart window.
+
+**What is known about the crash:** WebContent hit JSC::JITCode::dfg() at
+0x19bf59fd4, then another process faulted at 0x19c16e28c with generated JIT frames.
+An original isolated dual-mapping test returns stale code at RX+32 after the
+second update when instruction-cache maintenance steps by 64 bytes. The RX
+runtime-stride control passes. ikernel's commpage reports Cache64/64-byte lines,
+but the selected QEMU max CPU reports CTR_EL0=0x80038003 (32-byte I/D lines).
+This is a demonstrated substrate mismatch and a plausible crash cause, **not
+yet a verified Safari fix**. A distinct RW-only alias-flush limitation is not
+included in the proposed fix.
+
+**Next implementation:** add the permanent original regression with shared-file
+and mremap aliases; demonstrate RED; add a narrow user-mode-max 64-byte I/D
+cache-line patch; rebuild and verify GREEN plus existing substrate/network
+controls. Then deploy with the same resolution/cache profile and reload Google
+repeatedly, counting new WebContent faults and keeping a simple-page control.
+Do not disable JavaScript optimization or remove assertions as the fix.
+
+**Repository state at this checkpoint:** investigation plan and both handoffs
+committed in `e3093de9`; no tracked production fix or permanent regression has
+been added yet. Exploratory tests and firmware metadata remain ignored under
+build/webkit-review/ or /tmp. Preserve pre-existing unrelated changes in the
+QEMU build checkout. Detailed boundaries and test gates:
+[WebKit cache-line plan](webkit-jit-cacheline.md).
+
 ## WebKit investigation: reproduced cache-line mismatch, guest fix pending
 
 Localized the first WebContent assertion to JSC::JITCode::dfg(); the later
