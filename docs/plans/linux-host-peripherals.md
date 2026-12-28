@@ -121,3 +121,21 @@ claimed by this research. No third-party code has been imported.
 
 GeoClue client ownership and source semantics follow its
 [client API](https://www.freedesktop.org/software/geoclue/docs/gdbus-org.freedesktop.GeoClue2.Client.html).
+
+## Operating the implemented location feature
+
+Sharing still starts off. Install GeoClue and python3-dbus; the dedicated desktop
+identity is `tools/linux_x86/idroid-linux.desktop`. Install this identity under
+`~/.local/share/applications/`, and stage/register the iDroid location helper
+through fwprep before claiming app delivery. Start a session with:
+
+```sh
+./scripts/idroid-x86 session start --root /path/to/root --gpu --host-location
+```
+
+Open Location beneath the screen, select Linux system or Manual coordinates,
+and Connect location. Stop sharing stops reports; it does not erase an existing
+guest simulation. These controls do not change Linux's global privacy setting.
+For the current deployment the user separately approved enabling Linux Location
+Services. The adapter now opens but Linux has no fix. Manual acceptance used
+original synthetic coordinates in an isolated transport, not the active guest.

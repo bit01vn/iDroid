@@ -11,6 +11,44 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Location deployed: guest healthy; Linux authorized, awaiting a fix
+
+Restarted with user approval and retained NVIDIA GPU, 256 MiB translation cache,
+blur policy and **1488×2266**. Current owned kernel/GPU-host PIDs: **612294 /
+612292**. The local viewer runs the new location controls at port 8080 with
+`--host-location`. Guest Home was visually verified; the final status sample
+reported 856 frames and cpp encoding. This is readiness evidence, not a new
+animation or launch-speed benchmark. Automated guest input has stopped; the
+user may resume interaction.
+
+Installed the iDroid-owned signed `assets/daemons/idroid-location` helper from
+the already available authorized APK (75,632 bytes, SHA256
+`524cf2527ba511b60e5354d2e40eec15cb44cbb0ffa087b69ae30e1189e7ae9b`).
+Registered its job with `fwprep job -root ...`, and verified guest process
+**612494** plus locationd **613587**. The helper is an older prebuilt artifact;
+its sysctl/entitlement interfaces match the present source, but end-to-end
+CoreLocation delivery still requires a valid fix and app verification. No SDK
+build or complete binary/source equivalence is claimed. All binaries, root
+metadata backups and screenshots remain outside tracked source.
+
+Installed a dedicated `idroid-linux.desktop` identity. Initial real GeoClue
+failure was **Geolocation disabled for UID 1000**. After the user explicitly
+approved enabling Linux Location Services, set
+`org.gnome.system.location enabled=true`. The real adapter now opens successfully
+and the endpoint reports **source=linux, state=no_fix, link_connected=true,
+delivered=0**. The remaining blocker is a valid Linux measurement, not package
+installation or the earlier account permission. No coordinates were invented,
+no geolocation allowlist was changed, and no external fallback was added.
+
+Manual coordinates, validation and stop passed HTTP integration tests and a
+real same-user Unix stream test with original synthetic coordinates isolated
+from the guest. The live guest was not given a made-up position. Together with
+the preceding 95-test run, the added transport test brings Linux coverage to
+**96 passing tests** (95-suite run plus one new integration test). Viewer Python
+regression: 21 passed; browser input/recovery/location scripts passed. Broader
+HID, wireless, camera and microphone work remains in the
+[phased plan](linux-host-peripherals.md); it is not marked implemented here.
+
 ## Location implementation: Linux default with external manual controls
 
 Implemented the planned domain/ports/service and persistent GeoClue adapter,

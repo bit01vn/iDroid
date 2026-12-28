@@ -65,6 +65,7 @@ PYTHONPATH="$ROOT" python3 -m unittest \
   tests/host/linux_x86/unit/test_battery_location_sink.py \
   tests/host/linux_x86/unit/test_location_service.py \
   tests/host/linux_x86/integration/test_location_http.py \
+  tests/host/linux_x86/integration/test_location_unix_transport.py \
   tests/host/linux_x86/integration/test_gpu_blur_startup.py \
   tests/host/linux_x86/integration/test_panel_runtime.py \
   tests/host/linux_x86/integration/test_session_lifecycle.py -v

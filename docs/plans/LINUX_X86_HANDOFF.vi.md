@@ -10,6 +10,38 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Đã deploy location: guest hoạt động; Linux đã cấp quyền, đang chờ tọa độ
+
+Restart theo xác nhận người dùng, giữ NVIDIA GPU, cache dịch 256 MiB, chính
+sách blur và **1488×2266**. Kernel/GPU-host hiện tại: **612294 / 612292**.
+Viewer port 8080 có điều khiển location mới với `--host-location`. Đã xem ảnh
+xác nhận Home; mẫu cuối có 856 frame, encoder cpp. Đây là kiểm tra sẵn sàng,
+không phải benchmark tốc độ mở app/animation mới. Đã dừng input tự động;
+người dùng có thể thao tác lại.
+
+Cài helper có chữ ký của iDroid từ `assets/daemons/idroid-location` trong APK
+đã có sẵn được phép dùng (75.632 byte, SHA256
+`524cf2527ba511b60e5354d2e40eec15cb44cbb0ffa087b69ae30e1189e7ae9b`).
+Đăng ký bằng `fwprep job -root ...`; xác nhận tiến trình helper **612494** và
+locationd **613587**. Đây là binary build sẵn cũ; interface sysctl/entitlement
+khớp source hiện tại, nhưng chưa xác nhận CoreLocation đầu-cuối vì chưa có fix
+hợp lệ và chưa kiểm tra trong app. Không tuyên bố đã build SDK hay binary hoàn
+toàn tương đương source. Binary, backup metadata root và ảnh không vào git.
+
+Đã cài desktop identity riêng `idroid-linux.desktop`. GeoClue ban đầu báo
+**Geolocation disabled for UID 1000**. Sau khi người dùng xác nhận riêng, bật
+`org.gnome.system.location enabled=true`. Adapter thật hiện mở được và báo
+**source=linux, state=no_fix, link_connected=true, delivered=0**. Còn thiếu phép
+đo vị trí hợp lệ từ Linux, không còn vướng cài package/quyền tài khoản trước đó.
+Không tự điền tọa độ, sửa allowlist hay thêm dịch vụ fallback bên ngoài.
+
+Chế độ thủ công, validation và dừng đã qua test HTTP và socket Unix thật cùng
+UID bằng dữ liệu tự tạo, tách khỏi guest. Không đưa vị trí giả vào guest đang
+sử dụng. Cộng lần chạy 95 test trước và 1 test transport mới: **96 test Linux
+qua**; 21 test Python viewer và ba script browser cũng qua. Bàn phím/chuột,
+wireless, camera và mic vẫn là các bước tiếp theo trong
+[kế hoạch](linux-host-peripherals.vi.md), chưa được đánh dấu đã triển khai.
+
 ## Triển khai location: mặc định Linux, có nhập thủ công bên ngoài
 
 Đã viết domain/port/service, adapter GeoClue duy trì D-Bus và transport IDBT/IDLC

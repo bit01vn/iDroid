@@ -97,3 +97,20 @@ signal, invalidation code và shared memory; sau đó mới đo app/animation/RA
 điều kiện. Chưa thay runtime và chưa tuyên bố nhanh hơn; không nhập mã bên ngoài.
 Adapter vị trí theo
 [API GeoClue](https://www.freedesktop.org/software/geoclue/docs/gdbus-org.freedesktop.GeoClue2.Client.html).
+
+## Vận hành location đã triển khai
+
+Viewer mặc định vẫn tắt chia sẻ. Cài GeoClue và python3-dbus; desktop identity
+riêng nằm tại `tools/linux_x86/idroid-linux.desktop`. Cần cài identity này vào
+`~/.local/share/applications/` và có helper iDroid location được fwprep đăng ký
+trong root trước khi xác nhận ứng dụng nhận vị trí. Khởi động session với:
+
+```sh
+./scripts/idroid-x86 session start --root /path/to/root --gpu --host-location
+```
+
+Mở mục Location bên dưới màn hình, chọn Linux system hoặc Manual coordinates,
+rồi Connect location. Stop sharing ngừng cập nhật, không xóa fix đã mô phỏng
+trong guest. Nút không thay đổi quyền riêng tư toàn cục Linux. Trong lần deploy
+hiện tại, người dùng đã xác nhận bật Location Services; adapter hoạt động nhưng
+Linux chưa có fix. Các test thủ công dùng tọa độ tự tạo trong môi trường độc lập.
