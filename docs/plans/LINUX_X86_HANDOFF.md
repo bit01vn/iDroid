@@ -11,6 +11,33 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Feature: automatic Linux Ethernet/Wi-Fi route and DNS inheritance
+
+Implemented a dedicated owned host-network provider, independent of the viewer.
+It observes Linux's effective IPv4 source/route, identifies physical Ethernet or
+Wi-Fi truthfully, preserves VPN/unknown classification, and publishes the
+existing network-v4/network-dns contracts atomically. A POSIX lock (verified
+with kernel-style F_GETLK in a separate process) prevents stale or competing
+DNS publishers. Handover clears old resolver policy before publishing a new
+route; no public DNS fallback is introduced. The actual host resolves through
+127.0.0.53, which is retained. A route is not an Internet reachability claim.
+
+LinuxSession now owns/stops the provider even with web-port=0; rollback and
+crash/lease release have tests. `--no-host-network` is an explicit debugging
+opt-out. The viewer gets loopback-only read-only network status in the sidebar.
+Package exports are lazy, so the staged provider CLI works without Pillow.
+
+Validation: all **123 Linux x86 Python tests passed**, **21 viewer Python tests
+passed**, and four browser scripts (pointer ownership/recovery/location/network)
+passed. Compileall and CodingPlan audit (21 files, zero errors/warnings) passed.
+Real observations corrected Ethernet classification: ip -j -4 address omits
+link_type, so the adapter uses physical sysfs device/type evidence. Added failing
+regressions before that correction and before removing the headless Pillow
+import dependency; domain tests also caught boolean addresses accepted as ints.
+The user approved a quiet restart to stage the missing iDroid DNS helper and
+verify guest Maps/Safari. Live Internet acceptance remains pending this commit.
+See the [design and test matrix](linux-network-inheritance.md).
+
 ## Feature: viewer controls moved to the right sidebar
 
 Moved all function buttons, connection metadata and Location controls beside

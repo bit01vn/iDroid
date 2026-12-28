@@ -39,6 +39,13 @@ class PanelRuntimeTest(unittest.TestCase):
             if (ROOT / 'build/panel-native/libidroid-panel-encoder.so').is_file():
                 self.assertTrue(native.is_file())
 
+    def test_network_cli_runs_without_imaging_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            entrypoint, _ = PanelRuntime().stage(ROOT, Path(directory))
+            result = subprocess.run([sys.executable, "-S", str(entrypoint.with_name("host-network.py")), "--help"],
+                                    cwd="/", capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_stage_without_encoder_removes_old_library_but_preserves_mapping(self):
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory) / "repository"

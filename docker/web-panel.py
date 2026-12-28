@@ -34,6 +34,7 @@ from idroid_web_panel.location_fix import LocationFix
 from idroid_web_panel.location_service import LocationService
 from idroid_web_panel.geoclue_location_source import GeoClueLocationSource
 from idroid_web_panel.battery_location_sink import BatteryLocationSink
+from idroid_web_panel.file_network_status_reader import FileNetworkStatusReader
 
 def _host_matches(url_header: str, host_header: str) -> bool:
     parsed = urlparse(url_header)
@@ -46,15 +47,15 @@ def _reject_constant(name: str):
     raise InvalidControl(f"{name} is not a number the panel can use")
 
 
-def make_handler(bridge: PanelBridge, location=None):
+def make_handler(bridge: PanelBridge, location=None, network=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt, *args):
             pass
 
-        def _location_allowed(self):
-            if location is None:
+        def _host_access_allowed(self, enabled):
+            if not enabled:
                 return False
             try:
                 host = urlparse("//" + self.headers.get("Host", ""))
@@ -66,6 +67,9 @@ def make_handler(bridge: PanelBridge, location=None):
                         and self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin")
             except ValueError:
                 return False
+
+        def _location_allowed(self):
+            return self._host_access_allowed(location is not None)
 
         def _same_origin_ok(self) -> bool:
             host = self.headers.get("Host", "").strip()
@@ -88,7 +92,18 @@ def make_handler(bridge: PanelBridge, location=None):
             return True
 
         def do_GET(self):
-            if self.path == "/api/location":
+            if self.path == "/api/network":
+                if not self._host_access_allowed(network is not None):
+                    self.send_error(HTTPStatus.FORBIDDEN, "host network status is unavailable for this viewer")
+                    return
+                body = json.dumps(network.read()).encode()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/api/location":
                 if not self._location_allowed():
                     self.send_error(HTTPStatus.FORBIDDEN, "host location is unavailable for this viewer")
                     return
@@ -271,9 +286,10 @@ def main():
     ap.add_argument("--listen-port", type=int, default=8080)
     ap.add_argument("--native-encoder", help="path to the optional C++ JPEG encoder library")
     ap.add_argument("--location-socket", help="opt-in same-user battery/location Unix link (loopback viewer only)")
+    ap.add_argument("--network-home", type=Path, help="read local Linux network status (loopback viewer only)")
     args = ap.parse_args()
-    if args.location_socket and args.listen_host not in ("127.0.0.1", "::1"):
-        ap.error("host location requires a literal loopback listen address")
+    if (args.location_socket or args.network_home) and args.listen_host not in ("127.0.0.1", "::1"):
+        ap.error("host peripherals require a literal loopback listen address")
 
     bridge = PanelBridge(args.panel_host, args.panel_port, FrameEncoder(args.native_encoder))
     bridge.start()
@@ -281,7 +297,8 @@ def main():
                 if args.location_socket else None)
     if location is not None:
         location.start()
-    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge, location))
+    network = FileNetworkStatusReader(args.network_home) if args.network_home else None
+    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge, location, network))
     print(f"[web-panel] listening on http://{args.listen_host}:{args.listen_port} encoder={bridge.encoder.backend}", flush=True)
     try:
         srv.serve_forever()

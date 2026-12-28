@@ -84,6 +84,11 @@
     <button onclick="controlCenter()">Control Center</button>
   </div>
   <div class="meta" id="meta">Connecting...</div>
+  <section aria-label="Linux network" style="border:1px solid #444;border-radius:8px;padding:10px">
+    <strong>Network</strong>
+    <p id="network-message" class="meta" role="status">Reading Linux connection…</p>
+    <p class="meta">Uses Linux's active connection. Manage Ethernet and Wi-Fi in Linux.</p>
+  </section>
   <details id="location-panel">
     <summary>Location</summary>
     <label>Source <select id="location-source"><option value="linux">Linux system</option><option value="manual">Manual coordinates</option></select></label>
@@ -299,6 +304,20 @@ async function configureLocation(source) {
 locationConnect.addEventListener('click', () => configureLocation(locationSource.value));
 locationStop.addEventListener('click', () => configureLocation('off'));
 pollLocation();
+async function pollNetwork() {
+  const message = document.getElementById('network-message');
+  try {
+    const state = await boundedFetch('/api/network', {}, true);
+    const transport = {ethernet: 'Ethernet', wifi: 'Wi-Fi', vpn: 'VPN', other: 'Linux network'}[state.transport] || 'Linux';
+    message.textContent = state.state === 'routed'
+      ? `${transport}${state.interface ? ` · ${state.interface}` : ''}: IPv4 route available${state.resolver_configured ? '' : '; no DNS resolver configured'}.`
+      : state.state === 'offline' ? 'Linux has no active IPv4 route.' : 'Linux network status is unavailable.';
+  } catch (_) {
+    message.textContent = 'Linux network status is unavailable for this session.';
+  }
+  setTimeout(pollNetwork, 3000);
+}
+pollNetwork();
 </script>
 </body>
 </html>

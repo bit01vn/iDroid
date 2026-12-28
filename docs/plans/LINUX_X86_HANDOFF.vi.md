@@ -10,6 +10,30 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Feature: tự kế thừa route và DNS Ethernet/Wi-Fi của Linux
+
+Đã viết provider host-network thuộc session, chạy độc lập viewer. Theo dõi
+source/route IPv4 thực của Linux, phân biệt Ethernet/Wi-Fi vật lý, giữ VPN/
+unknown riêng và ghi atomic đúng hợp đồng network-v4/network-dns hiện có.
+POSIX lock được kiểm bằng F_GETLK từ process khác, chặn publisher cũ/trùng.
+Khi đổi mạng, xóa resolver cũ trước khi công bố route mới; không thêm DNS public.
+Host thực dùng 127.0.0.53 và được giữ nguyên. Có route chưa phải đã xác minh
+Internet hoạt động trong guest.
+
+LinuxSession quản lý/dừng provider cả khi web-port=0; đã test rollback, crash
+và release lease. Có `--no-host-network` cho debug. Sidebar đọc trạng thái mạng
+qua API chỉ loopback, không có endpoint thay đổi kết nối. Package export lazy
+để CLI provider đã staging không cần Pillow.
+
+Kiểm tra: **123 test Python Linux x86 qua**, **21 test Python viewer qua**, bốn
+script browser input/recovery/location/network qua. Compileall và CodingPlan
+audit (21 file, không lỗi/cảnh báo) qua. Đã sửa theo output thực: ip -j -4 address
+không có link_type, dùng sysfs device/type để nhận Ethernet. Có test đỏ trước
+khi sửa nhận diện và trước khi tách dependency Pillow; test domain bắt thêm lỗi
+bool bị coi là IP integer. Người dùng đã cho phép tạm ngừng để cài helper DNS
+còn thiếu, restart và kiểm tra Maps/Safari. Chưa đánh dấu Internet guest đã qua
+ở commit này. Xem [thiết kế và ma trận test](linux-network-inheritance.vi.md).
+
 ## Feature: chuyển điều khiển viewer sang cạnh phải
 
 Đã chuyển toàn bộ phím chức năng, trạng thái kết nối và Location sang cạnh

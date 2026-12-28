@@ -25,6 +25,7 @@ class PanelRuntime:
         target = runtime / 'bin'
         entrypoint = target / 'web-panel.py'
         self.install(repository / 'docker/web-panel.py', entrypoint)
+        self.install(repository / 'docker/host-network.py', target / 'host-network.py')
         package = repository / 'docker/idroid_web_panel'
         for source in sorted(package.iterdir()):
             if source.suffix in ('.py', '.html') and source.is_file():

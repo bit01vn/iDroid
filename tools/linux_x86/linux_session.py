@@ -126,7 +126,7 @@ class LinuxSession:
                     pass
 
     def stop(self, state):
-        for name in ("web-panel", "ikernel", "gpu-host"):
+        for name in ("web-panel", "ikernel", "gpu-host", "host-network"):
             self.terminate(state.get(name))
             (self.directory / f"{name}.pid").unlink(missing_ok=True)
         self._terminate_scratch_processes()
@@ -152,6 +152,8 @@ class LinuxSession:
             print(f"Translation cache: {state['translation_cache_mib']} MiB per process")
         if self.alive(state.get("web-panel")):
             print(f"Web UI:         http://127.0.0.1:{state.get('web_port', 'unknown')}")
+        if self.alive(state.get("host-network")):
+            print("Network:        inheriting Linux route/DNS (guest Internet readiness unverified)")
 
     def run(self, arguments):
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -216,6 +218,16 @@ class LinuxSession:
             state["translation_cache_mib"] = environment.get("QEMU_TB_SIZE", "16")
             children = []
             try:
+                panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(
+                    Path(os.environ["IDROID_SESSION_REPOSITORY"]) / "docker/web-panel.py")))
+                if not getattr(arguments, "no_host_network", False):
+                    provider = Path(os.environ.get("IDROID_SESSION_NETWORK", str(panel.with_name("host-network.py"))))
+                    if not provider.is_file():
+                        raise RuntimeError(f"missing host network provider: {provider}")
+                    network_command = [sys.executable, str(provider), "--network-home", str(root.parent)]
+                    child, state["host-network"] = self.launch(network_command, "host-network")
+                    children.append(child)
+                    state["network_home"] = str(root.parent)
                 if arguments.gpu:
                     gpu_host = Path(os.environ.get("IDROID_SESSION_GPU_HOST", ""))
                     if not gpu_host.is_file():
@@ -269,6 +281,8 @@ class LinuxSession:
                                      "--listen-port", str(arguments.web_port)]
                     if state.get("host_location"):
                         panel_command += ["--location-socket", environment["IDROID_SESSION_LOCATION_SOCKET"]]
+                    if state.get("network_home"):
+                        panel_command += ["--network-home", state["network_home"]]
                     native = panel.parent / "libidroid-panel-encoder.so"
                     if native.is_file():
                         panel_command += ["--native-encoder", str(native)]
@@ -281,7 +295,7 @@ class LinuxSession:
                         raise RuntimeError("session process exited during startup; inspect session logs")
                     time.sleep(0.05)
                 self.record.write_text(json.dumps(state))
-                for name in ("ikernel", "web-panel", "gpu-host"):
+                for name in ("ikernel", "web-panel", "gpu-host", "host-network"):
                     if name in state:
                         (self.directory / f"{name}.pid").write_text(str(state[name]["pid"]))
                 for name in ("panel", "web"):
@@ -304,6 +318,8 @@ def main():
     parser.add_argument("--program", default="/sbin/launchd")
     parser.add_argument("--host-location", action="store_true",
                         help="enable local viewer Linux/manual location controls; sharing starts off")
+    parser.add_argument("--no-host-network", action="store_true",
+                        help="disable Linux route/DNS publication for isolated debugging")
     parser.add_argument("--translation-cache-mib", type=int,
                         help="QEMU translation cache cap per process in MiB; smaller caches may retranslate more")
     parser.add_argument("--gpu", action="store_true",

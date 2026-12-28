@@ -61,6 +61,12 @@ PYTHONPATH="$ROOT" python3 -m unittest \
   tests/host/linux_x86/integration/composition/test_linux_x86_micro_vm_container.py \
   tests/host/linux_x86/unit/test_host_cpu_topology.py \
   tests/host/linux_x86/unit/test_location_fix.py \
+  tests/host/linux_x86/unit/test_network_snapshot.py \
+  tests/host/linux_x86/unit/test_network_service.py \
+  tests/host/linux_x86/unit/test_linux_network_source.py \
+  tests/host/linux_x86/unit/test_file_network_status_reader.py \
+  tests/host/linux_x86/integration/test_network_snapshot_publisher.py \
+  tests/host/linux_x86/integration/test_network_http.py \
   tests/host/linux_x86/unit/test_geoclue_location_source.py \
   tests/host/linux_x86/unit/test_battery_location_sink.py \
   tests/host/linux_x86/unit/test_location_service.py \

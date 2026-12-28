@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Firmware-free CLI lifecycle regressions; run on Linux."""
 import os
+import json
 import shlex
 from pathlib import Path
 import subprocess
@@ -95,7 +96,7 @@ class SessionLifecycleTest(unittest.TestCase):
         viewer.write_text("import sys, time\nprint(sys.argv, flush=True)\ntime.sleep(60)\n")
         self.environment["IDROID_SESSION_PANEL"] = str(viewer)
         result = self.command("session", "start", "--root", str(self.root),
-                              "--web-port", "8080", "--host-location")
+                              "--web-port", "8080", "--host-location", "--no-host-network")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--battery-socket\n" + str(self.state / "location.sock"), arguments.read_text())
         self.assertIn("--location-socket", (self.state / "web-panel.log").read_text())
@@ -105,6 +106,26 @@ class SessionLifecycleTest(unittest.TestCase):
                               "--web-port", "0", "--host-location")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.state / "session.json").exists())
+
+    def test_network_provider_runs_without_viewer_and_stops_with_session(self):
+        result = self.start()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = json.loads((self.state / "session.json").read_text())
+        self.assertIn("host-network", state)
+        self.assertNotIn("web-panel", state)
+        self.assertTrue((self.directory / "network-v4").exists())
+        self.assertEqual(self.command("session", "stop").returncode, 0)
+        self.assertEqual((self.directory / "network-v4").read_bytes(), b"")
+        self.assertEqual((self.directory / "network-dns").read_bytes(), b"")
+
+    def test_network_provider_failure_rolls_back_owned_children(self):
+        provider = self.directory / "failed-provider.py"
+        provider.write_text("raise SystemExit(7)\n")
+        self.environment["IDROID_SESSION_NETWORK"] = str(provider)
+        result = self.start()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.state / "session.json").exists())
+        self.assertFalse((self.state / "ikernel.pid").exists())
 
     def test_malformed_record_never_signals_unrelated_process(self):
         unrelated = subprocess.Popen(["sleep", "60"])
