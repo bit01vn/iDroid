@@ -1,5 +1,40 @@
 # iDroid Linux `x86_64` — Tiến độ và bàn giao
 
+## Phân loại flush TCG và lượt vuốt đầu không trace
+
+- `qemu-10.2-tcg-diagnostics.patch` thêm trace chỉ bật khi yêu cầu cho full
+  flush do hết vùng cấp phát hoặc chuyển sang parallel context, và đếm theo lô
+  các TB bị invalidation riêng lẻ. Event overflow cũ nay cũng ghi lỗi cấp phát
+  ở nhánh xếp hàng flush. Yêu cầu flush không nhất thiết tạo một flush: nhiều
+  yêu cầu đồng thời có thể được gộp. Các nguồn full flush khác, kể cả plugin,
+  vẫn chỉ ghi event `tb_flush` chung; build user-mode đã thử tắt plugin.
+- `idroid_translation_batch` đo thời gian elapsed trong `setjmp_gen_code` theo
+  lô 1.024 lần thử, tối đa 128 lô mỗi thread và chỉ khi bật trace; event lô
+  invalidation có cùng giới hạn. Nó không gồm lookup, cấp phát và mã hóa
+  search metadata, có thời gian bị scheduler ngắt, bỏ lô chưa đủ và `fork` có
+  thể kế thừa lô thread-local dở. Tổng giữa thread/process không phải tổng đầy
+  đủ hay độ trễ thực tế. Không dùng lượt có trace để so A/B hiệu năng.
+- Test không firmware phân biệt flush hết cache 16 MiB với flush do pthread
+  chuyển parallel context; đối chứng tổng hợp 64 MiB không flush. Trước khi có
+  event đếm chính xác flush do cache, boot GPU 64 MiB có trace ghi 165 full
+  flush chung, 293 yêu cầu cấp phát thất bại và một marker parallel; không thể
+  ghép một-một các yêu cầu và flush. Sau hơn hai phút vẫn ở logo. Log và ảnh
+  nằm trong thư mục ignored.
+- Session GPU 128 MiB không trace lên Home khoảng 2 phút 08 giây. Sau khi ổn
+  định, 20 lượt vuốt đều xác nhận đúng trang bằng ảnh frame server; lượt lặp
+  cũng đúng 20/20. Ở lượt lặp, proxy JPEG thay đổi đầu p50/p95 336,9/441,7 ms;
+  602 khoảng frame panel trong giây đầu mỗi vuốt p50/p95 17,22/91,45 ms; vuốt
+  kéo dài 0,6 s nên cửa sổ gồm 0,4 s sau đó. Polling bắt đầu đồng thời với POST,
+  cách nhau khoảng 100 ms cộng thời gian JPEG/HTTP. Đây là quan sát server,
+  không phải input-to-glass. PSS idle median 20.768 MiB,
+  PSI some p95 0,29%, swap 0; có watchdog widget. Settings đã hiện General,
+  chưa đo chính xác thời gian mở. Vuốt giữ trở về Home nên chưa xác minh bộ
+  chuyển app. Lượt 64 MiB đầu có PSS idle median 17.126 MiB, PSI và swap 0;
+  hai swipe tới đúng trang, lần thứ ba timeout sau tám giây. Widget Home vẫn
+  đang tải, sau đó ảnh chuyển trắng trong khi SpringBoard còn sống và watchdog
+  widget tiếp tục. Hai trạng thái chưa tương đương và mới một session mỗi cấu
+  hình nên chưa đủ căn cứ đổi mặc định.
+
 ## Độ trễ HTTP keep-alive của web panel (2026-12-28)
 
 - Bật `TCP_NODELAY` cho mọi kết nối HTTP của web panel, gồm status, metrics,

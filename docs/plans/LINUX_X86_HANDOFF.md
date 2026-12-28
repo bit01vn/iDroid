@@ -1,5 +1,43 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## TCG flush attribution and first untraced gesture run
+
+- `qemu-10.2-tcg-diagnostics.patch` adds opt-in trace events for full flushes
+  caused by allocation exhaustion or entering parallel context, and separate
+  batches of individual TB invalidations. The existing buffer-overflow event
+  now also records allocation failures in the queued-flush branch. A request
+  to flush is not necessarily an actual flush: concurrent requests can merge.
+  Other full-flush callers, including plugins, retain the generic `tb_flush`
+  event; the tested user-mode build disables plugins.
+- `idroid_translation_batch` measures elapsed time inside `setjmp_gen_code`
+  for up to 128 batches of 1,024 attempts per thread, only when enabled; the
+  invalidation batch event has the same cap. It excludes lookup,
+  allocation and search metadata encoding, includes scheduling delays, omits
+  incomplete batches, and fork can inherit a partial thread-local batch.
+  Thread/process sums are neither complete totals nor wall-clock latency.
+  Instrumented runs can perturb timing and must not be used as performance A/B.
+- Firmware-free tests distinguish 16 MiB capacity flushes from a pthread
+  parallel-context flush; a 64 MiB synthetic control did not flush. Before the
+  exact capacity-flush event was added, a traced 64 MiB GPU boot produced 165
+  generic full flushes, 293 allocation-failure requests and one parallel marker;
+  requests and full flushes cannot be paired one-for-one. It remained on the
+  boot logo beyond two minutes. Logs and images remain ignored.
+- An untraced 128 MiB GPU session reached Home at about 2m08s. After settling,
+  one 20-swipe run verified all destinations by server-frame image comparison;
+  a repeat also verified 20/20. In the repeat, first changed JPEG proxy p50/p95
+  was 336.9/441.7 ms; 602 panel frame intervals within the first second of each
+  swipe had p50/p95 17.22/91.45 ms. Each swipe lasted 0.6 s, so this window
+  also includes 0.4 s after the gesture. Polling began concurrently with the
+  POST, at roughly 100 ms intervals plus JPEG/HTTP time. These are server
+  observations, not displayed input-to-glass. Idle PSS median was 20,768 MiB, PSI some p95 0.29%, swap zero;
+  widget watchdogs occurred. Settings displayed General, but exact launch time
+  was not captured. A swipe-and-hold returned Home, so app-switcher validation
+  remains open. In the first 64 MiB session, idle PSS median was 17,126 MiB,
+  PSI and swap zero. Two swipes reached the target; the third timed out after
+  eight seconds. The Home widgets were still loading, and the scene later
+  became blank while SpringBoard remained alive and widget watchdogs continued.
+  These unequal states and single sessions do not justify changing the default.
+
 ## Web panel HTTP keep-alive latency (2026-12-28)
 
 - Enable `TCP_NODELAY` for every web-panel HTTP connection, including status,
