@@ -10,6 +10,21 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Feature: chuyển điều khiển viewer sang cạnh phải
+
+Đã chuyển toàn bộ phím chức năng, trạng thái kết nối và Location sang cạnh
+guest. Guest nằm trong viewport, sidebar cuộn riêng. Giữ handler và độ phân
+giải render 1488×2266. Deploy bằng cách thay riêng viewer thuộc session (PID
+624285); không restart kernel 612294, không gửi input vào Maps đang chạy.
+
+Kiểm tra browser thật: ở 1280×720, ảnh guest cao 688 px, sidebar rộng 320 px,
+trang không tràn dọc; mở các ô tọa độ thủ công vẫn thấy điều khiển. Ở 420×720,
+sidebar nằm trong x=236..412, y=8..712, cuộn riêng và chiều rộng trang giữ
+420 px. Đã trả viewport về mặc định. Ba script browser input/recovery/location
+đều qua. Maps vẫn báo offline; đây là vấn đề tích hợp mạng còn mở trong
+[kế hoạch](linux-network-inheritance.vi.md). Người dùng chốt tự dùng mạng
+Ethernet/Wi-Fi đang hoạt động; kết nối và quản lý mạng trong Linux.
+
 ## Đã deploy location: guest hoạt động; Linux đã cấp quyền, đang chờ tọa độ
 
 Restart theo xác nhận người dùng, giữ NVIDIA GPU, cache dịch 256 MiB, chính

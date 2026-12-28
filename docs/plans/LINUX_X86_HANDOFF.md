@@ -11,6 +11,24 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Feature: viewer controls moved to the right sidebar
+
+Moved all function buttons, connection metadata and Location controls beside
+the guest. The viewport now contains the guest and an independently scrollable
+sidebar. Kept existing handlers and the guest's 1488×2266 render resolution.
+Deployed by replacing only the owned viewer (PID 624285); kernel 612294 and its
+running Maps scene were not restarted or given input.
+
+Real browser verification: at 1280×720 the screen fits 688 px of height, the
+sidebar is 320 px wide, and the document has no vertical overflow. Expanded
+manual Location controls remain visible. At 420×720 the sidebar stays within
+x=236..412 and y=8..712, scrolls independently, and page width stays 420 px.
+Restored the browser viewport after testing. All three existing input/recovery/
+location browser scripts passed. The observed Maps offline message remains an
+open network integration issue; see the [network plan](linux-network-inheritance.md).
+The user confirmed automatic use of Linux's active Ethernet/Wi-Fi connection;
+network association and management remain in Linux.
+
 ## Location deployed: guest healthy; Linux authorized, awaiting a fix
 
 Restarted with user approval and retained NVIDIA GPU, 256 MiB translation cache,

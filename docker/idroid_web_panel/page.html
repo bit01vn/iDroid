@@ -3,21 +3,46 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>iDroid (Docker)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iDroid</title>
 <style>
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   body {
     margin: 0; background: #111; color: #eee; font-family: system-ui, -apple-system, sans-serif;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    min-height: 100vh; gap: 12px;
+    height: 100vh; height: 100dvh; overflow: hidden;
+  }
+  .workspace {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
+    gap: 20px; padding: 16px; height: 100%; width: 100%;
+  }
+  .display-column {
+    min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center;
+  }
+  .controls {
+    min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    display: flex; flex-direction: column; gap: 16px; padding: 4px 8px 12px 0;
+  }
+  .controls h1 { font-size: 18px; margin: 4px 0 0; font-weight: 600; }
+  .controls > * { flex-shrink: 0; }
+  .controls .bar { display: grid; grid-template-columns: 1fr 1fr; }
+  .controls .bar button { min-height: 40px; padding: 8px; }
+  .controls .meta { line-height: 1.5; overflow-wrap: anywhere; }
+  @media (max-width: 620px) {
+    .workspace { grid-template-columns: minmax(0, 1fr) 176px; gap: 8px; padding: 8px; }
+    .controls { padding-right: 4px; gap: 12px; }
+    .controls .bar { grid-template-columns: 1fr; }
+    .controls h1 { font-size: 15px; }
+    #location-panel label { display: block; margin: 8px 0; }
+    #location-panel input, #location-panel select { width: 100%; }
   }
   #stage {
     position: relative; background: #000; border-radius: 28px; overflow: hidden;
     box-shadow: 0 20px 60px rgba(0,0,0,0.7), 0 0 0 2px #333;
-    max-height: 86vh; display: flex; align-items: center; justify-content: center;
+    max-height: 100%; max-width: 100%; display: flex; align-items: center; justify-content: center;
   }
   #screen {
-    display: block; max-height: 86vh; max-width: 92vw; width: auto; height: auto;
+    display: block; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px);
+    max-width: 100%; width: auto; height: auto; object-fit: contain;
     touch-action: none; cursor: pointer;
   }
   #status {
@@ -32,7 +57,7 @@
   }
   button:hover { background: #333; }
   .meta { font-size: 12px; color: #888; }
-  #location-panel { width: min(640px, 92vw); padding: 10px; border: 1px solid #444; border-radius: 8px; }
+  #location-panel { width: 100%; padding: 10px; border: 1px solid #444; border-radius: 8px; }
   #location-panel label { display: inline-block; margin: 8px; font-size: 13px; }
   #location-panel input, #location-panel select { background: #222; color: #eee; padding: 6px; border: 1px solid #666; border-radius: 4px; }
   #location-panel input { width: 115px; user-select: text; -webkit-user-select: text; }
@@ -40,10 +65,15 @@
 </style>
 </head>
 <body>
+<main class="workspace">
+  <section class="display-column" aria-label="Guest screen">
   <div id="stage">
     <img id="screen" src="/stream.mjpg" alt="iOS screen" draggable="false">
     <div id="status">Booting iOS... waiting for backboardd framebuffer</div>
   </div>
+  </section>
+  <aside class="controls" aria-label="Guest controls">
+  <h1>iDroid controls</h1>
   <div class="bar">
     <button onclick="pageSwipe(false)">Previous Home Page</button>
     <button onclick="pageSwipe(true)">Next Home Page</button>
@@ -66,6 +96,8 @@
     <p id="location-message" role="status">Location sharing is off.</p>
     <p class="meta">Stopping sends no more updates. The guest may retain its last position. Apps still require location permission.</p>
   </details>
+  </aside>
+</main>
 <script>
 const img = document.getElementById('screen');
 const statusEl = document.getElementById('status');
