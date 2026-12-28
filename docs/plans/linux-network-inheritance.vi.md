@@ -67,3 +67,28 @@ giữa process và release khi crash; cleanup; status cũ; HTTP từ xa bị ch�
 staging; startup/rollback/no-viewer. Đo thật trong khoảng người dùng tạm ngừng:
 DNS libc và HTTPS guest độc lập, xác nhận underlay thực; ghi rõ nếu chưa thử
 chuyển Wi-Fi vật lý.
+
+## Vận hành và trạng thái đã kiểm tra
+
+Session Linux mặc định chạy provider riêng, kể cả khi web-port=0. Cần cài helper
+DNS của iDroid và đăng ký bằng fwprep; install-runtime chỉ stage công cụ host,
+không tự cài binary guest. Không cần NAT, quyền root hay thay route để dùng
+socket host. Khi Linux đổi mạng, provider cập nhật theo chu kỳ hai giây.
+
+```sh
+./scripts/idroid-x86 install-runtime
+./scripts/idroid-x86 session start --root /path/to/root --gpu --host-location
+# Kiểm tra Internet thật, dùng root/scratch tổng hợp riêng, không dừng guest:
+python3 scripts/test-linux-network-guest.py
+```
+
+Probe cần aarch64-linux-gnu-as/objcopy và các binary host đã build; chủ động kết
+nối example.com, không chạy mặc định trong unit suite. Nó chỉ xác nhận bridge
+resolver/TCP443, không TLS hoặc libc. Tắt provider cho debug bằng
+--no-host-network; khi publisher dừng/crash, DNS publication cũ không còn lease
+hợp lệ và không được dùng làm DNS dự phòng. Khởi động lại session để cấp lại.
+
+Boot hiện tại: Ethernet và trang example.com trong Safari đã kiểm tra. Wi-Fi
+vật lý chưa thử; vẫn quản lý bằng Linux. WebKit còn crash với Google; chưa
+chốt Maps, DNS libc riêng hoặc IPv6-only đã qua. Không gọi status route là
+Internet đã xác minh. Sidebar không lộ SSID/password và không sửa mạng host.

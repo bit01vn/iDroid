@@ -75,3 +75,29 @@ service cleanup; stale status; disabled/remote HTTP denial; staged CLI imports;
 session startup/rollback/no-viewer paths. Live acceptance: coordinate a quiet
 window, verify guest libc DNS and HTTPS independently, observe the real active
 transport, and state explicitly if Wi-Fi handover is not physically exercised.
+
+## Operations and verified scope
+
+Linux sessions start the dedicated provider by default, including with web-port=0.
+The iDroid DNS helper must be staged and registered with fwprep; install-runtime
+only stages host tools. No NAT, root privilege or route replacement is needed
+for inherited host sockets. The provider refreshes Linux state every two seconds.
+
+```sh
+./scripts/idroid-x86 install-runtime
+./scripts/idroid-x86 session start --root /path/to/root --gpu --host-location
+# Real Internet probe in a private synthetic root/scratch, leaving the guest alone:
+python3 scripts/test-linux-network-guest.py
+```
+
+The opt-in probe needs aarch64-linux-gnu-as/objcopy and the built host binaries;
+it contacts example.com and is not in the default unit suite. It validates the
+resolver bridge/TCP443, not TLS or libc. --no-host-network disables publication
+for debugging. Stopped/crashed publishers lose their lease, so stale published
+DNS is not accepted as fallback; restart the session to restore the provider.
+
+The present boot verified Ethernet and an example.com page in Safari. Physical
+Wi-Fi handover remains untested and managed in Linux. WebKit still crashes with
+Google; Maps, independent libc DNS and IPv6-only access are not accepted yet.
+Route status is not verified Internet. Sidebar status exposes no SSID/password
+and does not modify host connections.

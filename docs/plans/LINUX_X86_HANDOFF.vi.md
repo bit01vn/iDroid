@@ -10,6 +10,50 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Đã deploy mạng: xác nhận DNS/TCP443 guest và Safari tải được trang
+
+Đã đưa provider và helper DNS có chữ ký của iDroid từ APK local được phép dùng
+vào runtime: 59.232 byte, SHA256
+`04eb8a60fba68eb0ba5088e6475b07a81383cd5e16819e826efac730f00e8c62`.
+Đăng ký qua fwprep, thấy idroid-dns PID **630705**. Đây là helper build sẵn cũ,
+không tuyên bố đã build SDK hoặc tương đương đầy đủ source. Backup metadata root,
+binary, log và ảnh nằm trong build/ bị ignore hoặc root đã chuẩn bị.
+
+Process thuộc session hiện tại: network **630496**, kernel **630501**, GPU-host
+**630497**, viewer **630502**. Giữ NVIDIA, cache dịch 256 MiB, chính sách blur,
+encoder cpp và **1488×2266**. API/sidebar thật báo **routed / ethernet / enp4s0 /
+resolver_configured=true**. Không thay đổi kết nối/route Ethernet hoặc Wi-Fi
+Linux. Một mẫu provider sau 565 giây: CPU 0,0%, RSS 16.136 KiB; không phải
+benchmark FPS hoặc overhead tổng quát. Mẫu panel cuối: 3020 frame, đã kết nối,
+màn hình bật.
+
+Tách rõ bằng chứng từng lớp:
+
+- DNS và TCP443 native host qua.
+- Lệnh opt-in mới `python3 scripts/test-linux-network-guest.py` build Mach-O tự
+  viết, không firmware/SDK, bằng GNU arm64 binutils; dùng root/scratch/lease riêng.
+  Qua `IDROID_GUEST_RESOLVE4_OK` và `IDROID_GUEST_TCP443_OK`, đích example.com.
+  Đây là kiểm tra bridge resolver và TCP443, **không phải TLS, libc getaddrinfo
+  hoặc daemon DNS firmware**. Probe thử đầu thiếu một ký tự độ dài tên sysctl,
+  tạo lỗi TCP giả và bị loại. Bản commit tính độ dài bằng label assembly và
+  kiểm tra IPv4 khác 0 trước khi kết nối.
+- Safari firmware thật đã tải và hiển thị trang tài liệu example.com sau khi
+  xem ảnh xác nhận địa chỉ đúng rồi mới bấm Go. Chưa chụp độc lập scheme URL;
+  không gọi probe TCP là test TLS. Google khôi phục ban đầu cũng hiển thị rồi
+  WebContent bị brk/segfault (PC 0x19bf59fd4, 0x19c16e28c). Độ ổn định browser
+  vẫn còn lỗi dù trang đơn giản đã tải được. Không vượt cảnh báo chứng chỉ.
+- Chưa xác nhận lại Maps hết offline/hiển thị tile trong boot này. Chưa kiểm tra
+  độc lập DNS libc, browser lâu dài, mạng chỉ IPv6 hoặc chuyển Ethernet→Wi-Fi
+  vật lý. Snapshot Wi-Fi/VPN/direct/offline và chính sách handover có test tự
+  động. Wi-Fi host vẫn chưa kết nối theo lựa chọn quản lý mạng trong Linux.
+
+Feature đã qua 123 test Python Linux, 21 test viewer và bốn script browser.
+Probe guest cuối qua, compile/audit Python script qua (1 file); audit package
+qua 21 file. Assembly đã thực sự assemble/chạy, không tính audit 0 file là qua.
+Không tuyên bố animation mượt hơn. Đã dừng input tự động; guest đang ở Safari
+trang example.com, người dùng có thể thao tác lại.
+Xem [vận hành và giới hạn](linux-network-inheritance.vi.md).
+
 ## Feature: tự kế thừa route và DNS Ethernet/Wi-Fi của Linux
 
 Đã viết provider host-network thuộc session, chạy độc lập viewer. Theo dõi

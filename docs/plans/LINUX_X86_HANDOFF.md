@@ -11,6 +11,55 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Network deployed: real guest DNS/TCP443 and Safari page delivery verified
+
+Deployed the provider and iDroid-owned signed DNS helper from the authorized
+local APK: 59,232 bytes, SHA256
+`04eb8a60fba68eb0ba5088e6475b07a81383cd5e16819e826efac730f00e8c62`.
+Registered it through fwprep and observed idroid-dns PID **630705**. This is an
+older prebuilt helper; no SDK/source-equivalent rebuild is claimed. Root metadata
+backups, binaries, private logs and screenshots are ignored under build/ or in
+the prepared root.
+
+Current owned processes: network provider **630496**, ikernel **630501**,
+GPU-host **630497**, viewer **630502**. Kept NVIDIA, 256 MiB translation cache,
+blur policy, cpp encoder and **1488×2266**. Live local API/browser sidebar reports
+**routed / ethernet / enp4s0 / resolver_configured=true**. Linux Ethernet and
+Wi-Fi settings/routes were not changed. One provider sample at 565 s lifetime
+reported 0.0% CPU and 16,136 KiB RSS; this is not an FPS or general overhead
+benchmark. Final panel sample: 3020 frames, connected, panel on.
+
+Validation is separated by layer:
+
+- Native host DNS and TCP443 succeeded.
+- New opt-in `python3 scripts/test-linux-network-guest.py` builds an original
+  firmware-free Mach-O with GNU arm64 binutils, uses a private synthetic root/
+  scratch and lease, and passed `IDROID_GUEST_RESOLVE4_OK` plus
+  `IDROID_GUEST_TCP443_OK`. It contacts example.com. It tests the resolver bridge
+  and TCP443, **not TLS, libc getaddrinfo or the firmware DNS daemon**. An early
+  exploratory probe truncated the sysctl name and produced a false TCP failure;
+  it is excluded. The committed version derives name lengths from assembly labels
+  and validates a nonzero IPv4 result.
+- The real firmware Safari loaded and rendered the example.com documentation
+  page after the address was visually checked and submitted. The URL scheme was
+  not independently captured; do not label the raw TCP probe a TLS test. Initial
+  restored Google content also rendered, followed by WebContent brk/segfaults
+  (PC 0x19bf59fd4 and 0x19c16e28c). Browser stability is still open despite the
+  successful simple page. No security/certificate warning was bypassed.
+- Maps' former offline/empty-tile scene was not freshly accepted after this boot.
+  Separate libc DNS, sustained browser stability, IPv6-only Internet and physical
+  Ethernet→Wi-Fi handover remain unverified. Wi-Fi/VPN/direct/offline snapshots
+  and handover publication policy are covered by automated fixtures. The host's
+  Wi-Fi is still disconnected, as the user chose to manage it in Linux.
+
+The feature commit passed 123 Linux Python tests, 21 viewer Python tests and all
+four browser scripts. The final isolated guest probe passed; its Python compile
+and CodingPlan audit passed (one script), in addition to the package audit (21
+files). Assembly was actually assembled/executed; it is not counted as an
+unsupported zero-file audit success. No new smoothness claim is made. Automated
+input has ended; guest remains in Safari on example.com and the user may resume.
+See [network operations and limits](linux-network-inheritance.md).
+
 ## Feature: automatic Linux Ethernet/Wi-Fi route and DNS inheritance
 
 Implemented a dedicated owned host-network provider, independent of the viewer.
