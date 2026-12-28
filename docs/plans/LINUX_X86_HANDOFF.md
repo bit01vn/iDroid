@@ -1,5 +1,32 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Web panel HTTP keep-alive latency (2026-12-28)
+
+- Enable `TCP_NODELAY` for every web-panel HTTP connection, including status,
+  metrics, network and control requests. Previously only the MJPEG stream had
+  it; separate header/body writes could wait for a delayed ACK. Input ordering,
+  validation and the panel wire format are unchanged.
+- Six alternating A/B runs against a mock panel used one persistent loopback
+  connection, with 30 status, metrics and touch requests per run. Per-run
+  medians for status were 40.65–40.76 ms before and 0.085–0.092 ms after;
+  metrics 40.98–41.01 ms before and 0.083–0.090 ms after. Touch medians were
+  0.278–0.397 ms before and 0.095–0.102 ms after. These are HTTP round trips,
+  not browser input-to-glass or guest response times; browser connection reuse
+  and real workloads determine whether this affects a gesture.
+- Staged the updated panel and checked 50 status requests in a running GPU
+  session: median/p95 41.038/43.342 ms before staging, 0.071/0.238 ms after.
+  The sessions differed and guest readiness was not established. The session
+  was stopped afterward; no swipe, app transition or browser display was
+  verified because CUA reported local browser access unavailable.
+- Panel socket integration (15 tests) and control tests (7 tests) passed.
+  The new test checks `TCP_NODELAY` on accepted sockets, persistent requests,
+  reconnect and ordered touch phases without a timing assertion.
+- Rejected two jump-cache hash candidates and an eight-accumulator scanout
+  prototype: they did not improve the synthetic workload consistently. No
+  candidate translator or scanout change was retained. The P0 end-to-end
+  timeline, P1 flush classification and repeated live animation/app A/B remain
+  open; this transport result alone does not establish smoother swipes.
+
 ## QEMU translation-cache investigation (qemu-custom, 2026-12-28)
 
 - Added tracked `scripts/build-qemu-x86.sh` with explicit `-O3 -march=x86-64-v3 -mssse3` C/C++ flags and `--disable-plugins`; ignored `build/host-kernel-tools/build-qemu.sh` delegates to it. QEMU 10.2 rebuilt successfully and `vec_helper.c` compiled with all three flags. The final no-plugin binary (`a40b6fc34d4054079aa7f162a39c1f68fe2b55fe7baf34f1e70e997793202ef5`) is the current ignored build output. The earlier plugin-enabled build (`cc7badd3…`) is retained only as ignored `qemu-aarch64-v3` for diagnosis.

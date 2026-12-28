@@ -86,6 +86,37 @@ class PanelBridgeIntegration(unittest.TestCase):
         with self.bridge.lock:
             self.assertEqual(self.bridge.sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 1)
 
+    def test_http_keepalive_disables_nagle_and_preserves_input_order(self):
+        observed = []
+        original = self.server.RequestHandlerClass
+
+        class ObservedHandler(original):
+            def setup(self):
+                super().setup()
+                observed.append(self.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+
+        self.server.RequestHandlerClass = ObservedHandler
+        self.wait_for(lambda: self.bridge.connected)
+        for phases in ((0, 1, 2), (0, 3)):
+            connection = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+            try:
+                connection.request("GET", "/api/status")
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                response.read()
+                for phase in phases:
+                    connection.request("POST", "/api/touch", json.dumps({"phase": phase}),
+                                       {"Content-Type": "application/json"})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 204)
+                    response.read()
+                    self.assertEqual(struct.unpack("<IQQ", panel.recv_exact(self.peer, 20))[0],
+                                     0x4d544449)
+                    self.assertEqual(struct.unpack("<3I2f", panel.recv_exact(self.peer, 20))[2], phase)
+            finally:
+                connection.close()
+        self.assertEqual(observed, [1, 1])
+
     def test_metrics_report_the_encoder_backend_used_by_status(self):
         with patch.object(type(self.bridge.encoder), "backend", new_callable=PropertyMock,
                           return_value="cpp"):

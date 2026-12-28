@@ -1,5 +1,29 @@
 # iDroid Linux `x86_64` — Tiến độ và bàn giao
 
+## Độ trễ HTTP keep-alive của web panel (2026-12-28)
+
+- Bật `TCP_NODELAY` cho mọi kết nối HTTP của web panel, gồm status, metrics,
+  network và control. Trước đó chỉ stream MJPEG bật cờ này; các lần ghi header
+  và body riêng có thể chờ delayed ACK. Thứ tự input, kiểm tra request và giao
+  thức panel giữ nguyên.
+- Sáu lượt A/B xen kẽ với panel giả, mỗi lượt 30 request status, metrics và
+  touch trên cùng socket loopback giữ kết nối: median mỗi lượt của status từ
+  40,65–40,76 ms xuống 0,085–0,092 ms; metrics từ 40,98–41,01 ms xuống
+  0,083–0,090 ms; touch từ 0,278–0,397 ms xuống 0,095–0,102 ms. Đây là thời
+  gian HTTP khứ hồi, không phải input-to-glass hay thời gian guest phản hồi;
+  tác động tới thao tác phụ thuộc cách trình duyệt dùng lại kết nối và tải thật.
+- Đã stage panel mới và đo 50 request status trong session GPU: median/p95
+  41,038/43,342 ms trước stage và 0,071/0,238 ms sau stage. Hai session khác
+  nhau và chưa xác minh guest ready. Session đã dừng; không xác minh được vuốt,
+  chuyển app hay hình ảnh vì CUA báo không có truy cập browser cục bộ.
+- Integration socket panel 15 test và control 7 test đều PASS. Test mới kiểm
+  tra `TCP_NODELAY` trên socket được accept, keep-alive, reconnect và thứ tự
+  pha touch, không dựa vào ngưỡng thời gian.
+- Hai biến thể băm jump-cache và prototype scanout tám accumulator bị loại vì
+  không cải thiện nhất quán trong phép thử tổng hợp; không giữ thay đổi translator
+  hay scanout. Timeline P0 đầu cuối, phân loại flush P1 và A/B animation/app
+  thực tế vẫn còn mở; kết quả transport chưa chứng minh vuốt mượt hơn.
+
 ## Điều tra cache dịch QEMU (qemu-custom, 2026-12-28)
 
 - Thêm `scripts/build-qemu-x86.sh` được Git theo dõi với cờ C/C++ tường minh `-O3 -march=x86-64-v3 -mssse3` và `--disable-plugins`; script bị ignore trong `build/host-kernel-tools/` chuyển tiếp tới đó. QEMU 10.2 rebuild thành công và `vec_helper.c` được compile với đủ ba cờ. Binary cuối không plugin (`a40b6fc34d4054079aa7f162a39c1f68fe2b55fe7baf34f1e70e997793202ef5`) là output build hiện tại bị ignore. Binary bật plugin trước đó (`cc7badd3…`) chỉ giữ trong `qemu-aarch64-v3` bị ignore để điều tra.

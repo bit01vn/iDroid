@@ -6,7 +6,6 @@ import importlib.util
 import ipaddress
 import json
 import select
-import socket
 from pathlib import Path
 import sys
 import time
@@ -50,6 +49,10 @@ def _reject_constant(name: str):
 def make_handler(bridge: PanelBridge, location=None, network=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # Small JSON headers and bodies are separate writes. On keep-alive
+        # connections Nagle plus delayed ACK can otherwise stall a response,
+        # delaying the next serialized input request on that connection.
+        disable_nagle_algorithm = True
 
         def log_message(self, fmt, *args):
             pass
@@ -163,10 +166,6 @@ def make_handler(bridge: PanelBridge, location=None, network=None):
             elif urlparse(self.path).path == "/stream.mjpg":
                 self.close_connection = True
                 self.connection.settimeout(5)
-                try:
-                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                except OSError:
-                    pass
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store")
