@@ -64,6 +64,7 @@ EXPECTED_HOST_ORDER = [
     "sigpendingtest",
     "personatest",
     "semtest",
+    "mutexslottest",
     "sysvsemtest",
     "sysvshmtest",
     "codesigntest",
