@@ -11,6 +11,35 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Follow-up app-launch review: measured CPU cost and bounded translator plan
+
+- Reproduced Settings cold launch with a fresh Preferences process (559451).
+  Across the first ~22 s, its main thread used 15.848 s CPU and waited only
+  0.015 s on the runqueue. At 10 s the captured app was black; at 20 s General
+  was visible. This is an observation bracket, not an exact app-ready time.
+- Targeted main-thread SIG30 samples in a separate diagnostic launch show
+  execution progressing through multiple guest frameworks. Those samples are
+  excluded from latency comparisons. Host perf/strace attach is denied;
+  permissions were not changed. An earlier trial did not actually terminate
+  Preferences because the collector only listed one launchd thread's children;
+  it is a warm trial, excluded from cold-launch conclusions. The collector was
+  corrected to query all processes with launchd as parent.
+- Code review found the existing SSSE3 TBL/TBX optimization covers only one
+  16-byte table. Two-to-four-table operations still perform scalar per-byte
+  register selection. This is a measurable translator cost to optimize; it
+  has **not** been established as the dominant Settings cost.
+- Implementation plan: keep this at L0, extending the existing QEMU helper
+  patch in `tools/linux_x86/patches/qemu-10.2-tbl-ssse3.patch`. Select each
+  16-byte table with PSHUFB plus disjoint index masks, load all inputs before
+  any destination store, and retain the non-SSSE3 fallback. No link, syscall,
+  firmware, resolution, cache-size, or watchdog contract changes.
+- Test matrix: exhaustive byte indices, 1–4 registers, TBL/TBX, D/Q forms,
+  destination/index/table aliasing, V31→V0 table wrap, D-form upper clearing,
+  and checksum-verified old/new translator benchmarks. Extend the existing
+  synthetic substrate test, then run translation regression and measure guest
+  launches again. Do not claim app speedup from a helper microbenchmark alone.
+- Raw measurements remain ignored in `build/performance/app-launch-review/`.
+
 ## Deployed post-merge GPU runtime (`libreims_vgpu.so` cache `2719` + `gpu-host` shm RPC) and full reboot
 
 - Built the merged upstream+Linux GPU stack incrementally offline from

@@ -10,6 +10,32 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Review tiếp độ chậm mở app: số đo CPU và kế hoạch translator có giới hạn
+
+- Tái hiện cold launch Settings với Preferences mới (559451). Trong khoảng
+  22 s đầu, main thread dùng 15,848 s CPU, chỉ chờ runqueue 0,015 s. Ảnh tại
+  10 s còn đen; tại 20 s có General. Đây là khoảng quan sát, không phải thời
+  điểm app-ready chính xác.
+- Lượt chẩn đoán riêng gửi SIG30 chỉ tới main thread cho thấy guest tiến triển
+  qua nhiều framework. Không dùng lượt có lấy stack để so latency. Host chặn
+  perf/strace attach; giữ nguyên quyền hệ thống. Một lượt trước không thực sự
+  kết thúc Preferences vì collector chỉ liệt kê con của một thread launchd;
+  đó là lượt warm, loại khỏi kết luận cold launch. Đã sửa collector truy vấn
+  toàn bộ process có launchd là parent.
+- Review thấy tối ưu SSSE3 TBL/TBX hiện chỉ hỗ trợ một bảng 16 byte. Trường
+  hợp 2–4 bảng còn chọn register từng byte bằng scalar. Đây là chi phí translator
+  có thể đo/tối ưu; **chưa** xác nhận là nguyên nhân chính Settings chậm.
+- Kế hoạch: giữ ở L0, mở rộng patch QEMU hiện có tại
+  `tools/linux_x86/patches/qemu-10.2-tbl-ssse3.patch`. Chọn mỗi bảng 16 byte bằng
+  PSHUFB và mask index tách biệt, đọc đủ input trước khi ghi destination, giữ
+  fallback không SSSE3. Không đổi hợp đồng link/syscall, firmware, độ phân giải,
+  dung lượng cache hay watchdog.
+- Ma trận test: toàn bộ index byte, 1–4 register, TBL/TBX, D/Q, alias
+  destination/index/table, bảng vòng V31→V0, xóa upper D-form, benchmark hai
+  translator có checksum. Mở rộng test substrate tổng hợp sẵn có, chạy regression
+  translation, rồi đo lại mở app. Không suy speedup app từ microbenchmark helper.
+- Dữ liệu thô ignored tại `build/performance/app-launch-review/`.
+
 ## Triển khai GPU runtime sau merge (`libreims_vgpu.so` cache `2719` + `gpu-host` shm RPC) và reboot toàn bộ
 
 - Đã build incremental offline toàn bộ GPU stack sau merge từ
