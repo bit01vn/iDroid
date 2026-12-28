@@ -11,6 +11,78 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Current deployed result: jump-cache experiment (`e5de5bd5`)
+
+- Deployed the selected QEMU and verified `/proc/590925/exe` against SHA256
+  `6f0b7f71e6da44a7db7ed34138678f69096f7d6f1e05620932f7920a0cbb1d80`.
+  Kernel 590925 / GPU-host 590923; NVIDIA, P-core policy, 256 MiB translation
+  code cache/surface RAM, cache version 2719, blur policy, 1488×2266, cpp
+  encoder. The only selected translator change is the user-mode jump lookup
+  table; the experimental multi-register TBL fast path is deferred.
+- Built/staged runtime, Mach-O smoke, and live Home/Settings/Files checks passed.
+  Final inspected image is Home. The guest remains available on port 8080;
+  automated input has stopped and the user can resume interaction.
+
+### Scripted Settings comparison: one fresh process per binary
+
+The endpoint requires the General template, then a real tap on About followed
+by a stable About template. This reduces the risk of accepting a launch
+snapshot as app responsiveness. JPEG matching uses the right pane, excludes
+the status bar, and requires stability for 0.2 s. It remains a server-side
+visual/interaction proxy, not browser input-to-glass.
+
+| Measurement | Original QEMU | Selected jump-cache QEMU |
+| --- | ---: | ---: |
+| General visual match | 14.309 s | 14.746 s |
+| Launch plus interactive About match | 20.721 s | 20.373 s |
+| Sampled main-thread CPU through About | 19.086 s | 17.485 s |
+| Main-thread runqueue waiting | 0.0168 s | 0.0254 s |
+
+- CPU use decreased in this pair, but visible opening did **not** improve
+  materially. Cold Settings remains slow. Different boot age/daemon activity
+  and a single trial prevent a general speedup claim. The user changed guest
+  network state between earlier exploratory cohorts; those cohorts are not
+  interchangeable with this final scripted pair. No guest settings were changed
+  by the measurement script.
+- An initial calibration encountered an unexpected App Store/offline scene and
+  stopped; another caught an unfinished Settings launch. Neither is timing
+  evidence. After the user paused again, General/About references were visually
+  verified before the scripted comparison. Earlier wrong-scene images remain
+  separate from its results.
+- Files process 596876 rendered Browse/On My iPad is Empty. Complete content
+  first appears in the 12 s sample versus 14 s in the earlier old-QEMU trial
+  (two-second image sampling, not exact readiness times). Sampled main-thread
+  CPU over the observation: 9.199 s versus 11.348 s. These are separate single
+  runs with different boot conditions, not a matched multi-run benchmark.
+- No Preferences/Files termination or guest/host fault was found in the selected
+  boot's observed log window. The earlier progressd fault remains unresolved;
+  its absence here does not prove the deferred TBL change caused it. Stocks/
+  WorldClock ChronodWidgetExtensionWatchdog terminations and background jetsam
+  still occur. No claim that all watchdogs or graphics failures are fixed.
+- Panel snapshot before the final Home gesture: 1653 frames, dropped_frames=0,
+  cpp. No animation-FPS or end-to-end smoothness conclusion follows from this.
+
+### Memory and remaining work
+
+- Five complete late-control samples: median PSS **13,535.51 MiB**, 84 processes/
+  1579 threads in the final sample. Five complete selected-boot samples:
+  **19,090.33 MiB**, 133 processes/2199 threads. These process sets and boot
+  ages differ substantially; the PSS difference cannot be attributed to the
+  jump cache. The matched RAM-budget acceptance remains **unverified**.
+- Preferences alone had 31 threads in both snapshots: PSS 481.72 → 531.22 MiB.
+  The jump table adds 192 KiB per emulated thread, but that arithmetic does not
+  account for the whole observed PSS difference. Keep the compile override
+  `-DTB_JMP_CACHE_BITS=12` available for the smaller profile.
+- Next priorities: profile the selected binary to verify remaining lookup/
+  code-generation costs; repeat launches at matched boot age/process mix and
+  run a soak before changing broader dispatch algorithms. Settings still takes
+  about 20 s to reach the measured interactive endpoint; do not mark the
+  smoothness target complete or increase watchdog timeouts to pass it.
+- Final evidence, scripts, screenshots, memory samples, and private perf data
+  remain ignored in `build/performance/jump-cache/` and
+  `build/performance/app-launch-review/`. New source/test patches and both
+  language versions are committed with Signed-off-by on `linux` only.
+
 ## Selected translator candidate: larger jump lookup, original TBL behavior
 
 - Deferred the multi-register SSSE3 implementation: it improved synthetic

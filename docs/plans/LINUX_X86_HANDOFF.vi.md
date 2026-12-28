@@ -10,6 +10,70 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Kết quả đang triển khai: thử nghiệm jump-cache (`e5de5bd5`)
+
+- Đã deploy QEMU được chọn, SHA256 `/proc/590925/exe` khớp
+  `6f0b7f71e6da44a7db7ed34138678f69096f7d6f1e05620932f7920a0cbb1d80`.
+  Kernel 590925 / GPU-host 590923; NVIDIA, policy P-core, code cache dịch/
+  surface RAM 256 MiB, cache version 2719, policy blur, 1488×2266, encoder
+  cpp. Thay đổi translator được chọn là bảng jump lookup user-mode; fast path
+  TBL nhiều register vẫn tạm hoãn.
+- Build/stage runtime, Mach-O smoke và kiểm tra live Home/Settings/Files qua.
+  Ảnh cuối đã xem là Home. Guest vẫn chạy cổng 8080; đã ngừng input tự động,
+  người dùng có thể thao tác lại.
+
+### So Settings bằng script: một tiến trình mới mỗi binary
+
+Endpoint yêu cầu khớp trang General, chạm thật vào About rồi khớp About ổn định,
+tránh nhận nhầm snapshot mở app là phản hồi tương tác. So JPEG vùng bên phải,
+bỏ status bar, yêu cầu ổn định 0,2 s. Đây vẫn là proxy hình ảnh/tương tác phía
+server, không phải input-to-glass trình duyệt.
+
+| Phép đo | QEMU gốc | QEMU jump-cache được chọn |
+| --- | ---: | ---: |
+| Khớp hình General | 14,309 s | 14,746 s |
+| Mở app rồi khớp About sau tương tác | 20,721 s | 20,373 s |
+| CPU main thread đã lấy mẫu tới About | 19,086 s | 17,485 s |
+| Main thread chờ runqueue | 0,0168 s | 0,0254 s |
+
+- CPU giảm trong cặp này nhưng mở giao diện **chưa** nhanh hơn đáng kể.
+  Cold launch Settings vẫn chậm. Khác tuổi boot/hoạt động daemon, chỉ một lượt,
+  nên chưa kết luận speedup chung. Người dùng đã đổi trạng thái mạng guest
+  giữa các lượt thăm dò trước; không dùng chúng thay cho cặp script cuối.
+  Script đo không sửa giá trị Settings guest.
+- Một lượt calibration gặp App Store/offline ngoài cảnh dự kiến và đã dừng;
+  lượt khác gặp Settings còn khởi tạo. Không dùng hai lượt làm timing evidence.
+  Sau khi người dùng tạm dừng lần nữa, đã xem xác nhận General/About reference
+  trước phép so script. Ảnh sai cảnh được giữ riêng khỏi kết quả này.
+- Files PID 596876 hiển thị Browse/Trên iPad trống. Nội dung đầy đủ xuất hiện
+  trong ảnh mốc 12 s, so với 14 s của lượt QEMU cũ trước đó (chụp mỗi hai giây,
+  không phải thời điểm ready chính xác). CPU main thread trong cửa sổ quan sát
+  9,199 s so với 11,348 s. Hai lượt khác điều kiện boot, chưa phải benchmark
+  matched nhiều lần.
+- Không thấy kết thúc Preferences/Files hoặc guest/host fault trong cửa sổ log
+  quan sát của boot được chọn. Lỗi progressd trước vẫn chưa rõ; việc không lặp
+  ở đây không chứng minh TBL gây lỗi. Vẫn có Stocks/WorldClock
+  ChronodWidgetExtensionWatchdog và jetsam nền. Chưa sửa hết watchdog/lỗi hình.
+- Snapshot panel trước gesture Home cuối: 1653 frame, dropped_frames=0, cpp.
+  Không dùng số này kết luận FPS animation hay độ mượt end-to-end.
+
+### RAM và công việc còn lại
+
+- Năm mẫu đầy đủ ở đối chứng boot lâu: median PSS **13.535,51 MiB**, mẫu cuối
+  84 process/1579 thread. Năm mẫu đầy đủ ở boot được chọn:
+  **19.090,33 MiB**, 133 process/2199 thread. Tập process/tuổi boot khác nhiều,
+  không gán chênh PSS cho jump cache. Ngân sách RAM matched **chưa** nghiệm thu.
+- Riêng Preferences đều 31 thread: PSS 481,72 → 531,22 MiB. Jump table cấp
+  thêm 192 KiB mỗi thread giả lập; phép nhân này không giải thích toàn bộ
+  chênh PSS đã thấy. Có tùy chọn compile `-DTB_JMP_CACHE_BITS=12` cho profile nhỏ.
+- Ưu tiên tiếp: profile binary được chọn để xác minh lookup/sinh mã còn tốn
+  bao nhiêu, đo lặp cùng tuổi boot/tập process và soak trước khi thay thuật toán
+  dispatch rộng hơn. Endpoint tương tác Settings vẫn khoảng 20 s; chưa đánh
+  dấu đạt mục tiêu mượt hoặc tăng watchdog timeout để làm qua.
+- Evidence cuối, script, ảnh, mẫu RAM và perf data riêng vẫn ignored tại
+  `build/performance/jump-cache/` và `build/performance/app-launch-review/`.
+  Source/test patch và hai bản ngôn ngữ có commit Signed-off-by trên `linux`.
+
 ## Candidate được chọn: mở rộng jump lookup, giữ hành vi TBL gốc
 
 - Tạm hoãn SSSE3 nhiều bảng: có lợi throughput tổng hợp nhưng chưa chứng minh
