@@ -1722,6 +1722,10 @@ static void clear_assumed_identity();
     _exit(127);
   }
   {
+    shm::Hold h(g->lock);
+    memcpy(self().image.uuid, exe.uuid, sizeof exe.uuid);
+  }
+  {
     // XNU clears per-thread assumed credentials (UT_SETUID / settid) on exec.
     clear_assumed_identity();
     char host_path[path::kMax], canonical_path[path::kMax];
