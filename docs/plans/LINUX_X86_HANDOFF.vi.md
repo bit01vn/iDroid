@@ -10,6 +10,38 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Kiểm chứng tối ưu TBL/TBX nhiều register; chưa deploy ở mốc này
+
+- Mở rộng patch helper QEMU 10.2 SSSE3 hiện có cho 2–4 register bằng mask
+  high-nibble tách biệt và PSHUFB. Giữ đường chuyên biệt một register và scalar
+  fallback. Giữ đúng vòng V31→V0, alias input và xóa upper của D-form.
+  Không patch framework guest.
+- Bổ sung test translated toàn bộ index tại `translated_table_lookup_test.c`
+  và benchmark không firmware `translated_table_lookup_benchmark.c` trong
+  `tests/host/linux_x86/`. Compile với
+  `aarch64-linux-gnu-gcc -O2 -static -Wall -Wextra -Werror`, chạy cùng binary
+  trên QEMU cũ/mới. Benchmark xuất tám dòng JSON checksum/timing, 10 triệu
+  thao tác mỗi ca; timing không dùng làm assertion trong CI.
+- Chạy xen kẽ hai binary, 12 lượt mỗi bản, host CPU 0. Median giảm:
+  TBL/TBX hai bảng **40,4%/33,6%**, ba bảng **35,0%/32,9%**, bốn bảng
+  **35,0%/48,1%**. Mọi cặp checksum khớp. Control một bảng thay đổi
+  -0,6%/+1,2%. Đây là timing toán tử tổng hợp, không phải speedup mở app.
+- Helper production trích nguyên hàm vào harness native qua 147.456 ca với
+  cả `-mno-ssse3` và `-mssse3`; test ARM64 translated qua trên QEMU cũ/mới.
+  Reverse-apply patch check và rebuild QEMU qua.
+- Suite Python Linux x86 đủ 69/69 qua. Translation ngoài sandbox ở cả hai
+  binary còn cùng hai lỗi shared-clone và lỗi private-files; process_vm,
+  DC ZVA, mremap, scanout, table lookup qua. Lượt sandbox đầu chặn thêm
+  process_vm nên không dùng làm kết quả regression host. Lệnh unittest
+  discover ban đầu tìm thấy 0 test; đã chạy lại đủ 23 module/69 test tường minh.
+- SHA256 QEMU mới:
+  `8d30d607d0799697f11b5d974fd9614ef68940b1072773ec7eddb3ad390a8ba2`;
+  binary cũ/runtime:
+  `130111d19bd8862a65031ae452c904909d38488a234523f62d7b43da2750babc`.
+  Ở mốc này session cũ vẫn chạy; bước tiếp deploy và kiểm thử guest.
+- Evidence ignored tại `build/performance/table-lookup/`: `summary.json`,
+  các mẫu xen kẽ, helper harness và regression logs.
+
 ## Review tiếp độ chậm mở app: số đo CPU và kế hoạch translator có giới hạn
 
 - Tái hiện cold launch Settings với Preferences mới (559451). Trong khoảng

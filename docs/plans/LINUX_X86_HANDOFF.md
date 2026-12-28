@@ -11,6 +11,39 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Multi-register TBL/TBX optimization verified; deployment pending
+
+- Extended the existing QEMU 10.2 SSSE3 helper patch to 2–4 registers using
+  disjoint high-nibble masks and PSHUFB. The specialized one-register path and
+  scalar fallback are preserved. V31→V0 wrap, aliased inputs, and D-form upper
+  clearing retain the architectural behavior. No guest framework was patched.
+- Added exhaustive translated checks in `translated_table_lookup_test.c` and
+  a firmware-free `translated_table_lookup_benchmark.c` under
+  `tests/host/linux_x86/`. Compile with
+  `aarch64-linux-gnu-gcc -O2 -static -Wall -Wextra -Werror`, then run the same
+  binary under old/new QEMU. The benchmark emits eight checksum/timing JSON
+  rows for 10 million operations per case; timing is not a CI assertion.
+- Alternated old/new binaries 12 times each on host CPU 0. Median reductions:
+  two-table TBL/TBX **40.4%/33.6%**, three-table **35.0%/32.9%**, four-table
+  **35.0%/48.1%**. Checksums match in every pair. One-table controls changed
+  -0.6%/+1.2%. These are synthetic operator timings, not app-launch speedups.
+- The exact production helper extracted into a native harness passed 147,456
+  cases both with `-mno-ssse3` and `-mssse3`; the translated ARM64 suite passed
+  under both old and new QEMU. Patch reverse-apply check and QEMU rebuild passed.
+- Full Linux x86 Python suite: 69/69 passed. Translation suite compared outside
+  the sandbox: both binaries retain the same two shared-clone failures and
+  private-files failure. process_vm, DC ZVA, mremap, scanout, and table lookup
+  pass. An initial sandbox run additionally denied process_vm; it is not used
+  as the host regression result. An initial unittest discover command found
+  zero tests; the corrected explicit 23-module invocation ran all 69.
+- Built QEMU SHA256:
+  `8d30d607d0799697f11b5d974fd9614ef68940b1072773ec7eddb3ad390a8ba2`;
+  previous/runtime binary:
+  `130111d19bd8862a65031ae452c904909d38488a234523f62d7b43da2750babc`.
+  At this milestone the old session is still running; guest deploy/retest follows.
+- Evidence remains ignored in `build/performance/table-lookup/`, including
+  `summary.json`, alternating samples, helper harness, and regression logs.
+
 ## Follow-up app-launch review: measured CPU cost and bounded translator plan
 
 - Reproduced Settings cold launch with a fresh Preferences process (559451).
