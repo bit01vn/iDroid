@@ -11,6 +11,17 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Host peripherals: accepted location source and implementation blueprint
+
+The user clarified that location should default to the Linux system service,
+with a separate manual coordinate option outside the guest. This supersedes
+manual-only location. Host-connected keyboard/mouse/camera/microphone remain
+separate from Bluetooth. The [implementation blueprint](linux-host-peripherals.md)
+records contracts, file/class mapping, dependency direction, test gates and ARM
+translation research before production changes. Host discovery found no camera
+and no GeoClue fix; no guest peripheral support is claimed by discovery alone.
+The running guest has not been restarted or given automated input for this work.
+
 ## Current deployed result: jump-cache experiment (`e5de5bd5`)
 
 - Deployed the selected QEMU and verified `/proc/590925/exe` against SHA256

@@ -10,6 +10,16 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Ngoại vi host: chốt nguồn vị trí và thiết kế triển khai
+
+Người dùng chốt lấy vị trí từ dịch vụ hệ thống Linux, có thêm lựa chọn nhập tọa
+độ thủ công bên ngoài guest. Yêu cầu này thay thế lựa chọn chỉ nhập thủ công.
+Bàn phím/chuột/camera/mic gắn với host tách riêng Bluetooth.
+[Bản thiết kế](linux-host-peripherals.vi.md) ghi hợp đồng, file/class, chiều phụ
+thuộc, ma trận kiểm thử và nghiên cứu dịch ARM trước khi sửa code sản phẩm.
+Host chưa có camera và GeoClue chưa có fix; kiểm kê chưa phải xác nhận hoạt động
+trong guest. Chưa restart hoặc gửi input tự động vào guest trong đợt này.
+
 ## Kết quả đang triển khai: thử nghiệm jump-cache (`e5de5bd5`)
 
 - Đã deploy QEMU được chọn, SHA256 `/proc/590925/exe` khớp
