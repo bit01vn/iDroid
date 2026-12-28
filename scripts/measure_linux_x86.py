@@ -32,9 +32,12 @@ from tools.linux_x86.infrastructure.adapters.linux_process_sample_source import 
 class WebPanelMetricsSampleSource(PerformanceSampleSource):
     """Reads bounded frame metrics from the running web-panel HTTP /api/metrics endpoint."""
 
-    def __init__(self, panel_url: str, timeout_seconds: float = 1.5) -> None:
+    def __init__(self, panel_url: str, timeout_seconds: float = 1.5,
+                 start_ns: int = 0, end_ns: int | None = None) -> None:
         self._metrics_url = panel_url.rstrip("/") + "/api/metrics"
         self._timeout_seconds = timeout_seconds
+        self._start_ns = start_ns
+        self._end_ns = end_ns
 
     def collect_samples(self, run: str, scenario: str) -> tuple[PerformanceSample, ...]:
         now_ns = time.monotonic_ns()
@@ -61,6 +64,8 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
         recent = payload.get("recent_frames") or ()
         for item in recent:
             stamp = int(item.get("monotonic_ns", now_ns))
+            if stamp < self._start_ns or (self._end_ns is not None and stamp > self._end_ns):
+                continue
             if "recv_ms" in item:
                 samples.append(
                     PerformanceSample(
@@ -85,7 +90,8 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
                         unit="ms",
                     )
                 )
-            if "frame_interval_ms" in item:
+            if ("frame_interval_ms" in item and
+                    stamp - int(float(item["frame_interval_ms"]) * 1_000_000) >= self._start_ns):
                 samples.append(
                     PerformanceSample(
                         run=run,
@@ -124,17 +130,32 @@ def main() -> int:
     arguments = parser.parse_args()
 
     proc_source = LinuxProcessSampleSource()
-    panel_source = WebPanelMetricsSampleSource(arguments.panel_url)
-
     all_samples: list[PerformanceSample] = []
+    panel_samples: dict[tuple[int, str], PerformanceSample] = {}
+    panel_missing: list[PerformanceSample] = []
+    start_ns = time.monotonic_ns()
+    panel_source = WebPanelMetricsSampleSource(arguments.panel_url, start_ns=start_ns)
     deadline = time.monotonic() + max(0.0, arguments.duration)
     while True:
         all_samples.extend(proc_source.collect_samples(arguments.run, arguments.scenario))
+        for sample in panel_source.collect_samples(arguments.run, arguments.scenario):
+            if sample.value is not None:
+                panel_samples[(sample.monotonic_ns, sample.metric)] = sample
+            else:
+                panel_missing.append(sample)
         if time.monotonic() >= deadline:
             break
         time.sleep(max(0.1, arguments.interval))
     # Collect bounded panel frame metrics once at the end of the window to avoid duplicating ring entries.
-    all_samples.extend(panel_source.collect_samples(arguments.run, arguments.scenario))
+    end_ns = time.monotonic_ns()
+    panel_source._end_ns = end_ns
+    for sample in panel_source.collect_samples(arguments.run, arguments.scenario):
+        if sample.value is not None:
+            panel_samples[(sample.monotonic_ns, sample.metric)] = sample
+        else:
+            panel_missing.append(sample)
+    all_samples.extend(panel_samples.values())
+    all_samples.extend(panel_missing)
 
     summaries = SummarizePerformanceRun.summarize(all_samples)
     out_dir = Path(arguments.out_dir) / arguments.run
