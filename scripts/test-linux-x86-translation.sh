@@ -16,7 +16,7 @@ esac
 translator=$(command -v "$1") || { echo "Cannot find translator: $1" >&2; exit 2; }
 workspace=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 temporary_directory=$(mktemp -d)
-trap 'rm -f -- "$temporary_directory/darwin-trap" "$temporary_directory/shared-clone" "$temporary_directory/private-files" "$temporary_directory/process-vm-rw" "$temporary_directory/dcz-blocksize" "$temporary_directory/mremap-zero-alias" "$temporary_directory/table-lookup" "$temporary_directory/indirect-dispatch"; rmdir -- "$temporary_directory"' EXIT
+trap 'rm -f -- "$temporary_directory/darwin-trap" "$temporary_directory/shared-clone" "$temporary_directory/private-files" "$temporary_directory/process-vm-rw" "$temporary_directory/dcz-blocksize" "$temporary_directory/mremap-zero-alias" "$temporary_directory/table-lookup" "$temporary_directory/indirect-dispatch" "$temporary_directory/jit-cacheline"; rmdir -- "$temporary_directory"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -40,6 +40,8 @@ test_directory=$workspace/tests/host/linux_x86
 
 "$compiler" -std=c11 -O2 -static -Wall -Wextra -Werror \
   "$test_directory/translated_indirect_dispatch_test.c" -o "$temporary_directory/indirect-dispatch"
+"$compiler" -std=c11 -O2 -static -Wall -Wextra -Werror \
+  "$test_directory/translated_jit_cacheline_test.c" -o "$temporary_directory/jit-cacheline"
 
 status=0
 if ! timeout --verbose 30s "$translator" "$temporary_directory/darwin-trap" --translated; then
@@ -82,5 +84,16 @@ if ! timeout --verbose 30s "$translator" "$temporary_directory/indirect-dispatch
   echo "Translated indirect dispatch and code invalidation check failed." >&2
   status=1
 fi
+for backing in file remap; do
+  for stride in fixed runtime; do
+    set --
+    [ "$backing" = file ] || set -- "$@" --remap
+    [ "$stride" = fixed ] || set -- "$@" --runtime-stride
+    if ! timeout --verbose 30s "$translator" -cpu max,pauth=off "$temporary_directory/jit-cacheline" "$@"; then
+      echo "Translated JIT cache-line check failed ($backing/$stride)." >&2
+      status=1
+    fi
+  done
+done
 
 exit "$status"

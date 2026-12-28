@@ -10,6 +10,31 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Triển khai mới nhất — đã sửa hình học cache JIT; đang đo lại Google
+
+Đã thêm regression tự viết translated_jit_cacheline_test.c. Trước khi sửa code
+sản phẩm, maintenance bước 64 thất bại với cả alias shared-file và mremap RW/RX:
+vòng 2, offset 32, expected=66 nhưng stale=34, I=D=32. Hai đối chứng theo bước
+runtime qua. Patch qemu-10.2-cacheline-64.patch đổi CTR_EL0 user-mode max thành
+0x80048004 (I=D=64), khớp commpage Cache64 sẵn có. Không tắt tầng tối ưu JS hay
+bỏ assertion.
+
+Rebuild QEMU, cả bốn biến thể regression qua (32 vòng × 16 offset mỗi biến thể).
+Full translation suite qua dispatch, process_vm, DC ZVA, mremap alias, panel
+scan, table lookup, indirect invalidation và JIT mới; vẫn còn đúng ba lỗi nền
+clone/private-file-table đã biết. Probe guest DNS/TCP443 độc lập qua. C compile
+-Wall -Wextra -Werror; kiểm apply patch, cú pháp shell và diff qua. Auditor chưa
+hỗ trợ C/patch, không tính scan 0 file là thành công.
+
+SHA256 QEMU được chọn:
+`055e43220ac49fe2f03652546d8384050faa4c24f94a19f850ea99658b357671`.
+Giữ binary cũ tại build/webkit-review/qemu-before-cacheline bị ignore, SHA256
+`6f0b7f71e6da44a7db7ed34138678f69096f7d6f1e05620932f7920a0cbb1d80`.
+Đã stage runtime, khởi động kernel **650036** / GPU-host **650032**, giữ NVIDIA,
+cache dịch 256 MiB, encoder cpp, provider mạng và 1488×2266. Đang kiểm tra lại
+Google; milestone này xác nhận sửa substrate, chưa chốt Safari ổn định hoàn toàn.
+Xem [RCA/test](webkit-jit-cacheline.vi.md).
+
 ## Tóm tắt hiện tại — điều tra Safari/WebKit crash
 
 **Mục tiêu:** sửa WebContent crash khi tải Google, giữ 1488×2266 rồi chạy guest

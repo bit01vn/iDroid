@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# QEMU v10.2.0 target/arm/tcg/cpu64.c; retain upstream GPL-2.0-or-later notices.
+# Apply after qemu-10.2-dcz-64.patch. Match ikernel's Cache64 commpage contract:
+# IC IVAU must invalidate a full 64-byte line when a guest JIT steps by 64.
+diff --git a/target/arm/tcg/cpu64.c b/target/arm/tcg/cpu64.c
+--- a/target/arm/tcg/cpu64.c
++++ b/target/arm/tcg/cpu64.c
+@@ -1376,7 +1376,7 @@ void aarch64_max_tcg_initfn(Object *obj)
+      * For usermode -cpu max we can use a larger and more efficient DCZ
+      * blocksize since we don't have to follow what the hardware does.
+      */
+-    cpu->ctr = 0x80038003; /* 32 byte I and D cacheline size, VIPT icache */
++    cpu->ctr = 0x80048004; /* 64 byte I and D cacheline size, VIPT icache */
+     cpu->dcz_blocksize = 4; /* 64 bytes: matches arm64e / Apple Silicon DC ZVA */
+ #endif
+     cpu->gm_blocksize = 6;  /*  256 bytes */

@@ -11,6 +11,32 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Latest implementation — JIT cache geometry fixed; Google retest in progress
+
+Added the permanent original translated_jit_cacheline_test.c regression. Before
+production changes, fixed-64 maintenance failed on both shared-file and mremap
+RW/RX aliases: round=2, offset=32, expected=66, stale=34, I=D=32. Both runtime-
+stride controls passed. The new qemu-10.2-cacheline-64.patch changes user-mode
+max CTR_EL0 to 0x80048004 (I=D=64), matching the existing Cache64 commpage.
+No JavaScript optimization tier or assertion was disabled.
+
+Rebuilt QEMU and all four regression variants passed (32 rounds, 16 function
+offsets each). Full translation suite passes dispatch, process_vm, DC ZVA,
+mremap alias, panel scan, table lookup, indirect invalidation and the new JIT
+checks; it still reports the same three known clone/private-file-table failures.
+Isolated guest DNS/TCP443 passed. C compilation used -Wall -Wextra -Werror;
+patch application, shell syntax and diff checks passed. C/patch files are outside
+the CodingPlan auditor's supported extensions, not claimed as zero-file success.
+
+Selected QEMU SHA256:
+`055e43220ac49fe2f03652546d8384050faa4c24f94a19f850ea99658b357671`.
+Prior binary retained ignored in build/webkit-review/qemu-before-cacheline,
+SHA256 `6f0b7f71e6da44a7db7ed34138678f69096f7d6f1e05620932f7920a0cbb1d80`.
+Staged runtime and started kernel **650036** / GPU-host **650032**, retaining
+NVIDIA, 256 MiB translation cache, cpp encoder, network provider and 1488×2266.
+Google validation is currently in progress; this milestone establishes the
+substrate fix, not complete Safari stability. See the [RCA/test plan](webkit-jit-cacheline.md).
+
 ## Current checkpoint — Safari/WebKit crash investigation
 
 **Objective:** fix WebContent crashes while loading Google, retain 1488×2266,

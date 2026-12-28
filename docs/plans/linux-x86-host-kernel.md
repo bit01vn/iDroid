@@ -76,6 +76,15 @@ pthread such as `ikernel`'s reaper thread) and run it with `-cpu max,pauth=off`
 test for all three execution contexts. It still rejects the shared clone call
 with `EINVAL`. That failure blocks the existing exec validation path used by
 `posix_spawn` and `execve`.
+
+After dcz-64, apply
+[qemu-10.2-cacheline-64.patch](../../tools/linux_x86/patches/qemu-10.2-cacheline-64.patch).
+The Linux runner's user-mode max CPU must expose 64-byte I/D lines as well as
+64-byte DC ZVA blocks: ikernel's commpage already advertises Cache64. A 32-byte
+emulated instruction line leaves stale translated code when firmware maintenance
+steps by 64 bytes. `translated_jit_cacheline_test.c` checks shared-file and
+mremap RW/RX aliases with both fixed-64 and runtime-stride maintenance. See the
+[WebKit investigation](webkit-jit-cacheline.md) for live acceptance scope.
 [Linux syscall user dispatch contract](https://www.kernel.org/doc/html/latest/admin-guide/syscall-user-dispatch.html)
 
 An ARM64 Linux build of `ikernel` launched through the patched translator with
