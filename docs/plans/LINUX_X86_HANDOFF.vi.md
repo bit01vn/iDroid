@@ -520,7 +520,7 @@ firmware, ảnh/log guest hoặc build artifacts vào commit.
   watchdog. Cần điều tra riêng pipeline widget primitive_color_fragment và
   Settings watchdog sau đổi locale. Bản này chưa giải quyết hai vấn đề đó.
 
-## Trạng thái hiện tại — GPU và CPU topology
+## Mốc GPU và CPU topology (lịch sử)
 
 - **M24 (P-core/E-core placement + async 1-slot PanelBridge encoder + `TCP_NODELAY` trên `/stream.mjpg`):**
   - Benchmark `probe_translation_cache.py --cache-mib 64` trên Intel Core i5-13500 (`12 P` CPUs `0-11`, `8 E` CPUs `12-19`) xác nhận vòng lặp warm `qemu-aarch64` trên E-core (`7.33 ms`) chậm hơn **>2×** so với P-core (`3.40 ms`), trong khi live `backboardd` (CPU 15), worker `SpringBoard` (CPU 18) và `gpu-host` (CPU 14) chạy trên E-core còn widget nền (`RemindersWidget`, `HomeWidgetLockS`, `chronod`, ...) chiếm 4+ core.
@@ -762,7 +762,7 @@ Các mục dưới đây giữ lịch sử thử nghiệm, gồm cả các cấu
   ở các width 1/15/16/17/31/32/33/1488, nhiều hàng có padding và alpha khác
   nhau. Mục tiêu benchmark giảm ít nhất 15% trên cùng host trước khi deploy.
 
-## Kết quả mới nhất trên runtime đã sửa
+## Kết quả trên runtime đã sửa scanout
 
 - Bản sửa hash scanout đã build và triển khai. Cache 256 MiB mở được Settings
   **5/5 tiến trình mới** cùng một phiên boot, không tăng watchdog, có trang
@@ -1020,7 +1020,10 @@ trước và sau mỗi thay đổi vào mục này.
 
 ---
 
-## 1. Các mốc triển khai (M15 chưa commit)
+## 1. Các mốc triển khai (snapshot lịch sử khi M15 chưa commit)
+
+Các nhãn “uncommitted” và “this commit” bên dưới được giữ từ nhật ký gốc;
+chúng mô tả snapshot đó, không phải trạng thái Git hiện tại.
 
 | Mốc | Commit | Nội dung chính | Trạng thái kiểm chứng |
 | --- | --- | --- | --- |
@@ -1068,7 +1071,9 @@ Mọi patch áp dụng từ root của checkout QEMU `v10.2.0` (`698104725efad4b
      này. Build hiện tại dùng `-march=native` trên i5-13500. Build không có SSSE3
      và bảng nhiều register giữ nguyên thuật toán cũ.
    - Chạy `translated_table_lookup_test.c` và bộ translation test trước deploy.
-6. **Cờ build & runtime bắt buộc:**
+6. **Cờ build & runtime bắt buộc trong baseline ban đầu:**
+   Các mục mới hơn ghi thử nghiệm 64/256 MiB; baseline lịch sử này không phải
+   cấu hình cache triển khai mới nhất.
    - `--target-list=aarch64-linux-user --disable-plugins` (tránh assert `plugins/core.c:292` sau `fork()`).
    - `-cpu max,pauth=off -tb-size 16` (khớp `fwprep -nopauth`, giữ SME `tpidr2_el0` cho `pthread_exit`, và giới hạn TCG JIT cache 16 MiB/tiến trình).
 
@@ -1113,7 +1118,10 @@ curl -s http://127.0.0.1:8080/api/status
 
 ---
 
-## 4. Vấn đề đã nhận diện & Việc cần làm tiếp theo
+## 4. Vấn đề và công việc tiếp nối đã ghi trước đây
+
+Các ưu tiên này thuộc handoff cũ; kết quả mới hơn ở trên thay thế thông tin
+về bundle còn thiếu hoặc việc mở app chưa được xác minh.
 
 ### Ưu tiên 1 — Xác minh mở app và wallpaper
 
