@@ -11,6 +11,31 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## First live verification of QEMU TBL/TBX change (`ae2740b1`)
+
+- Installed the new QEMU atomically through `idroid-x86 install-runtime`, passed
+  Mach-O smoke, and restarted guest kernel 567538 / GPU-host 567536 using
+  runtime binaries. `/proc/567538/exe` matches SHA256 `8d30d607...a8ba2`.
+  NVIDIA, P-core placement, cache/surface RAM 256 MiB, blur flags, and
+  1488×2266 remain unchanged. Home rendered after boot.
+- Fresh Settings process 572099 displayed General at the 16 s screenshot;
+  14 s was still black. The old-binary trial also had full General at 16 s.
+  New main-thread CPU/runqueue over the ~22 s observation: 18.037/0.048 s,
+  old 15.848/0.015 s. This does not demonstrate an app-opening speedup.
+- Fresh Files process 573663 displayed Browse and “On My iPad is Empty” by
+  20 s. Main-thread CPU/runqueue: 10.191/0.024 s versus old 11.348/0.261 s.
+  Different boot/daemon conditions prevent attributing the difference to the
+  helper change. Neither app was terminated during its observation window;
+  the panel reported cpp, dropped_frames=0. No file contents/settings changed.
+- The new boot still had Stocks/WorldClock ChronodWidgetExtensionWatchdog
+  terminations and background jetsam. A ClassKit `progressd` SIGSEGV occurred
+  during Settings launch. Its relation to this change is **unresolved**; do
+  not label the runtime fault-free. An old-QEMU control boot is the next check.
+- Additional exact-helper ASan+UBSan run passed all 147,456 cases. Live images,
+  samples, logs, and checksums remain ignored under
+  `build/performance/app-launch-review/`. All timing is server/observation
+  data, not browser input-to-glass or animation FPS.
+
 ## Multi-register TBL/TBX optimization verified; deployment pending
 
 - Extended the existing QEMU 10.2 SSSE3 helper patch to 2–4 registers using

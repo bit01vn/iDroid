@@ -10,6 +10,28 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Kiểm tra live đầu tiên cho QEMU TBL/TBX (`ae2740b1`)
+
+- Cài QEMU mới nguyên tử qua `idroid-x86 install-runtime`, Mach-O smoke qua,
+  restart kernel 567538 / GPU-host 567536 bằng runtime binaries. SHA256 của
+  `/proc/567538/exe` khớp `8d30d607...a8ba2`. Giữ NVIDIA, P-core placement,
+  cache/surface RAM 256 MiB, cờ blur và 1488×2266. Home đã hiển thị sau boot.
+- Settings mới PID 572099 hiển thị General trong ảnh 16 s; tại 14 s còn đen.
+  Lượt binary cũ cũng có General đầy đủ tại 16 s. Main-thread CPU/runqueue
+  trong khoảng quan sát 22 s: mới 18,037/0,048 s, cũ 15,848/0,015 s.
+  Chưa chứng minh mở app nhanh hơn.
+- Files mới PID 573663 có Browse và “Trên iPad trống” tại 20 s. Main-thread
+  CPU/runqueue 10,191/0,024 s, cũ 11,348/0,261 s. Điều kiện boot/daemon khác
+  nhau nên chưa gán khác biệt cho helper. Không app nào bị kết thúc trong cửa
+  sổ quan sát; panel cpp, dropped_frames=0. Không sửa file hoặc giá trị Settings.
+- Boot mới vẫn có Stocks/WorldClock ChronodWidgetExtensionWatchdog và jetsam
+  nền. ClassKit `progressd` bị SIGSEGV khi mở Settings. Quan hệ với thay đổi
+  này **chưa xác định**; không gọi runtime sạch lỗi. Bước tiếp kiểm tra đối
+  chứng bằng QEMU cũ.
+- ASan+UBSan trên helper trích nguyên hàm cũng qua đủ 147.456 ca. Ảnh, mẫu,
+  log và checksum live ignored tại `build/performance/app-launch-review/`.
+  Timing thuộc server/khoảng quan sát, không phải input-to-glass hoặc FPS.
+
 ## Kiểm chứng tối ưu TBL/TBX nhiều register; chưa deploy ở mốc này
 
 - Mở rộng patch helper QEMU 10.2 SSSE3 hiện có cho 2–4 register bằng mask
