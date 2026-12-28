@@ -10,7 +10,26 @@
 commit feature/fix có `Signed-off-by` (không tách thành commit doc riêng). Không
 đưa firmware, ảnh/log guest hoặc build artifacts vào commit.
 
-## Cache DNS cho Linux & đặt `WebKit.Networking`/`idroid-dns` lên P-core (`90e08ed7`)
+## Phân tích ping/loss khi tải nặng & tối ưu stack `iovec` trong `socket_message()`
+
+- **Đối chiếu Speedtest & đường truyền host**:
+  - Speedtest trong Safari guest đạt **91.54 Mbps** down / **92.06 Mbps** up,
+    ping rảnh **60 ms**, nhưng ping khi tải nặng lên **504 ms / 550 ms**.
+  - Đo trực tiếp trên host Linux (`ping 1.1.1.1`): lúc rảnh `21.5 ms` / `0%`
+    loss, nhưng khi chạy 4 luồng tải Cloudflare song song tăng lên `36.9 ms`
+    / **`13.3%` packet loss** (nhận 13/15 gói) — cho thấy nghẽn/rớt gói vật lý
+    của đường truyền khi bão hòa ~92 Mbps, cộng thêm tải CPU TLS/JS của
+    `WebKit.Networking` + `WebContent` dưới QEMU tạo ra phần trễ còn lại.
+- **Tối ưu (`kernel/bsd_net.cpp`)**: Thay `std::vector<iovec>` cấp phát heap
+  trên mỗi lần gọi `socket_message()` (`sendmsg`/`recvmsg`) bằng buffer stack
+  16 phần tử (`kStackIovs = 16`), chỉ dùng heap khi `msg_iovlen > 16`.
+- **Kiểm chứng**: `./scripts/build-linux-x86.sh` PASS (14/14 C++20 platform
+  tests, `fwprep`, `ikernel` ARM64 tĩnh, `p0probe`, **128/128** Python tests);
+  đã stage qua `./scripts/idroid-x86 install-runtime` và khởi động lại phiên
+  live (`ikernel` PID `713770`, `gpu-host` `713765`, `host-audio` `713769`,
+  cổng `8080`).
+
+## Cache DNS cho Linux & đặt `WebKit.Networking`/`idroid-dns` lên P-core (`86d881be`)
 
 - **Chẩn đoán điểm nghẽn**:
   - Socket TCP/UDP của guest kết nối thẳng ra kernel Linux (không đi qua một

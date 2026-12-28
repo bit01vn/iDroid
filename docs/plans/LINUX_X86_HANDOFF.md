@@ -12,7 +12,26 @@ together inside the same `Signed-off-by` feature/fix commit (do not split docs
 into separate commits). Never commit firmware, guest images/logs, or build
 artifacts.
 
-## Linux DNS fast-path cache & `WebKit.Networking`/`idroid-dns` P-core placement (`90e08ed7`)
+## Loaded-latency investigation & stack `iovec` fast path in `socket_message()`
+
+- **Speedtest observation & host baseline**:
+  - Guest Safari Speedtest reported **91.54 Mbps** down / **92.06 Mbps** up,
+    **60 ms** idle ping, and **504 ms / 550 ms** loaded latency.
+  - Direct Linux host `ping 1.1.1.1` baseline: `21.5 ms` avg / `0%` loss
+    idle, rising to `36.9 ms` avg / **`13.3%` packet loss** (13/15 received)
+    under 4 parallel Cloudflare downloads—confirming physical ISP/router
+    congestion/loss under ~92 Mbps saturation, on top of QEMU/WebKit TLS
+    multi-stream CPU load for the remaining loaded-latency gap.
+- **Optimization (`kernel/bsd_net.cpp`)**: Replaced per-call heap allocation
+  `std::vector<iovec>` in `socket_message()` (`sendmsg`/`recvmsg`) with a
+  16-entry stack `iovec` buffer (`kStackIovs = 16`), keeping heap fallback only
+  when `msg_iovlen > 16`.
+- **Verification**: `./scripts/build-linux-x86.sh` PASS (14/14 C++20 platform
+  tests, `fwprep`, static ARM64 `ikernel`, `p0probe`, **128/128** Python tests);
+  staged via `./scripts/idroid-x86 install-runtime` and restarted live session
+  (`ikernel` PID `713770`, `gpu-host` `713765`, `host-audio` `713769`, port `8080`).
+
+## Linux DNS fast-path cache & `WebKit.Networking`/`idroid-dns` P-core placement (`86d881be`)
 
 - **Bottleneck diagnosis**:
   - Guest TCP/UDP sockets already connect directly to the Linux kernel

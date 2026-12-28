@@ -3197,19 +3197,28 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
   Header h{};
   if (!copy_in(&h, addr, sizeof h)) return Sys::fail(d::EFAULT_);
   if (h.count < 0 || h.count > 1024) return Sys::fail(d::EINVAL_);
-  std::vector<iovec> iovs(static_cast<size_t>(h.count));
+  constexpr int32_t kStackIovs = 16;
+  iovec stack_iovs[kStackIovs];
+  std::vector<iovec> heap_iovs;
+  iovec* iov_ptr = nullptr;
   if (h.count > 0) {
+    if (h.count <= kStackIovs) {
+      iov_ptr = stack_iovs;
+    } else {
+      heap_iovs.resize(static_cast<size_t>(h.count));
+      iov_ptr = heap_iovs.data();
+    }
     uint64_t iov_addr = reinterpret_cast<uint64_t>(h.iov);
-    if (!copy_in(iovs.data(), iov_addr, static_cast<size_t>(h.count) * sizeof(iovec)))
+    if (!copy_in(iov_ptr, iov_addr, static_cast<size_t>(h.count) * sizeof(iovec)))
       return Sys::fail(d::EFAULT_);
     for (int32_t i = 0; i < h.count; ++i) {
-      uint64_t base = reinterpret_cast<uint64_t>(iovs[i].iov_base);
-      if (iovs[i].iov_len && !vm::range_in_guest(base, iovs[i].iov_len))
+      uint64_t base = reinterpret_cast<uint64_t>(iov_ptr[i].iov_base);
+      if (iov_ptr[i].iov_len && !vm::range_in_guest(base, iov_ptr[i].iov_len))
         return Sys::fail(d::EFAULT_);
     }
   }
   msghdr msg{};
-  msg.msg_iov = iovs.empty() ? nullptr : iovs.data();
+  msg.msg_iov = iov_ptr;
   msg.msg_iovlen = h.count;
   Address peer;
   if (h.name) {
@@ -3229,11 +3238,11 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     if (net_ctl_fd(fd)) {
       std::vector<uint8_t> flat;
       for (int32_t i = 0; i < h.count; ++i) {
-        if (iovs[i].iov_len > 65536 - flat.size()) return Sys::fail(d::EINVAL_);
-        if (iovs[i].iov_len) {
+        if (iov_ptr[i].iov_len > 65536 - flat.size()) return Sys::fail(d::EINVAL_);
+        if (iov_ptr[i].iov_len) {
           size_t old_sz = flat.size();
-          flat.resize(old_sz + iovs[i].iov_len);
-          if (!copy_in(flat.data() + old_sz, reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len))
+          flat.resize(old_sz + iov_ptr[i].iov_len);
+          if (!copy_in(flat.data() + old_sz, reinterpret_cast<uint64_t>(iov_ptr[i].iov_base), iov_ptr[i].iov_len))
             return Sys::fail(d::EFAULT_);
         }
       }
@@ -3245,11 +3254,11 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
       }
       std::vector<uint8_t> flat;
       for (int32_t i = 0; i < h.count; ++i) {
-        if (iovs[i].iov_len > 65536 - flat.size()) return Sys::fail(d::EINVAL_);
-        if (iovs[i].iov_len) {
+        if (iov_ptr[i].iov_len > 65536 - flat.size()) return Sys::fail(d::EINVAL_);
+        if (iov_ptr[i].iov_len) {
           size_t old_sz = flat.size();
-          flat.resize(old_sz + iovs[i].iov_len);
-          if (!copy_in(flat.data() + old_sz, reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len))
+          flat.resize(old_sz + iov_ptr[i].iov_len);
+          if (!copy_in(flat.data() + old_sz, reinterpret_cast<uint64_t>(iov_ptr[i].iov_base), iov_ptr[i].iov_len))
             return Sys::fail(d::EFAULT_);
         }
       }
@@ -3266,9 +3275,9 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
       uint8_t hdr8[8] = {};
       size_t got = 0;
       for (int32_t i = 0; i < h.count && got < 8; ++i) {
-        size_t take = std::min<size_t>(8 - got, iovs[i].iov_len);
+        size_t take = std::min<size_t>(8 - got, iov_ptr[i].iov_len);
         if (take) {
-          if (!copy_in(hdr8 + got, reinterpret_cast<uint64_t>(iovs[i].iov_base), take))
+          if (!copy_in(hdr8 + got, reinterpret_cast<uint64_t>(iov_ptr[i].iov_base), take))
             return Sys::fail(d::EFAULT_);
           got += take;
         }
@@ -3284,11 +3293,11 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     }
     const SocketSendMode send_mode = prepare_socket_send(fd, flags, dgram);
     size_t size = 0;
-    for (int32_t i = 0; i < h.count; ++i) size += iovs[i].iov_len;
+    for (int32_t i = 0; i < h.count; ++i) size += iov_ptr[i].iov_len;
     if (h.name && !lo_udp && !dgram) {
       ssize_t mdns_r = -1;
       int mdns_e = 0;
-      auto mdns_out = try_send_carplay_mdns(fd, peer, control, iovs.data(),
+      auto mdns_out = try_send_carplay_mdns(fd, peer, control, iov_ptr,
                                             static_cast<size_t>(h.count), send_mode.host_flags,
                                             &mdns_r, &mdns_e);
       if (mdns_out == CarPlayMdnsOutcome::kHandledSend) {
@@ -3320,7 +3329,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
   }
   if (is_icmp_v4_fd(fd)) {
     size_t total_cap = 0;
-    for (int32_t i = 0; i < h.count; ++i) total_cap += iovs[i].iov_len;
+    for (int32_t i = 0; i < h.count; ++i) total_cap += iov_ptr[i].iov_len;
     std::vector<uint8_t> flat(std::min<size_t>(total_cap, 65536u));
     sockaddr_storage icmp_peer{};
     socklen_t icmp_peer_len = 0;
@@ -3334,9 +3343,9 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     if (ir < 0) return Sys::fail(d::err(errno));
     size_t rem = static_cast<size_t>(ir), off = 0;
     for (int32_t i = 0; i < h.count && rem > 0; ++i) {
-      if (!iovs[i].iov_len) continue;
-      uint64_t base = reinterpret_cast<uint64_t>(iovs[i].iov_base);
-      size_t chunk = std::min(rem, iovs[i].iov_len);
+      if (!iov_ptr[i].iov_len) continue;
+      uint64_t base = reinterpret_cast<uint64_t>(iov_ptr[i].iov_base);
+      size_t chunk = std::min(rem, iov_ptr[i].iov_len);
       if (!copy_out(base, flat.data() + off, chunk)) {
         memobj::prepare_write(base, chunk);
         if (!copy_out(base, flat.data() + off, chunk)) return Sys::fail(d::EFAULT_);
@@ -3380,8 +3389,8 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     if (r < 0 && errno == EFAULT) {
       bool prepared = false;
       for (int32_t i = 0; i < h.count; ++i) {
-        if (iovs[i].iov_len &&
-            memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len))
+        if (iov_ptr[i].iov_len &&
+            memobj::prepare_write(reinterpret_cast<uint64_t>(iov_ptr[i].iov_base), iov_ptr[i].iov_len))
           prepared = true;
       }
       if (prepared) r = do_recvmsg();
@@ -3392,8 +3401,8 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     uint8_t hdr8[8] = {};
     size_t got = 0;
     for (int32_t i = 0; i < h.count && got < 8; ++i) {
-      size_t take = std::min<size_t>(8 - got, iovs[i].iov_len);
-      if (take && copy_in(hdr8 + got, reinterpret_cast<uint64_t>(iovs[i].iov_base), take))
+      size_t take = std::min<size_t>(8 - got, iov_ptr[i].iov_len);
+      if (take && copy_in(hdr8 + got, reinterpret_cast<uint64_t>(iov_ptr[i].iov_base), take))
         got += take;
     }
     if (got == 8) {
@@ -3401,9 +3410,9 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
                                msg.msg_namelen, flags);
       size_t put = 0;
       for (int32_t i = 0; i < h.count && put < 8; ++i) {
-        size_t take = std::min<size_t>(8 - put, iovs[i].iov_len);
+        size_t take = std::min<size_t>(8 - put, iov_ptr[i].iov_len);
         if (take) {
-          (void)copy_out(reinterpret_cast<uint64_t>(iovs[i].iov_base), hdr8 + put, take);
+          (void)copy_out(reinterpret_cast<uint64_t>(iov_ptr[i].iov_base), hdr8 + put, take);
           put += take;
         }
       }
