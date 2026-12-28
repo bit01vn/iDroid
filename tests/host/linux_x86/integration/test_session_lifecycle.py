@@ -427,6 +427,34 @@ class SessionLifecycleTest(unittest.TestCase):
         gpu_pid = state["gpu-host"]["pid"]
         self.assertEqual(os.sched_getaffinity(gpu_pid), set(fast_cpus))
 
+    def test_host_audio_bridge_forwards_audio_socket_and_respects_opt_out(self):
+        fake_player = self.directory / "pw-play"
+        fake_player.write_text("#!/bin/sh\nexec cat >/dev/null\n")
+        fake_player.chmod(0o755)
+        captured_args = self.directory / "captured-audio-args"
+        self.translator.write_text(
+            '#!/bin/sh\n'
+            f'printf "%s\\n" "$@" > "{captured_args}"\n'
+            'exec sleep 60\n'
+        )
+        self.environment["IDROID_AUDIO_PLAYER"] = str(fake_player)
+
+        result = self.command("session", "start", "--root", str(self.root), "--web-port", "0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = captured_args.read_text().splitlines()
+        self.assertIn("--audio-socket", args)
+        self.assertIn("Audio:", self.command("status").stdout)
+        self.assertEqual(self.command("session", "stop").returncode, 0)
+
+        captured_args.unlink()
+        result_no_audio = self.command(
+            "session", "start", "--root", str(self.root), "--web-port", "0", "--no-host-audio"
+        )
+        self.assertEqual(result_no_audio.returncode, 0, result_no_audio.stderr)
+        args_no_audio = captured_args.read_text().splitlines()
+        self.assertNotIn("--audio-socket", args_no_audio)
+        self.assertNotIn("Audio:", self.command("status").stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

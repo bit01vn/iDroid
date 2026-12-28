@@ -212,6 +212,9 @@ case "${1:-}" in
     if [ -n "${IDROID_SESSION_GPU_BUNDLE:-}" ] && [ -d "$IDROID_SESSION_GPU_BUNDLE" ]; then
       set -- "$@" --gpu-bundle "$IDROID_SESSION_GPU_BUNDLE"
     fi
+    if [ -n "${IDROID_AUDIO_SOCKET:-}" ]; then
+      set -- "$@" --audio-socket "$IDROID_AUDIO_SOCKET"
+    fi
     if [ -n "${IDROID_GPU_SOCKET:-}" ]; then
       # Match boot-gpu.sh's GPU render-pass blur policy. The default imageblock
       # compute path corrupts app-switcher snapshots on the Linux GPU runtime.

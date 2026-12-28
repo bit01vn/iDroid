@@ -126,11 +126,12 @@ class LinuxSession:
                     pass
 
     def stop(self, state):
-        for name in ("web-panel", "ikernel", "gpu-host", "host-network"):
+        for name in ("web-panel", "host-audio", "ikernel", "gpu-host", "host-network"):
             self.terminate(state.get(name))
             (self.directory / f"{name}.pid").unlink(missing_ok=True)
         self._terminate_scratch_processes()
         (self.directory / "gpu.sock").unlink(missing_ok=True)
+        (self.directory / "audio.sock").unlink(missing_ok=True)
         shutil.rmtree(self.directory / "scratch" / ".ikernel-shm", ignore_errors=True)
         self.record.unlink(missing_ok=True)
 
@@ -154,6 +155,8 @@ class LinuxSession:
             print(f"Web UI:         http://127.0.0.1:{state.get('web_port', 'unknown')}")
         if self.alive(state.get("host-network")):
             print("Network:        inheriting Linux route/DNS (guest Internet readiness unverified)")
+        if self.alive(state.get("host-audio")):
+            print(f"Audio:          Linux host bridge (PID {state['host-audio']['pid']})")
 
     def run(self, arguments):
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -271,6 +274,22 @@ class LinuxSession:
                     if not gpu_socket.exists():
                         raise RuntimeError("timed out waiting for gpu-host socket")
                     environment["IDROID_GPU_SOCKET"] = str(gpu_socket)
+                audio_bridge = Path(os.environ.get("IDROID_SESSION_AUDIO", str(
+                    Path(__file__).with_name("host_audio.py"))))
+                has_audio_player = bool(
+                    environment.get("IDROID_AUDIO_PLAYER")
+                    or shutil.which("pw-play")
+                    or shutil.which("aplay")
+                )
+                if not getattr(arguments, "no_host_audio", False) and audio_bridge.is_file() and has_audio_player:
+                    audio_socket = self.directory / "audio.sock"
+                    audio_socket.unlink(missing_ok=True)
+                    environment["IDROID_AUDIO_SOCKET"] = str(audio_socket)
+                    audio_cmd = [sys.executable, str(audio_bridge), "--audio-socket", str(audio_socket)]
+                    if environment.get("IDROID_AUDIO_PLAYER"):
+                        audio_cmd += ["--player", environment["IDROID_AUDIO_PLAYER"]]
+                    audio_child, state["host-audio"] = self.launch(audio_cmd, "host-audio", environment)
+                    children.append(audio_child)
                 child, state["ikernel"] = self.launch(command, "ikernel", environment)
                 children.append(child)
                 panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(
@@ -295,7 +314,7 @@ class LinuxSession:
                         raise RuntimeError("session process exited during startup; inspect session logs")
                     time.sleep(0.05)
                 self.record.write_text(json.dumps(state))
-                for name in ("ikernel", "web-panel", "gpu-host", "host-network"):
+                for name in ("ikernel", "web-panel", "gpu-host", "host-network", "host-audio"):
                     if name in state:
                         (self.directory / f"{name}.pid").write_text(str(state[name]["pid"]))
                 for name in ("panel", "web"):
@@ -320,6 +339,8 @@ def main():
                         help="enable local viewer Linux/manual location controls; sharing starts off")
     parser.add_argument("--no-host-network", action="store_true",
                         help="disable Linux route/DNS publication for isolated debugging")
+    parser.add_argument("--no-host-audio", action="store_true",
+                        help="disable Linux PipeWire/ALSA speaker forwarding")
     parser.add_argument("--translation-cache-mib", type=int,
                         help="QEMU translation cache cap per process in MiB; smaller caches may retranslate more")
     parser.add_argument("--gpu", action="store_true",
