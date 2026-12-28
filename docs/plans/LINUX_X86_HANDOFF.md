@@ -11,6 +11,34 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Linux host audio output via PipeWire/ALSA (`87f9214e`)
+
+- **Root cause of missing Linux audio**: The prepared iPadOS rootfs lacked
+  `Library/Audio/Plug-Ins/HAL/iDroidAudio.driver/` (only `VirtualAudio.plugin`
+  existed), and `LinuxSession` / `scripts/idroid-x86` did not pass
+  `--audio-socket` or consume `ikernel`'s `IDAU` audio stream.
+- **Implementation (`87f9214e`)**:
+  - Added `tools/linux_x86/host_audio.py`, which connects to `ikernel`'s
+    `--audio-socket` (with automatic reconnect), validates the 16-byte `IDAU`
+    format header (`magic=0x55414449`, rate, channels, bits), and streams raw
+    PCM frames into `pw-play` (PipeWire, preferred) or `aplay` (ALSA fallback).
+    Note: `pw-play` on PipeWire 1.0.5 rejects `--raw`, so it is invoked with
+    `--rate`, `--channels`, `--format`, and `-`.
+  - Updated `tools/linux_x86/linux_session.py` (`--no-host-audio` opt-out,
+    `status` reporting, `stop` cleanup) and `scripts/idroid-x86` (`--audio-socket`).
+  - Added `tests/host/linux_x86/unit/test_host_audio.py` and integration checks
+    in `tests/host/linux_x86/integration/test_session_lifecycle.py` (32/32
+    audio + session + blur tests PASS).
+- **Live deployment & verification (`686708` / `686704` / `686706`)**:
+  - Staged the authorized iDroid-owned `iDroidAudio.driver` from
+    `build/downloads/iDroid-beta.apk` (SHA256
+    `e7b3dd37f39c2045d9bd909fe11a2337c289ad2a8de03d158c15ecfa643051c1`) into
+    `/home/bit01/idroid-ipad/root/Library/Audio/Plug-Ins/HAL/iDroidAudio.driver/`.
+  - Confirmed `ikernel: audio link on /tmp/idroid-x86-session/audio.sock`,
+    `ikernel: speaker: 48000 Hz, 2 channels, 16 bits`, empty `host-audio.log`,
+    and live `pw-play --rate 48000 --channels 2 --format s16 -` (PID `687632`)
+    streaming to PipeWire.
+
 ## Safari/YouTube reload control & WebKit P-core placement (`ac9b0429`)
 
 - **Prior session state (`650036` / `650032`)**: When resuming from the

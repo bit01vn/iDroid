@@ -10,6 +10,32 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Xuất âm thanh guest ra Linux qua PipeWire/ALSA (`87f9214e`)
+
+- **Nguyên nhân trước đó chưa có âm thanh trên Linux**: Rootfs iPadOS chưa cài
+  `Library/Audio/Plug-Ins/HAL/iDroidAudio.driver/` (chỉ có `VirtualAudio.plugin`),
+  và `LinuxSession` / `scripts/idroid-x86` chưa truyền `--audio-socket` hay
+  đọc luồng `IDAU` từ `ikernel`.
+- **Triển khai (`87f9214e`)**:
+  - Thêm `tools/linux_x86/host_audio.py` kết nối tới `--audio-socket` của
+    `ikernel` (tự động reconnect), kiểm tra header `IDAU` 16 byte (`0x55414449`,
+    rate, channels, bits), và stream PCM trực tiếp vào `pw-play` (PipeWire,
+    ưu tiên) hoặc `aplay` (ALSA dự phòng). Lưu ý: `pw-play` trên PipeWire
+    1.0.5 không nhận `--raw`, chỉ dùng `--rate`, `--channels`, `--format`, `-`.
+  - Cập nhật `tools/linux_x86/linux_session.py` (thêm `--no-host-audio`, hiển
+    thị trong `status`, dọn dẹp khi `stop`) và `scripts/idroid-x86` (`--audio-socket`).
+  - Thêm `tests/host/linux_x86/unit/test_host_audio.py` và test tích hợp trong
+    `tests/host/linux_x86/integration/test_session_lifecycle.py` (32/32 test
+    audio + session + blur PASS).
+- **Triển khai & kiểm chứng trực tiếp (`686708` / `686704` / `686706`)**:
+  - Cài `iDroidAudio.driver` do iDroid ký từ `build/downloads/iDroid-beta.apk`
+    (SHA256 `e7b3dd37f39c2045d9bd909fe11a2337c289ad2a8de03d158c15ecfa643051c1`)
+    vào `/home/bit01/idroid-ipad/root/Library/Audio/Plug-Ins/HAL/iDroidAudio.driver/`.
+  - Xác nhận `ikernel: audio link on /tmp/idroid-x86-session/audio.sock`,
+    `ikernel: speaker: 48000 Hz, 2 channels, 16 bits`, `host-audio.log` sạch
+    không lỗi, và `pw-play --rate 48000 --channels 2 --format s16 -` (PID
+    `687632`) đang chạy sống trên PipeWire.
+
 ## Đối chứng reload Safari/YouTube & đặt WebKit lên P-core (`ac9b0429`)
 
 - **Trạng thái phiên trước (`650036` / `650032`)**: Khi tiếp tục từ mốc
