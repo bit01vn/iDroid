@@ -106,4 +106,5 @@ Runtime-allow-view-format-list-on-external-drawable-.patch
 Runtime-cap-idle-pipeline-cache-checkpoint-threshold.patch
 Runtime-prune-unused-trailing-Memoryless-color-attac.patch
 Runtime-keep-extended-range-texture-lowering-lazy-pe.patch
+Emit-multi-unit-joined-PSB-loads-as-flat-NonWritable.patch
 Prefer-input-attachments-for-restricted-dual-source-.patch
