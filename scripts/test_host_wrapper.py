@@ -112,6 +112,7 @@ EXPECTED_HOST_ORDER = [
     "akstest",
     "akscryptotest",
     "acmtest",
+    "amfitest",
     "commpagetest",
     "countertest",
     "aiotest",
