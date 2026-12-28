@@ -41,7 +41,7 @@ CPU app overlay. The former now retains strict ordering/exit/marker checks with
 those executables included. The latter checks exact iPad overlay output and a
 corrupt app-cache case, including stale-overlay removal and recovery.
 
-## Validation of the merged tree
+## Validation at the merge checkpoint (`a2d7e95c`)
 
 - Cross-built ARM64 ikernel successfully in `build/sync-main/kernel`.
 - Ran the new binary through `scripts/idroid-x86 smoke`: `IDROID_HOST_KERNEL_MACHO_OK`.
@@ -52,6 +52,10 @@ corrupt app-cache case, including stale-overlay removal and recovery.
 - Both GPU source-series consistency checks passed after final export.
 - Linux GPU-host syntax check passed with Clang against the merged headers.
 - CodingPlan strict audit passed for the two corrected fixture files.
+
+The results and limitations in this section describe the merge checkpoint.
+For subsequent fixes, deployed binaries, and live tests, see
+[the latest handoff](LINUX_X86_HANDOFF.md).
 
 GCC with `-Werror` reports `class-memaccess` at the new upstream
 `kernel/gpu_shm_rpc.h` header initialization; the default g++ GPU-host build is

@@ -39,7 +39,7 @@ Hai fixture lỗi trước sửa: thứ tự executable host-wrapper thiếu nă
 bổ sung executable mà giữ kiểm tra nghiêm thứ tự/exit/marker. Bản sau kiểm tra
 chính xác overlay iPad, app-cache hỏng, xóa overlay cũ và phục hồi.
 
-## Kiểm chứng cây mã sau merge
+## Kiểm chứng tại checkpoint merge (`a2d7e95c`)
 
 - Cross-build kernel ARM64 thành công ở `build/sync-main/kernel`.
 - Binary mới chạy `scripts/idroid-x86 smoke`: `IDROID_HOST_KERNEL_MACHO_OK`.
@@ -50,6 +50,9 @@ chính xác overlay iPad, app-cache hỏng, xóa overlay cũ và phục hồi.
 - Cả hai kiểm tra nhất quán GPU source-series qua sau export cuối.
 - GPU-host Linux syntax qua Clang với header đã merge.
 - CodingPlan strict audit qua cho hai file fixture đã sửa.
+
+Kết quả và giới hạn ở mục này thuộc checkpoint merge. Các bản sửa tiếp theo,
+binary đã deploy và kiểm thử live nằm ở [handoff mới nhất](LINUX_X86_HANDOFF.vi.md).
 
 GCC với `-Werror` báo `class-memaccess` tại khởi tạo header mới
 `kernel/gpu_shm_rpc.h`; default GPU-host build bằng g++ chưa được xác minh xanh.
