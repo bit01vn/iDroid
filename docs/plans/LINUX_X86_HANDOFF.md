@@ -11,6 +11,22 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## WebKit investigation: reproduced cache-line mismatch, guest fix pending
+
+Localized the first WebContent assertion to JSC::JITCode::dfg(); the later
+exception fault also has JIT frames. An original firmware-free dual-mapping
+probe reproduces stale RX+32 code on the selected QEMU: commpage advertises
+64-byte cache lines, but CTR_EL0 describes 32-byte I/D lines. Fixed 64-byte
+maintenance misses half a translated line pair; runtime-stride RX maintenance
+passes. This is a concrete L0 mismatch, not yet a verified Safari fix. A separate
+RW-only alias flush limitation is excluded from this fix.
+
+The [implementation/test plan](webkit-jit-cacheline.md) records the narrow CPU
+geometry patch, RED/GREEN controls and live comparison gates. No production
+source or running session was changed for this milestone. The user authorized
+a quiet window for guest reproduction and restart. Keep firmware metadata and
+experimental binaries ignored in build/webkit-review/.
+
 ## Network deployed: real guest DNS/TCP443 and Safari page delivery verified
 
 Deployed the provider and iDroid-owned signed DNS helper from the authorized

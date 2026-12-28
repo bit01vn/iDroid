@@ -10,6 +10,20 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Điều tra WebKit: tái hiện lệch cache line, chưa chốt sửa Safari
+
+Xác định assertion đầu trong JSC::JITCode::dfg(); lỗi exception sau cũng có frame
+JIT. Probe hai ánh xạ tự viết, không firmware, tái hiện RX+32 chạy mã cũ trên
+QEMU hiện tại: commpage báo line 64 byte nhưng CTR_EL0 mô tả I/D 32 byte. Bước
+maintenance cố định 64 bỏ sót nửa cặp line bản dịch; đối chứng theo bước runtime
+qua. Đây là sai lệch L0 cụ thể, chưa phải xác nhận đã sửa Safari. Giới hạn flush
+chỉ qua alias RW là vấn đề riêng, không gộp vào bản sửa này.
+
+[Thiết kế/test](webkit-jit-cacheline.vi.md) ghi patch hình học CPU hẹp, đối chứng
+RED/GREEN và tiêu chí đo guest. Chưa đổi source sản phẩm hoặc session đang chạy
+ở milestone này. Người dùng đã cho phép tạm ngừng để tái hiện và restart.
+Metadata firmware/probe binary chỉ ở build/webkit-review/ bị ignore.
+
 ## Đã deploy mạng: xác nhận DNS/TCP443 guest và Safari tải được trang
 
 Đã đưa provider và helper DNS có chữ ký của iDroid từ APK local được phép dùng
