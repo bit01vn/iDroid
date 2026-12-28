@@ -10,6 +10,35 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Đối chứng reload Safari/YouTube & đặt WebKit lên P-core (`ac9b0429`)
+
+- **Trạng thái phiên trước (`650036` / `650032`)**: Khi tiếp tục từ mốc
+  Google CAPTCHA, `MobileSafari` (`pid 211`, host `655225`) đã bị
+  `runningboardd` kết thúc bởi watchdog `0x8badf00d` và màn hình kẹt ở frame
+  `6248` (`◀ Safari` nền đen).
+- **Kiểm chứng đối chứng trang JS nặng không CAPTCHA (`663681` / `663679`)**:
+  - Khởi động lại sạch và mở Safari: `youtube.com` tải đầy đủ (trình phát
+    video, thumbnail, giao diện tiếng Việt) và vượt qua **3 lần reload liên
+    tiếp** (`frames 1332 -> 1481 -> 1582 -> 1708`, `dropped=0`) với **0**
+    fault/assert `WebContent` hay termination `WebKit` trong `ikernel.log`.
+  - Kiểm tra affinity cho thấy `MobileSafari` (`667895`) chạy trên P-core
+    `0-11`, nhưng `com.apple.WebKit.WebContent` và `com.apple.WebKit.GPU`
+    (là `.appex` nên bị `--p-cores-apps` bỏ qua) vẫn chạy trên `0-19`, dễ trôi
+    sang E-core chậm >2× dưới QEMU.
+- **Bản sửa (`ac9b0429`)**: Bổ sung `com.apple.WebKit.WebContent,com.apple.WebKit.GPU`
+  vào `IDROID_P_CORES` mặc định trong `scripts/idroid-x86` và cập nhật
+  `tests/host/linux_x86/integration/test_session_lifecycle.py` (27/27 test tích
+  hợp session & blur PASS).
+- **Kiểm chứng trực tiếp (`673614` / `673609`, đang chạy ở cổng `8080`)**:
+  - Xác nhận `MobileSafari` (`678171`), `com.apple.WebKit.WebContent`
+    (`678324`) và `com.apple.WebKit.GPU` (`678535`) đều chạy trên **`0-11`**,
+    còn `com.apple.WebKit.Networking` (`678533`) giữ ở `0-19`.
+  - Safari tải `youtube.com` sạch (`frames=671`) với **0** fault/termination
+    `WebContent` trong `ikernel.log`.
+- **Còn lại**: Nghiệm thu tải/reload Google bình thường vẫn cần người dùng tự
+  hoàn tất CAPTCHA trong browser guest; `ChronodWidgetExtensionWatchdog`, giới
+  hạn flush chỉ qua alias RW, chuyển Wi-Fi vật lý và độ mượt lâu dài vẫn còn mở.
+
 ## Tóm tắt công việc hiện tại — đã deploy fix cache line, CAPTCHA chặn nghiệm thu Google
 
 - **Đã bàn giao:** sidebar phải, kế thừa mạng/DNS Linux và probe DNS/TCP443 guest

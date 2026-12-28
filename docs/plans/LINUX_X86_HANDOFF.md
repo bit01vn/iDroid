@@ -11,6 +11,37 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Safari/YouTube reload control & WebKit P-core placement (`ac9b0429`)
+
+- **Prior session state (`650036` / `650032`)**: When resuming from the
+  Google-CAPTCHA checkpoint, `MobileSafari` (`pid 211`, host `655225`) had
+  been terminated by `runningboardd` with `0x8badf00d` and the viewer was
+  stuck at frame `6248` showing a black `◀ Safari` screen.
+- **Non-CAPTCHA JS-heavy browser stability control (`663681` / `663679`)**:
+  - Restarted cleanly and launched Safari, which loaded `youtube.com`
+    completely (video player, thumbnails, Vietnamese UI) and survived **3
+    consecutive reloads** (`frames 1332 -> 1481 -> 1582 -> 1708`, `dropped=0`)
+    with **zero** `WebContent` faults, asserts, or `WebKit` terminations in
+    `ikernel.log`.
+  - Inspection showed `MobileSafari` (`667895`) ran on P-cores `0-11`, while
+    `com.apple.WebKit.WebContent` and `com.apple.WebKit.GPU` (`.appex`
+    extensions excluded by `--p-cores-apps`) remained on `0-19` where QEMU
+    JIT/JS/render threads can drift onto >2× slower E-cores.
+- **Fix (`ac9b0429`)**: Added `com.apple.WebKit.WebContent,com.apple.WebKit.GPU`
+  to `IDROID_P_CORES` in `scripts/idroid-x86` and updated
+  `tests/host/linux_x86/integration/test_session_lifecycle.py` (27/27 session &
+  blur integration tests PASS).
+- **Live verification (`673614` / `673609`, running on port `8080`)**:
+  - Confirmed `MobileSafari` (`678171`), `com.apple.WebKit.WebContent`
+    (`678324`), and `com.apple.WebKit.GPU` (`678535`) all pinned to **`0-11`**,
+    while `com.apple.WebKit.Networking` (`678533`) stays on `0-19`.
+  - Safari loaded `youtube.com` cleanly (`frames=671`) with **zero**
+    `WebContent` faults/terminations in `ikernel.log`.
+- **Remaining**: Google search/reload acceptance still requires the user to
+  complete the Google CAPTCHA in the guest browser; `ChronodWidgetExtensionWatchdog`
+  on `WorldClockWidget`/`StocksWidget`, the separate RW-only alias-flush
+  limitation, physical Wi-Fi handover, and sustained smoothness remain open.
+
 ## Current work summary — cache-line fix deployed, Google CAPTCHA blocks final acceptance
 
 - **Delivered:** right sidebar, automatic Linux network/DNS inheritance, and the
