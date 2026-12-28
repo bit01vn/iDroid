@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Firmware-free CLI lifecycle regressions; run on Linux."""
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
@@ -83,6 +84,25 @@ class SessionLifecycleTest(unittest.TestCase):
 
     def test_start_requires_explicit_root(self):
         result = self.command("session", "start", "--web-port", "0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.state / "session.json").exists())
+
+    def test_location_opt_in_wires_both_owned_processes(self):
+        arguments = self.directory / "kernel-arguments"
+        self.translator.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > "
+                                   + shlex.quote(str(arguments)) + "\nexec sleep 60\n")
+        viewer = self.directory / "viewer.py"
+        viewer.write_text("import sys, time\nprint(sys.argv, flush=True)\ntime.sleep(60)\n")
+        self.environment["IDROID_SESSION_PANEL"] = str(viewer)
+        result = self.command("session", "start", "--root", str(self.root),
+                              "--web-port", "8080", "--host-location")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--battery-socket\n" + str(self.state / "location.sock"), arguments.read_text())
+        self.assertIn("--location-socket", (self.state / "web-panel.log").read_text())
+
+    def test_location_requires_a_viewer(self):
+        result = self.command("session", "start", "--root", str(self.root),
+                              "--web-port", "0", "--host-location")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.state / "session.json").exists())
 

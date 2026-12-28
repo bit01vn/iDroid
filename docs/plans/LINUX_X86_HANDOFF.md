@@ -11,6 +11,31 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Location implementation: Linux default with external manual controls
+
+Implemented the planned domain/ports/service and persistent GeoClue adapter,
+plus existing IDBT/IDLC Unix transport. Viewer controls select Linux (default)
+or manual WGS84 coordinates, connect, and stop. Sharing starts off; no location
+subscription is opened until Linux is selected and connected. Coordinates are
+not returned by the status API or persisted. Source generations discard late
+results after stop/override. Cached Linux measurements retain their timestamp.
+
+The feature is opt-in via `session start --host-location` (nonzero web port),
+which wires both `--battery-socket` and the local viewer `--location-socket`.
+Remote/default Docker viewers cannot manage host location. Initial IDBT retains
+the existing synthetic desktop AC policy; it is not host battery telemetry.
+
+Verification: all **95 Linux x86 Python tests passed**, existing viewer Python
+regression **21 passed**, all three browser scripts passed; compileall, shell
+syntax, diff check and CodingPlan audit (14 files, zero errors/warnings) passed.
+Two new implementation issues had failing regressions before fixes: huge integer
+validation and jitter creating new timestamps for cached GeoClue measurements.
+The user installed geoclue-2.0/geoclue-2-demo; both packages are installed, but
+AvailableAccuracyLevel remains zero. No position has been invented or fetched
+from an external fallback. The root currently lacks idroid-location. The user
+has authorized a quiet deployment/restart window; guest acceptance follows this
+commit and is not yet claimed. See the [plan](linux-host-peripherals.md).
+
 ## Host peripherals: accepted location source and implementation blueprint
 
 The user clarified that location should default to the Linux system service,

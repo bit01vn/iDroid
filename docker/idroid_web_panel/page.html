@@ -32,6 +32,11 @@
   }
   button:hover { background: #333; }
   .meta { font-size: 12px; color: #888; }
+  #location-panel { width: min(640px, 92vw); padding: 10px; border: 1px solid #444; border-radius: 8px; }
+  #location-panel label { display: inline-block; margin: 8px; font-size: 13px; }
+  #location-panel input, #location-panel select { background: #222; color: #eee; padding: 6px; border: 1px solid #666; border-radius: 4px; }
+  #location-panel input { width: 115px; user-select: text; -webkit-user-select: text; }
+  #location-message { font-size: 13px; color: #bbb; margin: 8px; }
 </style>
 </head>
 <body>
@@ -49,6 +54,18 @@
     <button onclick="controlCenter()">Control Center</button>
   </div>
   <div class="meta" id="meta">Connecting...</div>
+  <details id="location-panel">
+    <summary>Location</summary>
+    <label>Source <select id="location-source"><option value="linux">Linux system</option><option value="manual">Manual coordinates</option></select></label>
+    <div id="location-manual" hidden>
+      <label>Latitude <input id="location-latitude" type="number" min="-90" max="90" step="any" placeholder="−90 to 90"></label>
+      <label>Longitude <input id="location-longitude" type="number" min="-180" max="180" step="any" placeholder="−180 to 180"></label>
+      <label>Accuracy (m) <input id="location-accuracy" type="number" min="0.01" max="1000000" step="any" value="10"></label>
+    </div>
+    <div class="bar"><button id="location-connect" disabled>Connect location</button><button id="location-stop" disabled>Stop sharing</button></div>
+    <p id="location-message" role="status">Location sharing is off.</p>
+    <p class="meta">Stopping sends no more updates. The guest may retain its last position. Apps still require location permission.</p>
+  </details>
 <script>
 const img = document.getElementById('screen');
 const statusEl = document.getElementById('status');
@@ -198,6 +215,58 @@ async function pollStatus() {
   setTimeout(pollStatus, 1000);
 }
 pollStatus();
+</script>
+<script>
+const locationSource = document.getElementById('location-source');
+const locationMessage = document.getElementById('location-message');
+const locationConnect = document.getElementById('location-connect');
+const locationStop = document.getElementById('location-stop');
+const locationStateMessages = {
+  off: 'Location sharing is off.', waiting: 'Waiting for location…',
+  sharing: 'Location updates are being sent to the guest bridge.',
+  no_fix: 'Linux has not supplied a recent location. You can use manual coordinates.',
+  source_unavailable: 'Linux location is unavailable or permission was denied. You can use manual coordinates.',
+  link_unavailable: 'The guest location connection is unavailable.',
+};
+locationSource.addEventListener('change', () => {
+  document.getElementById('location-manual').hidden = locationSource.value !== 'manual';
+});
+async function pollLocation() {
+  try {
+    const state = await boundedFetch('/api/location', {}, true);
+    locationConnect.disabled = false;
+    locationStop.disabled = state.source === 'off';
+    locationMessage.textContent = `${state.source === 'off' ? '' : state.source === 'linux' ? 'Linux: ' : 'Manual: '}${locationStateMessages[state.state] || 'Waiting…'}`;
+  } catch (_) {
+    locationConnect.disabled = true;
+    locationStop.disabled = true;
+    locationMessage.textContent = 'Location sharing is unavailable for this viewer session.';
+  }
+  setTimeout(pollLocation, 2000);
+}
+async function configureLocation(source) {
+  const body = {source};
+  if (source === 'manual') {
+    for (const field of ['latitude', 'longitude', 'accuracy']) {
+      const input = document.getElementById(`location-${field}`);
+      const value = Number(input.value);
+      if (!input.value.trim() || !input.checkValidity() || !Number.isFinite(value)) {
+        locationMessage.textContent = `Enter a valid ${field}.`;
+        return;
+      }
+      body[field] = value;
+    }
+  }
+  try {
+    await boundedFetch('/api/location', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    locationMessage.textContent = source === 'off' ? 'Location sharing is off.' : 'Waiting for location…';
+  } catch (_) {
+    locationMessage.textContent = 'Could not change location sharing. Check the values and connection.';
+  }
+}
+locationConnect.addEventListener('click', () => configureLocation(locationSource.value));
+locationStop.addEventListener('click', () => configureLocation('off'));
+pollLocation();
 </script>
 </body>
 </html>

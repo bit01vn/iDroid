@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Desktop Entry]
+Type=Application
+Name=iDroid Linux
+Comment=Share Linux location with the iDroid guest when enabled
+Exec=xdg-open http://127.0.0.1:8080
+Icon=mark-location-symbolic
+NoDisplay=true
+Terminal=false

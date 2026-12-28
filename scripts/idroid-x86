@@ -206,6 +206,9 @@ case "${1:-}" in
       --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
       --home-cores --p-cores "$P_CORES" --e-cores "$E_CORES" \
       --p-cores-apps --e-cores-widgets --launch-readahead-ms "$LAUNCH_READAHEAD_MS"
+    if [ -n "${IDROID_SESSION_LOCATION_SOCKET:-}" ]; then
+      set -- "$@" --battery-socket "$IDROID_SESSION_LOCATION_SOCKET"
+    fi
     if [ -n "${IDROID_SESSION_GPU_BUNDLE:-}" ] && [ -d "$IDROID_SESSION_GPU_BUNDLE" ]; then
       set -- "$@" --gpu-bundle "$IDROID_SESSION_GPU_BUNDLE"
     fi

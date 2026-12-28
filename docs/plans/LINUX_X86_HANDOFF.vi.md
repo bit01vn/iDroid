@@ -10,6 +10,28 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Triển khai location: mặc định Linux, có nhập thủ công bên ngoài
+
+Đã viết domain/port/service, adapter GeoClue duy trì D-Bus và transport IDBT/IDLC
+Unix có sẵn. Viewer chọn Linux mặc định hoặc tọa độ WGS84 thủ công, có kết nối
+và dừng. Khởi động ở trạng thái tắt, chỉ đăng ký GeoClue khi bật nguồn Linux.
+Không lưu tọa độ hoặc trả tọa độ trong API trạng thái. Generation loại kết quả
+đến muộn sau khi dừng/đổi nguồn; phép đo cache giữ nguyên timestamp.
+
+Bật tính năng bằng `session start --host-location` với web port khác 0; nối cả
+battery socket của kernel và location socket của viewer loopback. Docker remote
+mặc định không được điều khiển vị trí host. IDBT đầu tiên giữ chính sách pin AC
+mô phỏng hiện tại, không phải số đo pin Linux.
+
+Kiểm tra: **95 test Python Linux x86 qua**, **21 test Python viewer qua**, cả ba
+script browser qua; compileall, cú pháp shell, diff check và CodingPlan audit
+(14 file, không lỗi/cảnh báo) qua. Đã có test đỏ rồi sửa lỗi số nguyên quá lớn
+và lỗi jitter làm timestamp tọa độ cache thay đổi. Người dùng đã cài hai gói
+GeoClue; xác nhận đã cài nhưng AvailableAccuracyLevel vẫn bằng 0. Không tự điền
+vị trí hay gọi dịch vụ định vị ngoài. Root còn thiếu idroid-location. Người dùng
+đã cho phép tạm dừng để deploy/restart; chưa xác nhận CoreLocation trong guest ở
+milestone này. Xem [kế hoạch](linux-host-peripherals.vi.md).
+
 ## Ngoại vi host: chốt nguồn vị trí và thiết kế triển khai
 
 Người dùng chốt lấy vị trí từ dịch vụ hệ thống Linux, có thêm lựa chọn nhập tọa

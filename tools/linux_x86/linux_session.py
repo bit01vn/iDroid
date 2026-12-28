@@ -206,6 +206,11 @@ class LinuxSession:
                        "_session-run", str(root), str(scratch), str(arguments.panel_port),
                        arguments.program]
             environment = dict(os.environ)
+            if getattr(arguments, "host_location", False):
+                environment["IDROID_SESSION_LOCATION_SOCKET"] = str(self.directory / "location.sock")
+                state["host_location"] = True
+            else:
+                environment.pop("IDROID_SESSION_LOCATION_SOCKET", None)
             if arguments.translation_cache_mib is not None:
                 environment["QEMU_TB_SIZE"] = str(arguments.translation_cache_mib)
             state["translation_cache_mib"] = environment.get("QEMU_TB_SIZE", "16")
@@ -262,6 +267,8 @@ class LinuxSession:
                     panel_command = [sys.executable, str(panel), "--panel-host", "127.0.0.1",
                                      "--panel-port", str(arguments.panel_port), "--listen-host", "127.0.0.1",
                                      "--listen-port", str(arguments.web_port)]
+                    if state.get("host_location"):
+                        panel_command += ["--location-socket", environment["IDROID_SESSION_LOCATION_SOCKET"]]
                     native = panel.parent / "libidroid-panel-encoder.so"
                     if native.is_file():
                         panel_command += ["--native-encoder", str(native)]
@@ -295,6 +302,8 @@ def main():
     parser.add_argument("--panel-port", type=int, default=27042)
     parser.add_argument("--web-port", type=int, default=8080)
     parser.add_argument("--program", default="/sbin/launchd")
+    parser.add_argument("--host-location", action="store_true",
+                        help="enable local viewer Linux/manual location controls; sharing starts off")
     parser.add_argument("--translation-cache-mib", type=int,
                         help="QEMU translation cache cap per process in MiB; smaller caches may retranslate more")
     parser.add_argument("--gpu", action="store_true",
@@ -302,6 +311,8 @@ def main():
     parser.add_argument("--surface-ram", type=int, default=256,
                         help="surface RAM size in MiB for gpu-host (default 256)")
     arguments = parser.parse_args()
+    if arguments.host_location and not arguments.web_port:
+        parser.error("--host-location requires a nonzero --web-port")
     if arguments.translation_cache_mib is not None and not 1 <= arguments.translation_cache_mib <= 4294967295:
         parser.error("--translation-cache-mib must be between 1 and 4294967295")
     if not all(0 <= port <= 65535 for port in (arguments.panel_port, arguments.web_port)):
