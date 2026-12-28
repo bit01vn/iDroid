@@ -356,6 +356,8 @@ class SessionLifecycleTest(unittest.TestCase):
         p_idx = args.index("--p-cores")
         self.assertIn("SpringBoard", args[p_idx + 1])
         self.assertIn("backboardd", args[p_idx + 1])
+        self.assertIn("com.apple.WebKit.WebContent", args[p_idx + 1])
+        self.assertIn("com.apple.WebKit.GPU", args[p_idx + 1])
         self.assertIn("--e-cores", args)
         e_idx = args.index("--e-cores")
         self.assertIn("chronod", args[e_idx + 1])
