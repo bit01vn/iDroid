@@ -6,9 +6,48 @@
 > Các mục lịch sử ghi lại trạng thái tại thời điểm thử nghiệm; chúng không phải
 > xác nhận tiến trình hoặc cấu hình hiện đang chạy. Ưu tiên mục mới nhất ở đầu tài liệu.
 
-**Quy ước hiện tại:** cập nhật tài liệu sau mỗi mốc triển khai/kiểm chứng và tạo
-commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
-firmware, ảnh/log guest hoặc build artifacts vào commit.
+**Quy ước hiện tại:** cập nhật gộp cả hai bản tài liệu Anh/Việt ngay trong cùng
+commit feature/fix có `Signed-off-by` (không tách thành commit doc riêng). Không
+đưa firmware, ảnh/log guest hoặc build artifacts vào commit.
+
+## Cache DNS cho Linux & đặt `WebKit.Networking`/`idroid-dns` lên P-core (`90e08ed7`)
+
+- **Chẩn đoán điểm nghẽn**:
+  - Socket TCP/UDP của guest kết nối thẳng ra kernel Linux (không đi qua một
+    cổng proxy TCP duy nhất), nhưng toàn bộ **DNS** đi qua `idroid-dns`
+    (`127.0.0.1:53` / `com.apple.dnssd.service`) → `net.idroid.resolve4` →
+    `resolve4_linux_dns()` → `127.0.0.53:53`.
+  - Trước đây mỗi lần tra cứu DNS trên Linux đều tạo socket và gọi `connect()`
+    thất bại tới `/dev/socket/dnsproxyd` của Android rồi mới rơi về
+    `resolve4_linux_dns()`, và hàm này không có cache nên lặp lại thao tác đọc
+    `network-dns` + gửi UDP tới `127.0.0.53:53` cho cùng một tên miền.
+  - Ngoài ra `com.apple.WebKit.Networking` (xử lý toàn bộ TLS, HTTP/2, QUIC
+    của Safari/WKWebView) và `idroid-dns` vẫn chạy trên `0-19` thay vì P-core
+    `0-11`.
+- **Triển khai (`90e08ed7`)**:
+  - Thêm `kernel/dns_cache.h` (`idroid::dns_cache::Cache`, 64 mục LRU, TTL
+    15 giây, chỉ cache kết quả dương tính) và tích hợp vào `kernel/bsd_net.cpp`.
+    Khóa cache gồm tên miền viết thường + epoch tính từ `mtime`/`size` của
+    `network-dns` (hoặc `/etc/resolv.conf`), đồng thời vẫn kiểm tra
+    `dns_publisher_alive()` để đổi mạng/ngắt mạng làm mất hiệu lực cache ngay.
+  - Kiểm tra `access("/dev/socket/dnsproxyd", F_OK) == 0` trước khi tạo socket
+    `dnsproxyd` trong `resolve4()` để bỏ qua syscall thừa trên Linux.
+  - Thêm `com.apple.WebKit.Networking,idroid-dns` vào `IDROID_P_CORES` trong
+    `scripts/idroid-x86` và cập nhật
+    `tests/host/linux_x86/integration/test_session_lifecycle.py`.
+- **Kiểm chứng & test trực tiếp**:
+  - `tests/host/dnscachetest.cpp` (`g++ -std=c++20 -O2 -Wall -Wextra -Werror`):
+    5/5 PASS.
+  - `./scripts/build-linux-x86.sh`: PASS (14/14 C++20 platform tests, `fwprep`,
+    `ikernel` ARM64 tĩnh, `p0probe`, và **128/128** Python tests).
+  - `python3 scripts/test-linux-network-guest.py`: PASS (`IDROID_GUEST_RESOLVE4_OK`
+    và `IDROID_GUEST_TCP443_OK`).
+  - Phiên live (`ikernel` PID `699548`, `gpu-host` `699540`, `host-audio`
+    `699547`, đang chạy cổng `8080`): xác nhận `idroid-dns` (`699774`),
+    `MobileSafari` (`704849`), và toàn bộ 4 tiến trình `com.apple.WebKit.*`
+    (`704984`, `705172`, `705175`, `705473`) chạy trên **`0-11`**; Safari mở
+    `youtube.com` phát video + hiện biểu tượng loa trong 15 giây
+    (`frames 1788 -> 2320`).
 
 ## Xuất âm thanh guest ra Linux qua PipeWire/ALSA (`87f9214e`)
 

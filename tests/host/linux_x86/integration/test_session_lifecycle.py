@@ -358,6 +358,8 @@ class SessionLifecycleTest(unittest.TestCase):
         self.assertIn("backboardd", args[p_idx + 1])
         self.assertIn("com.apple.WebKit.WebContent", args[p_idx + 1])
         self.assertIn("com.apple.WebKit.GPU", args[p_idx + 1])
+        self.assertIn("com.apple.WebKit.Networking", args[p_idx + 1])
+        self.assertIn("idroid-dns", args[p_idx + 1])
         self.assertIn("--e-cores", args)
         e_idx = args.index("--e-cores")
         self.assertIn("chronod", args[e_idx + 1])

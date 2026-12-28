@@ -42,6 +42,7 @@
 #include "bluetooth_audio.h"
 #include "commpage.h"
 #include "darwin.h"
+#include "dns_cache.h"
 #include "fsevents.h"
 #include "gen/trap_names.inc"
 #include "identity.h"
@@ -5486,18 +5487,41 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
   char dns_path[path::kMax + 32];
   int dlen = snprintf(dns_path, sizeof dns_path, "%s/../network-dns", path::root());
   if (dlen < 0 || static_cast<size_t>(dlen) >= sizeof dns_path) return;
-  if (access(dns_path, F_OK) == 0) {
-    if (dns_publisher_alive()) {
-      if (FILE* f = fopen(dns_path, "r")) {
-        char line[128];
-        while (nservers < 4 && fgets(line, sizeof line, f)) {
-          char ip[96];
-          if (sscanf(line, " %95s", ip) == 1) add_server(ip);
-        }
-        fclose(f);
-      }
-    }
+  uint64_t dns_epoch = 0;
+  struct stat dns_st{};
+  if (stat(dns_path, &dns_st) == 0) {
+    if (!dns_publisher_alive()) return;
+    dns_epoch = (static_cast<uint64_t>(dns_st.st_mtim.tv_sec) << 32) ^
+                static_cast<uint64_t>(dns_st.st_mtim.tv_nsec) ^
+                (static_cast<uint64_t>(dns_st.st_size) << 12) ^ 1ull;
   } else if (errno == ENOENT) {
+    struct stat resolv_st{};
+    if (stat("/etc/resolv.conf", &resolv_st) == 0) {
+      dns_epoch = (static_cast<uint64_t>(resolv_st.st_mtim.tv_sec) << 32) ^
+                  static_cast<uint64_t>(resolv_st.st_mtim.tv_nsec) ^
+                  (static_cast<uint64_t>(resolv_st.st_size) << 12) ^ 2ull;
+    }
+  } else {
+    return;
+  }
+
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  const uint64_t now_ms =
+      static_cast<uint64_t>(ts.tv_sec) * 1000ull + static_cast<uint64_t>(ts.tv_nsec) / 1000000ull;
+  if (dns_epoch && dns_cache::g_cache.lookup(host, name_len, dns_epoch, now_ms, out, cap, len))
+    return;
+
+  if (dns_epoch & 1ull) {
+    if (FILE* f = fopen(dns_path, "r")) {
+      char line[128];
+      while (nservers < 4 && fgets(line, sizeof line, f)) {
+        char ip[96];
+        if (sscanf(line, " %95s", ip) == 1) add_server(ip);
+      }
+      fclose(f);
+    }
+  } else if (dns_epoch & 2ull) {
     if (FILE* f = fopen("/etc/resolv.conf", "r")) {
       char line[256];
       while (nservers < 4 && fgets(line, sizeof line, f)) {
@@ -5603,6 +5627,9 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
       }
       off += rdlen;
     }
+  }
+  if (*len >= 4 && dns_epoch) {
+    dns_cache::g_cache.store(host, name_len, dns_epoch, now_ms, out, *len);
   }
 }
 }  // namespace
@@ -6016,22 +6043,25 @@ Sys resolve4(const uint64_t* a) {
 
   uint8_t stage[256] = {};
   const size_t stage_cap = std::min<size_t>(cap, sizeof stage);
-  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-  if (fd < 0) return Sys::fail(d::err(errno));
-  timeval tv{5, 0};
-  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-  sockaddr_un server{AF_UNIX, "/dev/socket/dnsproxyd"};
   bool used_android_dns = false;
   {
     // DNS resolution can block for seconds on dnsproxyd or UDP nameservers;
     // release constrained workqueue concurrency while waiting on the host.
     threads::BlockingGuard bg;
-    if (connect(fd, reinterpret_cast<sockaddr*>(&server), sizeof server) == 0) {
-      used_android_dns = true;
-      query_dnsproxyd_stream(fd, name, a[5], stage, stage_cap, &out_len);
+    if (access("/dev/socket/dnsproxyd", F_OK) == 0) {
+      int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      if (fd >= 0) {
+        timeval tv{5, 0};
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        sockaddr_un server{AF_UNIX, "/dev/socket/dnsproxyd"};
+        if (connect(fd, reinterpret_cast<sockaddr*>(&server), sizeof server) == 0) {
+          used_android_dns = true;
+          query_dnsproxyd_stream(fd, name, a[5], stage, stage_cap, &out_len);
+        }
+        close(fd);
+      }
     }
-    close(fd);
     // Only an unreachable resolver socket falls back: a connected dnsproxyd that
     // answers nothing (a negative answer, or strict Private DNS refusing plain
     // queries) is Android's answer to respect, not a cue to retry over UDP.

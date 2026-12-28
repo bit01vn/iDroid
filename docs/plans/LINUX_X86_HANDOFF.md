@@ -7,9 +7,50 @@
 > not confirm which processes or configuration are running now. Read the newest
 > entry first.
 
-**Working convention:** update this document after each implementation or
-verification milestone and immediately create a Signed-off-by commit, as requested
-by the user. Never commit firmware, guest images/logs, or build artifacts.
+**Working convention:** update both English and Vietnamese handoff documents
+together inside the same `Signed-off-by` feature/fix commit (do not split docs
+into separate commits). Never commit firmware, guest images/logs, or build
+artifacts.
+
+## Linux DNS fast-path cache & `WebKit.Networking`/`idroid-dns` P-core placement (`90e08ed7`)
+
+- **Bottleneck diagnosis**:
+  - Guest TCP/UDP sockets already connect directly to the Linux kernel
+    (not funneled through a single TCP proxy port), whereas **DNS** goes
+    through `idroid-dns` (`127.0.0.1:53` / `com.apple.dnssd.service`) →
+    `net.idroid.resolve4` → `resolve4_linux_dns()` → `127.0.0.53:53`.
+  - Every lookup on Linux previously allocated and failed a `connect()` to
+    Android's absent `/dev/socket/dnsproxyd` before falling back to
+    `resolve4_linux_dns()`, which had no cache and re-opened `network-dns` +
+    a UDP socket to `127.0.0.53:53` on every repeated hostname.
+  - In addition, `com.apple.WebKit.Networking` (all Safari/WKWebView TLS,
+    HTTP/2, and QUIC processing) and `idroid-dns` were running on `0-19`
+    instead of P-cores `0-11`.
+- **Implementation (`90e08ed7`)**:
+  - Added `kernel/dns_cache.h` (`idroid::dns_cache::Cache`, 64-entry LRU,
+    15 s TTL, positive answers only) and wired it into `kernel/bsd_net.cpp`.
+    Entries are keyed by lowercase hostname + an epoch derived from
+    `network-dns` (or `/etc/resolv.conf`) `mtime`/`size`, while keeping
+    `dns_publisher_alive()` checked so handovers and offline transitions
+    invalidate stale entries immediately.
+  - Guarded `/dev/socket/dnsproxyd` with `access(..., F_OK) == 0` in
+    `resolve4()` to skip the failed Unix socket `connect()` on Linux.
+  - Added `com.apple.WebKit.Networking,idroid-dns` to `IDROID_P_CORES` in
+    `scripts/idroid-x86` and updated
+    `tests/host/linux_x86/integration/test_session_lifecycle.py`.
+- **Verification & live test**:
+  - `tests/host/dnscachetest.cpp` (`g++ -std=c++20 -O2 -Wall -Wextra -Werror`):
+    5/5 PASS.
+  - `./scripts/build-linux-x86.sh`: PASS (14/14 C++20 platform tests, `fwprep`,
+    static ARM64 `ikernel`, `p0probe`, and **128/128** Python tests).
+  - `python3 scripts/test-linux-network-guest.py`: PASS (`IDROID_GUEST_RESOLVE4_OK`
+    and `IDROID_GUEST_TCP443_OK`).
+  - Live session (`ikernel` PID `699548`, `gpu-host` `699540`, `host-audio`
+    `699547`, running on port `8080`): confirmed `idroid-dns` (`699774`),
+    `MobileSafari` (`704849`), and all four `com.apple.WebKit.*` processes
+    (`704984`, `705172`, `705175`, `705473`) on **`0-11`**; Safari loaded
+    `youtube.com` with active video playback + speaker indicator within 15 s
+    (`frames 1788 -> 2320`).
 
 ## Linux host audio output via PipeWire/ALSA (`87f9214e`)
 
