@@ -10,6 +10,37 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Candidate được chọn: mở rộng jump lookup, giữ hành vi TBL gốc
+
+- Tạm hoãn SSSE3 nhiều bảng: có lợi throughput tổng hợp nhưng chưa chứng minh
+  mở app nhanh hơn; lỗi progressd ở runtime mới chưa giải thích được sau một
+  lượt QEMU cũ không lỗi. Khôi phục patch một bảng gốc; giữ test mở rộng và
+  benchmark để điều tra tiếp. Không gọi mức giảm toán tử 33–48% là lợi ích
+  app đang được triển khai.
+- Thêm `qemu-10.2-user-jump-cache.patch`: jump lookup user-mode 4096 → 16384
+  entry, giữ tag/hash/invalidation, default system-mode 4096 và tùy chọn compile
+  `-DTB_JMP_CACHE_BITS=12` cho profile ít RAM. Áp dụng cùng các patch hiện có
+  lên QEMU 10.2.0 trước build.
+- Thêm test tự viết `translated_indirect_dispatch_test.c`, đăng ký runner và
+  cleanup. Checksum indirect call, invalidation khi ghi sau execute, thay
+  MAP_FIXED và fork-private code đều qua baseline/candidate. `--benchmark`
+  xuất timing cold/warm; regression không dùng timing assertion.
+- So riêng với QEMU gốc, 12 lượt xen kẽ mỗi binary, cùng fixture ARM64/host
+  CPU 0: warm median với 64/1024/4096/16384 target thay đổi
+  **-1,0%/+1,1%/+4,0%/-22,7%**. Tập lớn giảm 115,924 → 89,660 ms;
+  ghi đầy đủ tradeoff tập nhỏ. Cold median 16384 target: 50,303 → 50,760 ms,
+  không có lợi cold codegen. Mọi checksum khớp. Cần đo live trước kết luận app.
+- Regression translation còn ba lỗi clone/private-files đã biết; process_vm,
+  DC ZVA, mremap, scanout, TBL và dispatch mới qua. Shell syntax/whitespace,
+  reverse-apply hai patch qua. Thêm guard override cuối cho binary giống byte:
+  `6f0b7f71e6da44a7db7ed34138678f69096f7d6f1e05620932f7920a0cbb1d80`.
+- RAM đối chứng cũ: năm mẫu đầy đủ, median PSS 13.535,51 MiB; mẫu cuối
+  84 process/1579 thread. Cấp phát thêm theo số thread này khoảng 296 MiB.
+  Phải đối chiếu tập process/tuổi boot khi so PSS; chưa nghiệm thu RAM matched.
+- Ở mốc này candidate đã build, chưa deploy. Evidence:
+  `build/performance/jump-cache/`; thử nghiệm gộp TBL trước giữ riêng tại
+  `with-multi-table/`.
+
 ## Profile CPU: lookup translation block là nút thắt mở app đã đo được
 
 - Người dùng chạy profiler sudo chỉ đọc vì agent không nâng quyền qua được

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# QEMU 10.2.0, accel/tcg/tb-jmp-cache.h. Existing GPL-2.0-or-later notices retained.
+# Increase the user-mode lookup cache; -DTB_JMP_CACHE_BITS=12 retains the smaller profile.
+# Invalidation and the system-emulation default are unchanged.
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+index c3a505e..7e743ff 100644
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -12,7 +12,16 @@
+ #include "qemu/rcu.h"
+ #include "exec/cpu-common.h"
+ 
++#ifndef TB_JMP_CACHE_BITS
++#ifdef CONFIG_USER_ONLY
++/* Bound indirect-dispatch hash misses without enlarging the code cache.
++ * The extra 192 KiB per emulated CPU stays local to user-mode translation.
++ */
++#define TB_JMP_CACHE_BITS 14
++#else
+ #define TB_JMP_CACHE_BITS 12
++#endif
++#endif
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+ 
+ /*

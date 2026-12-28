@@ -11,6 +11,42 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Selected translator candidate: larger jump lookup, original TBL behavior
+
+- Deferred the multi-register SSSE3 implementation: it improved synthetic
+  throughput but did not establish faster app opening, and the new-runtime
+  progressd fault remains unexplained after one fault-free old-QEMU control.
+  Restored the original one-table patch; retained expanded correctness tests
+  and benchmark for future investigation. Do not describe the 33–48% operator
+  result as a currently deployed app improvement.
+- Added `qemu-10.2-user-jump-cache.patch`: user-mode jump lookup 4096 → 16384
+  entries, with the original tags/hash/invalidation, system-mode default 4096,
+  and compile override `-DTB_JMP_CACHE_BITS=12` for the smaller memory profile.
+  Apply it to QEMU 10.2.0 alongside the existing patches before building.
+- Added original `translated_indirect_dispatch_test.c` and registered it in
+  the translation runner, including cleanup. Indirect checksums, write-after-
+  execution invalidation, MAP_FIXED replacement, and fork-private code checks
+  pass on both baseline and candidate. `--benchmark` emits cold/warm timings;
+  no timing assertion in regression tests.
+- Final isolated comparison against original QEMU, 12 alternating runs per
+  binary, same ARM64 fixture and host CPU 0: warm medians at 64/1024/4096/
+  16384 targets changed **-1.0%/+1.1%/+4.0%/-22.7%**. The large set improved
+  from 115.924 to 89.660 ms; small-set tradeoffs are retained in the report.
+  Cold medians at 16384 targets: 50.303 → 50.760 ms, no cold-codegen win.
+  Every checksum matches. This motivates a live test, not an app-speed claim.
+- Full translation regression retains the three known clone/private-files
+  failures; process_vm/DC ZVA/mremap/scanout/TBL/new dispatch checks pass.
+  Shell syntax/whitespace and both patch reverse-apply checks pass. The final
+  override guard produced a byte-identical binary:
+  `6f0b7f71e6da44a7db7ed34138678f69096f7d6f1e05620932f7920a0cbb1d80`.
+- Old control memory: five complete samples, median PSS 13,535.51 MiB;
+  last sample 84 processes/1579 threads. Incremental live-thread allocation
+  would be about 296 MiB at that count. Process mix/boot age must accompany
+  any later PSS comparison; a matched RAM-budget pass is not yet established.
+- Candidate is built, not yet deployed at this milestone. Evidence:
+  `build/performance/jump-cache/`; earlier combined-TBL experiment retained
+  separately in `with-multi-table/`.
+
 ## CPU profile: translation-block lookup is a measured launch bottleneck
 
 - The user ran the read-only sudo profiler because this agent cannot elevate
