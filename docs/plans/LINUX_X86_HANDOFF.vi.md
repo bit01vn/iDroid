@@ -10,7 +10,28 @@
 commit feature/fix có `Signed-off-by` (không tách thành commit doc riêng). Không
 đưa firmware, ảnh/log guest hoặc build artifacts vào commit.
 
-## Phân tích ping/loss khi tải nặng & tối ưu stack `iovec` trong `socket_message()`
+## Sửa lỗi mất mạng 50% do trùng bit `dns_epoch` với nanosecond lẻ
+
+- **Nguyên nhân gốc**: Trong `resolve4_linux_dns()` (`kernel/bsd_net.cpp`),
+  `dns_epoch` XOR `st_mtim.tv_nsec` với `1ull` / `2ull` rồi dùng
+  `if (dns_epoch & 1ull)` / `else if (dns_epoch & 2ull)` để chọn đọc
+  `network-dns` hay `/etc/resolv.conf`. Khi `tv_nsec` của file `network-dns`
+  là số lẻ (50% xác suất), bit 0 bị triệt tiêu khiến cả hai nhánh bị bỏ qua,
+  `nservers == 0` và toàn bộ DNS guest bị lỗi (`exit 10` ở
+  `test-linux-network-guest.py`).
+- **Bản sửa (`kernel/bsd_net.cpp`)**: Tách việc chọn nguồn đọc sang
+  `enum class DnsSource { kNone, kNetworkDns, kResolvConf }`, giữ `dns_epoch`
+  chỉ dùng cho invalidation cache.
+- **Kiểm chứng**:
+  - `./scripts/build-linux-x86.sh`: PASS (14/14 C++20 platform tests, `fwprep`,
+    `ikernel` ARM64 tĩnh, `p0probe`, **128/128** Python tests).
+  - `python3 scripts/test-linux-network-guest.py`: **5/5** lượt liên tiếp PASS
+    (`IDROID_GUEST_RESOLVE4_OK` + `IDROID_GUEST_TCP443_OK`).
+  - Đã stage qua `./scripts/idroid-x86 install-runtime` và khởi động lại phiên
+    live (`ikernel` PID `721936`, `gpu-host` `721929`, `host-audio` `721935`,
+    cổng `8080`).
+
+## Phân tích ping/loss khi tải nặng & tối ưu stack `iovec` trong `socket_message()` (`ede63343`)
 
 - **Đối chiếu Speedtest & đường truyền host**:
   - Speedtest trong Safari guest đạt **91.54 Mbps** down / **92.06 Mbps** up,

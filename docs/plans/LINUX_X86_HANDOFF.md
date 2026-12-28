@@ -12,7 +12,28 @@ together inside the same `Signed-off-by` feature/fix commit (do not split docs
 into separate commits). Never commit firmware, guest images/logs, or build
 artifacts.
 
-## Loaded-latency investigation & stack `iovec` fast path in `socket_message()`
+## Fix 50% DNS failure from `dns_epoch` odd-nanosecond bitmask collision
+
+- **Root cause**: In `resolve4_linux_dns()` (`kernel/bsd_net.cpp`), `dns_epoch`
+  XORed `st_mtim.tv_nsec` with `1ull` / `2ull` and then checked
+  `if (dns_epoch & 1ull)` / `else if (dns_epoch & 2ull)` to choose between
+  `network-dns` and `/etc/resolv.conf`. Whenever `network-dns` had an odd
+  `tv_nsec` (50% of runs), bit 0 was cleared and both branches were skipped,
+  leaving `nservers == 0` and failing all guest DNS lookups (`exit 10` in
+  `test-linux-network-guest.py`).
+- **Fix (`kernel/bsd_net.cpp`)**: Replaced the bitmask check with an explicit
+  `enum class DnsSource { kNone, kNetworkDns, kResolvConf }`, keeping `dns_epoch`
+  strictly for cache invalidation.
+- **Verification**:
+  - `./scripts/build-linux-x86.sh`: PASS (14/14 C++20 platform tests, `fwprep`,
+    static ARM64 `ikernel`, `p0probe`, **128/128** Python tests).
+  - `python3 scripts/test-linux-network-guest.py`: **5/5** consecutive runs
+    PASSED (`IDROID_GUEST_RESOLVE4_OK` + `IDROID_GUEST_TCP443_OK`).
+  - Staged via `./scripts/idroid-x86 install-runtime` and restarted live
+    session (`ikernel` PID `721936`, `gpu-host` `721929`, `host-audio`
+    `721935`, running on port `8080`).
+
+## Loaded-latency investigation & stack `iovec` fast path in `socket_message()` (`ede63343`)
 
 - **Speedtest observation & host baseline**:
   - Guest Safari Speedtest reported **91.54 Mbps** down / **92.06 Mbps** up,

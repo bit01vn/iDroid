@@ -5496,16 +5496,20 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
   char dns_path[path::kMax + 32];
   int dlen = snprintf(dns_path, sizeof dns_path, "%s/../network-dns", path::root());
   if (dlen < 0 || static_cast<size_t>(dlen) >= sizeof dns_path) return;
+  enum class DnsSource { kNone, kNetworkDns, kResolvConf };
+  DnsSource dns_source = DnsSource::kNone;
   uint64_t dns_epoch = 0;
   struct stat dns_st{};
   if (stat(dns_path, &dns_st) == 0) {
     if (!dns_publisher_alive()) return;
+    dns_source = DnsSource::kNetworkDns;
     dns_epoch = (static_cast<uint64_t>(dns_st.st_mtim.tv_sec) << 32) ^
                 static_cast<uint64_t>(dns_st.st_mtim.tv_nsec) ^
                 (static_cast<uint64_t>(dns_st.st_size) << 12) ^ 1ull;
   } else if (errno == ENOENT) {
     struct stat resolv_st{};
     if (stat("/etc/resolv.conf", &resolv_st) == 0) {
+      dns_source = DnsSource::kResolvConf;
       dns_epoch = (static_cast<uint64_t>(resolv_st.st_mtim.tv_sec) << 32) ^
                   static_cast<uint64_t>(resolv_st.st_mtim.tv_nsec) ^
                   (static_cast<uint64_t>(resolv_st.st_size) << 12) ^ 2ull;
@@ -5521,7 +5525,7 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
   if (dns_epoch && dns_cache::g_cache.lookup(host, name_len, dns_epoch, now_ms, out, cap, len))
     return;
 
-  if (dns_epoch & 1ull) {
+  if (dns_source == DnsSource::kNetworkDns) {
     if (FILE* f = fopen(dns_path, "r")) {
       char line[128];
       while (nservers < 4 && fgets(line, sizeof line, f)) {
@@ -5530,7 +5534,7 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
       }
       fclose(f);
     }
-  } else if (dns_epoch & 2ull) {
+  } else if (dns_source == DnsSource::kResolvConf) {
     if (FILE* f = fopen("/etc/resolv.conf", "r")) {
       char line[256];
       while (nservers < 4 && fgets(line, sizeof line, f)) {
