@@ -11,6 +11,35 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## CPU profile: translation-block lookup is a measured launch bottleneck
+
+- The user ran the read-only sudo profiler because this agent cannot elevate
+  through host perf restrictions/no_new_privs. Captured Settings main thread
+  580421 on the old-QEMU control (kernel 575005), 20 s, cycles:u at 99 Hz,
+  zero lost samples. Profile/decoded report are ignored in
+  `build/performance/app-launch-review/`; no security setting was changed.
+- Flat samples: QEMU native 70.33%, generated JIT code 23.95%, GLib 3.10%,
+  libc 2.50%. `helper_lookup_tb_ptr` 14.57%, `qht_lookup_custom` 9.72%,
+  `tb_lookup_cmp` 2.93%: **27.22%** in block dispatch/lookup. Code generation
+  also costs time (liveness_pass_1 6.56%, tcg_reg_alloc_op 3.22%,
+  tcg_gen_code 2.40%). This is main-thread sampling, not total-system accounting.
+- The control launch showed no progressd fault in its observation window;
+  that alone neither proves nor excludes a TBL-related regression. Retain the
+  earlier fault as unresolved. Do not use this profiled run as a latency A/B.
+- Next bounded L0 experiment: QEMU's direct per-CPU jump cache has only
+  4096 entries. Test 16384 entries for user-mode translation, preserving tags,
+  atomic publication, hash/invalidation functions, and system-emulation defaults.
+  Translation code cache remains 256 MiB; resolution/watchdogs unchanged.
+  Extra allocation is 192 KiB per emulated thread, about 388 MiB for the
+  observed 2070 guest threads; verify actual memory before keeping it.
+- Files/contracts: new QEMU patch under `tools/linux_x86/patches/`, original
+  synthetic `translated_indirect_dispatch_test.c` under `tests/host/linux_x86/`,
+  registration in `scripts/test-linux-x86-translation.sh`. No guest/Linux link
+  or syscall contract changes. Test matrix: indirect-call checksums, warm/cold
+  timings across target-set sizes, self-modifying code, MAP_FIXED replacement,
+  fork isolation, and the existing translation regression. Benchmark first;
+  retain only with measured benefit and bounded memory cost, then retest apps.
+
 ## First live verification of QEMU TBL/TBX change (`ae2740b1`)
 
 - Installed the new QEMU atomically through `idroid-x86 install-runtime`, passed

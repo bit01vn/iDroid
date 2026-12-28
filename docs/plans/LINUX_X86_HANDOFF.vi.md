@@ -10,6 +10,32 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Profile CPU: lookup translation block là nút thắt mở app đã đo được
+
+- Người dùng chạy profiler sudo chỉ đọc vì agent không nâng quyền qua được
+  hạn chế perf/no_new_privs. Thu main thread Settings 580421 trên QEMU cũ đối
+  chứng (kernel 575005), 20 s, cycles:u ở 99 Hz, không mất mẫu. Profile/report
+  ignored tại `build/performance/app-launch-review/`; không đổi cấu hình bảo mật.
+- Mẫu phẳng: QEMU native 70,33%, mã JIT 23,95%, GLib 3,10%, libc 2,50%.
+  `helper_lookup_tb_ptr` 14,57%, `qht_lookup_custom` 9,72%, `tb_lookup_cmp`
+  2,93%: **27,22%** ở dispatch/lookup block. Sinh mã cũng tốn thời gian:
+  liveness_pass_1 6,56%, tcg_reg_alloc_op 3,22%, tcg_gen_code 2,40%.
+  Đây là mẫu main thread, không phải hạch toán toàn hệ thống.
+- Lượt đối chứng không có lỗi progressd trong cửa sổ quan sát; một lượt chưa
+  chứng minh hoặc loại trừ hồi quy TBL. Giữ lỗi trước ở trạng thái chưa rõ.
+  Không dùng lượt có profiler làm A/B latency.
+- Thử nghiệm L0 tiếp theo có giới hạn: direct jump cache QEMU hiện chỉ 4096
+  entry mỗi CPU. Thử 16384 cho user-mode, giữ tag, atomic publication,
+  hash/invalidation và default system emulation. Code cache dịch vẫn 256 MiB;
+  giữ nguyên độ phân giải/watchdog. Phần cấp phát thêm 192 KiB mỗi thread
+  giả lập, khoảng 388 MiB với 2070 thread guest đã đếm; cần đo RAM thực tế.
+- File/hợp đồng: patch QEMU mới tại `tools/linux_x86/patches/`, test tổng hợp
+  tự viết `translated_indirect_dispatch_test.c` tại `tests/host/linux_x86/`,
+  đăng ký trong `scripts/test-linux-x86-translation.sh`. Không đổi link/syscall.
+  Ma trận: checksum indirect call, timing warm/cold theo số target, self-modify
+  code, thay MAP_FIXED, fork isolation, regression translation hiện có.
+  Benchmark trước, chỉ giữ nếu có lợi đo được và RAM trong giới hạn, rồi đo app.
+
 ## Kiểm tra live đầu tiên cho QEMU TBL/TBX (`ae2740b1`)
 
 - Cài QEMU mới nguyên tử qua `idroid-x86 install-runtime`, Mach-O smoke qua,
