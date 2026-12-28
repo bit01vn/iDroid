@@ -11,6 +11,37 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Deployed post-merge GPU runtime (`libreims_vgpu.so` cache `2719` + `gpu-host` shm RPC) and full reboot
+
+- Built the merged upstream+Linux GPU stack incrementally offline from
+  `build/sync-main/src/{reims-vgpu,metal2vulkan}` (`reims-vgpu` at `9ddba41`
+  with `pool_add_fd`, `metal2vulkan` at `2c6ba9e` with cache version **2719**,
+  hot render-record manifest/preload, and bounded in-memory translation cache)
+  using the private `nightly-2026-11-03` toolchain and `build/gpu-sysroot`.
+- Rebuilt `gpu-host` with `./scripts/build-linux-gpu-host.sh` under default GCC
+  `-Wall -Wextra -Werror` (clean after `56e7f868`'s `kernel/gpu_shm_rpc.h` fix),
+  staged `gpu-host`, `reims-vgpu-compile`, and `libreims_vgpu.so` into
+  `~/.local/share/idroid-x86/runtime/{bin,lib}`, ran `./scripts/idroid-x86 install-runtime`,
+  and rebooted the entire live GPU session (`ikernel` PID `549389`, `gpu-host`
+  PID `549387`, NVIDIA ICD, `GPU-host P-cores: 0-11`, 256 MiB cache/surface RAM,
+  1488×2266, `cpp` encoder, live on `http://127.0.0.1:8080`).
+- **Live verification**:
+  - Confirmed **10 active Shared-Memory SPSC GPU RPC mappings**
+    (`/memfd:idroid-gpu-rpc`) in `/proc/549387/maps`, eliminating `AF_UNIX`
+    socket round-trips for ordered GPU commands.
+  - Confirmed clean Home & app rendering (`dropped_frames=0`, no corruption) on
+    this first boot after cache bump to `2719`:
+    - **Files** (`553775`, `0-11`): first-change `203.1 ms`, settled `12.45 s`
+      (`119` frames, `med_encode=4.21 ms`, `med_queue=0.057 ms`).
+    - **Notes / MobileNotes** (`554253`, `0-11`): first-change `203.7 ms`,
+      settled `13.20 s` (`97` frames; first-time shader translation on cache
+      `2719`); `StocksWidget`/`WorldClockWidget` stayed on `12-19`.
+    - **Files (warm)**: first-change `203.1 ms`, settled `3.38 s` (`75` frames).
+- **Note**: First boot on cache `2719` rebuilds shader/render-record caches;
+  subsequent launches/reboots benefit from persisted cache `2719` and preload.
+  Cold launch time remains dominated by per-process `qemu-aarch64` cold JIT
+  translation.
+
 ## General widget E-core placement (`--e-cores-widgets`) and launch readahead window (`--launch-readahead-ms`) (`21ed18c1`)
 
 - **General background widget/poster/intents E-core placement (`--e-cores-widgets`)**:

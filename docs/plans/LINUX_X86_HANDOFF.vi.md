@@ -10,6 +10,38 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Triển khai GPU runtime sau merge (`libreims_vgpu.so` cache `2719` + `gpu-host` shm RPC) và reboot toàn bộ
+
+- Đã build incremental offline toàn bộ GPU stack sau merge từ
+  `build/sync-main/src/{reims-vgpu,metal2vulkan}` (`reims-vgpu` tại `9ddba41` có
+  `pool_add_fd`, `metal2vulkan` tại `2c6ba9e` với cache version **2719**, preload
+  hot render-record manifest và cache dịch mã giới hạn trong RAM) bằng toolchain
+  riêng `nightly-2026-11-03` và `build/gpu-sysroot`.
+- Đã build lại `gpu-host` qua `./scripts/build-linux-gpu-host.sh` với GCC mặc
+  định `-Wall -Wextra -Werror` (sạch hoàn toàn sau bản sửa `kernel/gpu_shm_rpc.h`
+  ở `56e7f868`), stage `gpu-host`, `reims-vgpu-compile` và `libreims_vgpu.so`
+  vào `~/.local/share/idroid-x86/runtime/{bin,lib}`, chạy
+  `./scripts/idroid-x86 install-runtime`, và reboot toàn bộ phiên GPU live
+  (`ikernel` PID `549389`, `gpu-host` PID `549387`, NVIDIA ICD,
+  `GPU-host P-cores: 0-11`, cache/surface RAM 256 MiB, 1488×2266, encoder `cpp`,
+  đang chạy tại `http://127.0.0.1:8080`).
+- **Kiểm chứng trực tiếp**:
+  - Xác nhận **10 kênh Shared-Memory SPSC GPU RPC** (`/memfd:idroid-gpu-rpc`)
+    đang hoạt động trong `/proc/549387/maps`, thay thế round-trip socket `AF_UNIX`
+    cho lệnh GPU có thứ tự.
+  - Xác nhận Home và ứng dụng render sạch (`dropped_frames=0`, không lỗi hình)
+    ở lượt boot đầu tiên sau khi nâng cache lên `2719`:
+    - **Files** (`553775`, `0-11`): đổi frame đầu `203.1 ms`, ổn định `12.45 s`
+      (`119` frames, `med_encode=4.21 ms`, `med_queue=0.057 ms`).
+    - **Notes / MobileNotes** (`554253`, `0-11`): đổi frame đầu `203.7 ms`,
+      ổn định `13.20 s` (`97` frames; bao gồm dịch shader lần đầu cho cache
+      `2719`); `StocksWidget`/`WorldClockWidget` giữ trên `12-19`.
+    - **Files (warm)**: đổi frame đầu `203.1 ms`, ổn định `3.38 s` (`75` frames).
+- **Ghi chú**: Lượt boot đầu tiên trên cache `2719` tạo mới cache shader/render
+  record; các lần mở app/reboot sau sẽ hưởng lợi từ cache `2719` và preload đã
+  lưu. Thời gian cold launch hiện vẫn bị chi phối chính bởi dịch JIT lần đầu của
+  `qemu-aarch64` trên từng tiến trình.
+
 ## Đặt E-core tổng quát cho widget (`--e-cores-widgets`) và cửa sổ readahead mở app (`--launch-readahead-ms`) (`21ed18c1`)
 
 - **Đặt toàn bộ `.appex` widget/poster/intents lên E-core (`--e-cores-widgets`)**:
