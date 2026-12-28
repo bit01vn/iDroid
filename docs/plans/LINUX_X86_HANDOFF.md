@@ -11,6 +11,41 @@
 verification milestone and immediately create a Signed-off-by commit, as requested
 by the user. Never commit firmware, guest images/logs, or build artifacts.
 
+## Current work summary — cache-line fix deployed, Google CAPTCHA blocks final acceptance
+
+- **Delivered:** right sidebar, automatic Linux network/DNS inheritance, and the
+  original isolated guest DNS/TCP443 probe. Existing network/browser limitations
+  remain documented in their historical entries below.
+- **Fix implemented:** `acc706bb` aligns QEMU user-mode max I/D cache lines to
+  64 bytes, matching ikernel's Cache64 commpage. The permanent original regression
+  demonstrates stale translated code before the change and correct execution
+  afterward for both file-backed and mremap RW/RX aliases. This proves the
+  substrate mismatch/fix; full Safari acceptance is a separate gate.
+- **Verified:** all four new JIT regression variants passed; the original Mach-O
+  smoke and guest DNS/TCP443 probe passed; all 123 Linux Python tests passed.
+  Full translation regression retains its three previously known clone/file-table
+  failures; the other checks, including the new regression, pass. No blanket
+  all-tests-pass claim.
+- **Live runtime:** kernel 650036 / GPU-host 650032; actual process binary hash
+  matches `055e43220ac49fe2f03652546d8384050faa4c24f94a19f850ea99658b357671`.
+  NVIDIA, 256 MiB cache, cpp encoder, 1488×2266 and Linux networking retained.
+- **Guest observation:** Safari restored a search challenge; opening the normal
+  Google favorite also left a Google CAPTCHA visible. The fixed boot has zero
+  logged WebContent fault/breakpoint records, zero WebContent lifecycle failure
+  records and zero WebKit termination records during the observed window (over
+  three minutes after opening Safari). This does not establish normal Google
+  content/reload stability, because the challenge blocks that acceptance.
+  Temporary keyboard input needed calibration; incomplete addresses were not
+  submitted. No CAPTCHA was completed or bypassed. No user IP/search details are
+  committed; screenshots/logs remain ignored under build/webkit-review/.
+- **Remaining:** the user completes the challenge in the normal guest browser;
+  then repeat Google loads/reloads, inspect new faults and verify a simple-page
+  control. The separate RW-only alias-flush limitation, widget watchdogs,
+  physical Wi-Fi handover and sustained smoothness are still open.
+- **Commits:** investigation `e3093de9`, requested summary `8e5f0a44`, fix
+  `acc706bb`, all Signed-off-by. Automated guest input has stopped. The newest
+  entries supersede earlier pre-fix checkpoints below.
+
 ## Latest implementation — JIT cache geometry fixed; Google retest in progress
 
 Added the permanent original translated_jit_cacheline_test.c regression. Before

@@ -56,3 +56,13 @@ Behavior references, read for interface understanding only; no Apple code is
 copied into the implementation:
 [ARM64 cache maintenance in WebKit](https://github.com/WebKit/WebKit/blob/main/Source/JavaScriptCore/assembler/ARM64Assembler.h),
 [Darwin cache-control implementation](https://github.com/apple-oss-distributions/libplatform/blob/main/src/cachecontrol/arm64/cache.s).
+
+## Observed result
+
+The fixed-stride regression was RED on both backing modes and both runtime
+controls passed. After the patch all four passed with I=D=64. Mach-O/network
+smokes and 123 Linux Python tests passed; three known unrelated translation-suite
+failures remain. The fixed guest was booted and its actual binary hash verified.
+No new WebContent fault/assert/termination was logged over the observed Safari
+window, but Google is showing CAPTCHA, so normal Google content/reload acceptance
+is pending a human completing the challenge. Do not claim full site stability.

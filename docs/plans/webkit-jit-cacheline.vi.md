@@ -47,3 +47,12 @@ compiler, chạy thật và kiểm patch. Binary, metadata cache và ảnh chỉ
 bị ignore. Chỉ đọc tham khảo hành vi, không chép mã Apple:
 [WebKit ARM64 cache maintenance](https://github.com/WebKit/WebKit/blob/main/Source/JavaScriptCore/assembler/ARM64Assembler.h),
 [Darwin cache control](https://github.com/apple-oss-distributions/libplatform/blob/main/src/cachecontrol/arm64/cache.s).
+
+## Kết quả quan sát
+
+Regression bước cố định RED ở cả hai backing; hai đối chứng runtime qua. Sau
+patch cả bốn qua với I=D=64. Smoke Mach-O/network và 123 test Python Linux qua;
+còn ba lỗi translation nền không liên quan. Đã boot guest và đối chiếu hash
+binary thực. Không thấy fault/assert/termination WebContent mới trong cửa sổ
+Safari được quan sát, nhưng Google hiện CAPTCHA nên chưa nghiệm thu nội dung/
+reload bình thường. Cần người dùng hoàn tất challenge; chưa chốt ổn định toàn site.

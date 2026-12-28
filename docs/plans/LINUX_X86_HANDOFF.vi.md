@@ -10,6 +10,37 @@
 commit có Signed-off-by ngay sau mốc đó theo yêu cầu người dùng. Không đưa
 firmware, ảnh/log guest hoặc build artifacts vào commit.
 
+## Tóm tắt công việc hiện tại — đã deploy fix cache line, CAPTCHA chặn nghiệm thu Google
+
+- **Đã bàn giao:** sidebar phải, kế thừa mạng/DNS Linux và probe DNS/TCP443 guest
+  độc lập. Những giới hạn mạng/browser đã biết vẫn nằm ở lịch sử bên dưới.
+- **Đã sửa:** `acc706bb` đồng bộ I/D cache line QEMU user-mode max về 64 byte,
+  khớp commpage Cache64. Regression tự viết chứng minh chạy mã dịch cũ trước
+  sửa và chạy đúng sau sửa với cả alias file-backed lẫn mremap RW/RX. Đây là
+  bằng chứng sửa substrate; nghiệm thu Safari đầy đủ là cổng riêng.
+- **Đã kiểm:** cả bốn biến thể JIT mới qua; smoke Mach-O và probe DNS/TCP443 guest
+  qua; toàn bộ 123 test Python Linux qua. Full translation vẫn còn ba lỗi nền
+  clone/file-table đã biết; các phần còn lại, gồm regression mới, qua. Không
+  tuyên bố toàn bộ mọi test đều qua.
+- **Runtime thật:** kernel 650036 / GPU-host 650032; hash binary process khớp
+  `055e43220ac49fe2f03652546d8384050faa4c24f94a19f850ea99658b357671`.
+  Giữ NVIDIA, cache 256 MiB, encoder cpp, 1488×2266 và mạng Linux.
+- **Quan sát guest:** Safari khôi phục một trang challenge; mở favorite Google
+  bình thường vẫn thấy CAPTCHA Google. Boot mới có 0 bản ghi fault/breakpoint
+  WebContent, 0 bản ghi lỗi vòng đời WebContent và 0 termination WebKit trong
+  khoảng quan sát hơn 3 phút sau khi mở Safari. Chưa thể coi đây là xác nhận
+  nội dung Google bình thường/reload ổn định vì CAPTCHA đang chặn nghiệm thu.
+  Input bàn phím tạm cần hiệu chỉnh; không submit địa chỉ gõ chưa đúng. Không
+  hoàn tất hoặc vượt CAPTCHA. Không commit IP/lịch sử tìm kiếm; ảnh/log chỉ ở
+  build/webkit-review/ bị ignore.
+- **Còn lại:** người dùng hoàn tất challenge trong browser guest bình thường,
+  sau đó đo tải/reload Google lặp lại, kiểm fault mới và trang đơn giản đối
+  chứng. Giới hạn flush chỉ qua alias RW, watchdog widget, đổi Wi-Fi vật lý và
+  độ mượt lâu dài vẫn còn mở.
+- **Commit:** điều tra `e3093de9`, bản tóm tắt được yêu cầu `8e5f0a44`, bản sửa
+  `acc706bb`, đều có Signed-off-by. Đã dừng input tự động. Mục mới nhất thay thế
+  trạng thái trước sửa được lưu ở các checkpoint lịch sử bên dưới.
+
 ## Triển khai mới nhất — đã sửa hình học cache JIT; đang đo lại Google
 
 Đã thêm regression tự viết translated_jit_cacheline_test.c. Trước khi sửa code
