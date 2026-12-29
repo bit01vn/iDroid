@@ -1,5 +1,25 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P2a identified independent frame collection (2026-12-29)
+
+Metrics now expose process stream identity, connection generation and the
+generation of each frame publication. Coverage/sample keys use those fields
+with frame sequence, keeping reconnects and duplicate timestamps separate.
+Panel history collection runs independently of procfs sampling with a bounded
+join, explicit exceptions/shutdown failure and client-thread CPU/poll costs.
+Coverage also retains cumulative per-connection pending-encode-drop snapshots;
+window-relative drop totals remain unknown without an exact-start baseline.
+Disconnected, unavailable, empty-window and observed states are distinct.
+
+Luna's 11 sequence tests, three window tests and 16 bridge tests passed; root
+reran the 14 collector/window tests. Passive startup smoke is under
+`build/performance/p2a-live-smoke/`: all 11 polls connected, no failures,
+no in-window publications, no reported pending drops, collector CPU 29.16 ms
+and total poll wall time 40.01 ms. These are boot-time functional observations,
+not an idle A/B or latency result. Global/window-boundary publication coverage
+and camera/display acceptance are not established by this change. Main procfs
+sampling can still delay CLI exit; it no longer stalls frame polling.
+
 ## Guest loss during acceptance preparation (2026-12-29)
 
 Host-visible checks found original principal guest PID 272391 gone, GPU-host

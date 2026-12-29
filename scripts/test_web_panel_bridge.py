@@ -122,7 +122,12 @@ class PanelBridgeIntegration(unittest.TestCase):
                           return_value="cpp"):
             status = json.loads(self.request("/api/status")[1])
             metrics = self.bridge.metrics_snapshot()
+            http_metrics = json.loads(self.request("/api/metrics")[1])
         self.assertEqual(metrics["encoder"], status["encoder"])
+        self.assertTrue(metrics["stream_id"])
+        self.assertEqual(metrics["connection_generation"], self.bridge._connection_gen)
+        self.assertEqual(http_metrics["stream_id"], metrics["stream_id"])
+        self.assertEqual(http_metrics["connection_generation"], metrics["connection_generation"])
 
     def test_metrics_separate_encode_queue_wait_from_encode_work(self):
         bridge = panel.PanelBridge("unused", 0)
@@ -140,7 +145,10 @@ class PanelBridgeIntegration(unittest.TestCase):
         bridge.encoder = OneFrameEncoder()
         with patch.object(time, "monotonic_ns", side_effect=[3_000_000, 8_000_000, 9_000_000]):
             bridge._encode_loop()
-        frame = bridge.metrics_snapshot()["recent_frames"][0]
+        metrics = bridge.metrics_snapshot()
+        frame = metrics["recent_frames"][0]
+        self.assertEqual(frame["connection_generation"], 1)
+        self.assertEqual(metrics["stream_id"], bridge.stream_id)
         self.assertEqual(frame["queue_ms"], 2.0)
         self.assertEqual(frame["encode_ms"], 5.0)
         self.assertEqual(frame["receive_to_encode_done_ms"], 7.0)

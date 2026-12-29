@@ -9,6 +9,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -35,43 +36,89 @@ class PanelFrameSequenceCoverage:
     def __init__(self) -> None:
         self.epochs: list[dict] = []
         self.current: dict | None = None
+        self.identified_epochs: dict[tuple[str, int], dict] = {}
         self.poll_count = 0
         self.failed_polls = 0
+        self.connected_polls = 0
+        self.disconnected_polls = 0
+        self.unknown_connection_polls = 0
         self.unsequenced_frames = 0
         self.unbounded_timestamp_frames = 0
+        self.pending_encode_drops: dict[tuple[str, int], dict] = {}
+        self.unattributed_drop_snapshot_max: int | None = None
 
-    def note_poll(self, failed: bool = False) -> None:
+    def note_poll(self, failed: bool = False, connected: bool | None = None) -> None:
         self.poll_count += 1
         self.failed_polls += int(failed)
+        self.connected_polls += int(connected is True)
+        self.disconnected_polls += int(connected is False)
+        self.unknown_connection_polls += int(connected is None)
 
-    def _new_epoch(self, reason: str | None) -> None:
-        self.current = {"seen": {}, "last": None, "reset_reason": reason}
-        self.epochs.append(self.current)
+    def note_drops(self, identity: tuple[str, int] | None, count: int | None) -> None:
+        if count is None or count < 0:
+            return
+        if identity is None:
+            self.unattributed_drop_snapshot_max = max(
+                count, self.unattributed_drop_snapshot_max or 0
+            )
+            return
+        record = self.pending_encode_drops.get(identity)
+        if record is None:
+            self.pending_encode_drops[identity] = {
+                "first_poll_cumulative": count, "last_poll_cumulative": count,
+                "max_cumulative": count, "counter_reset_observed": False,
+            }
+            return
+        if count < record["last_poll_cumulative"]:
+            record["counter_reset_observed"] = True
+        record["last_poll_cumulative"] = count
+        record["max_cumulative"] = max(record["max_cumulative"], count)
 
-    def observe(self, frames: tuple[tuple[int | None, int | None], ...]) -> None:
-        for sequence, stamp in frames:
+    def _new_epoch(self, reason: str | None,
+                   identity: tuple[str, int] | None = None) -> dict:
+        epoch = {"seen": {}, "last": None, "reset_reason": reason, "identity": identity}
+        self.epochs.append(epoch)
+        self.current = epoch
+        return epoch
+
+    def observe(self, frames: tuple[tuple[str | None, int | None,
+                                           int | None, int | None], ...]) -> None:
+        for stream_id, generation, sequence, stamp in frames:
             if sequence is None or sequence <= 0:
                 self.unsequenced_frames += 1
                 continue
             if stamp is None:
                 self.unbounded_timestamp_frames += 1
                 continue
-            if self.current is None:
-                self._new_epoch(None)
-            seen_stamp = self.current["seen"].get(sequence)
+            identity = (stream_id, generation) if stream_id and generation is not None else None
+            if identity is not None:
+                epoch = self.identified_epochs.get(identity)
+                if epoch is None:
+                    reason = "connection_identity_changed" if self.identified_epochs else None
+                    epoch = self._new_epoch(reason, identity)
+                    self.identified_epochs[identity] = epoch
+            else:
+                if self.current is None or self.current["identity"] is not None:
+                    reason = "stream_identity_unavailable" if self.epochs else None
+                    self.current = self._new_epoch(reason)
+                epoch = self.current
+            seen_stamp = epoch["seen"].get(sequence)
             if seen_stamp is not None:
                 if seen_stamp == stamp:
                     continue
-                self._new_epoch("sequence_reused_with_different_timestamp")
-            elif self.current["last"] is not None and sequence < self.current["last"]:
-                self._new_epoch("sequence_counter_decreased_without_stream_identity")
-            self.current["seen"][sequence] = stamp
-            self.current["last"] = sequence
+                epoch["sequence_anomaly"] = "sequence_reused_with_different_timestamp"
+            elif epoch["last"] is not None and sequence < epoch["last"]:
+                if identity is None:
+                    epoch = self._new_epoch("sequence_counter_decreased_without_stream_identity")
+                else:
+                    epoch["sequence_anomaly"] = "sequence_decreased_within_connection_identity"
+            epoch["seen"][sequence] = stamp
+            epoch["last"] = max(sequence, epoch["last"] or 0)
 
     def report(self) -> dict:
         epochs = []
         all_missing = []
-        observed = span_total = resets = 0
+        observed = span_total = 0
         for epoch_number, epoch in enumerate(self.epochs, 1):
             seqs = sorted(epoch["seen"])
             if not seqs:
@@ -81,27 +128,72 @@ class PanelFrameSequenceCoverage:
             span = seqs[-1] - seqs[0] + 1
             observed += len(seqs)
             span_total += span
-            resets += int(epoch["reset_reason"] is not None)
             all_missing.extend(missing)
-            epochs.append({"epoch": epoch_number, "reset_reason": epoch["reset_reason"],
+            epochs.append({"epoch": epoch_number, "identity": epoch["identity"],
+                           "reset_reason": epoch["reset_reason"],
                            "first_frame": seqs[0], "last_frame": seqs[-1],
                            "observed_frames": len(seqs), "sequence_span_frames": span,
-                           "missing_sequence_count": span - len(seqs), "missing_ranges": missing})
-        status = ("observed_with_resets" if resets else "observed") if observed else (
-            "sequence_or_window_unknown" if self.unsequenced_frames or self.unbounded_timestamp_frames
-            else "no_evidence")
+                           "missing_sequence_count": span - len(seqs), "missing_ranges": missing,
+                           "sequence_anomaly": epoch.get("sequence_anomaly")})
+        identities = {epoch["identity"] for epoch in self.epochs if epoch["identity"] is not None}
+        unknown_epochs = sum(epoch["identity"] is None for epoch in self.epochs)
+        reset_reasons = [epoch["reset_reason"] for epoch in self.epochs
+                         if epoch["reset_reason"] is not None]
+        counter_resets = sum(reason.startswith("sequence_counter_decreased")
+                             for reason in reset_reasons)
+        if observed:
+            if self.disconnected_polls:
+                status = "observed_with_disconnect"
+            elif unknown_epochs:
+                status = "observed_with_partial_identity"
+            elif len(identities) > 1:
+                status = "observed_multiple_connections"
+            elif reset_reasons:
+                status = "observed_with_resets"
+            else:
+                status = "observed"
+        elif self.unsequenced_frames or self.unbounded_timestamp_frames:
+            status = "sequence_or_window_unknown"
+        elif self.failed_polls == self.poll_count and self.poll_count:
+            status = "metrics_unavailable"
+        elif self.disconnected_polls == self.poll_count and self.poll_count:
+            status = "panel_disconnected"
+        elif self.disconnected_polls:
+            status = "partial_disconnect_no_sequences"
+        elif self.failed_polls:
+            status = "partial_poll_failure_no_sequences"
+        elif self.poll_count:
+            status = "empty_window"
+        else:
+            status = "no_evidence"
         return {
             "schema": "panel_frame_sequence_coverage.v1", "status": status,
-            "identity": "unavailable: /api/metrics has no connection or stream identifier",
+            "identity": "stream_id + per-frame connection_generation when present",
             "interpretation": "Missing ranges are unobserved publication sequences; cause is unknown.",
             "coverage_scope": "internal sequence spans only; initial/final window coverage is unknown",
             "global_coverage_percent": None,
-            "cross_reset_coverage": "unknown" if resets else "stream identity unavailable",
+            "cross_connection_coverage": "unknown" if len(identities) > 1 else "not measured",
+            "connection_epochs": len(identities),
+            "unknown_identity_epochs": unknown_epochs,
             "poll_count": self.poll_count, "failed_polls": self.failed_polls,
+            "connected_polls": self.connected_polls,
+            "disconnected_polls": self.disconnected_polls,
+            "unknown_connection_polls": self.unknown_connection_polls,
+            "pending_encode_drops_window_relative": (
+                "unknown: no counter baseline was recorded exactly at window start"),
+            "pending_encode_drops": [
+                {"stream_id": identity[0], "connection_generation": identity[1], **record,
+                 "observed_delta_since_first_poll": (
+                     record["last_poll_cumulative"] - record["first_poll_cumulative"]
+                     if not record["counter_reset_observed"] else None)}
+                for identity, record in self.pending_encode_drops.items()
+            ],
+            "unattributed_drop_snapshot_max": self.unattributed_drop_snapshot_max,
             "unsequenced_frames": self.unsequenced_frames,
             "unbounded_timestamp_frames": self.unbounded_timestamp_frames,
-            "counter_resets": resets,
-            "reset_reasons": [e["reset_reason"] for e in self.epochs if e["reset_reason"]],
+            "counter_resets": counter_resets,
+            "connection_epoch_changes": max(0, len(identities) - 1),
+            "reset_reasons": reset_reasons,
             "observed_frames": observed, "sequence_span_frames": span_total,
             "missing_sequence_count": span_total - observed, "missing_ranges": all_missing,
             "coverage_percent_within_observed_spans": (
@@ -119,9 +211,14 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
         self._timeout_seconds = timeout_seconds
         self._start_ns = start_ns
         self._end_ns = end_ns
-        self.last_frame_observations: tuple[tuple[int | None, int | None], ...] = ()
-        self.last_sample_keys: tuple[tuple[int | None, int, str], ...] = ()
+        self.last_frame_observations: tuple[tuple[str | None, int | None,
+                                                  int | None, int | None], ...] = ()
+        self.last_sample_keys: tuple[tuple[str | None, int | None,
+                                           int | None, int, str], ...] = ()
         self.last_poll_failed = False
+        self.last_panel_connected: bool | None = None
+        self.last_drop_identity: tuple[str, int] | None = None
+        self.last_dropped_frames: int | None = None
 
     def collect_samples(self, run: str, scenario: str) -> tuple[PerformanceSample, ...]:
         now_ns = time.monotonic_ns()
@@ -139,6 +236,9 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
             self.last_frame_observations = ()
             self.last_sample_keys = ()
             self.last_poll_failed = True
+            self.last_panel_connected = None
+            self.last_drop_identity = None
+            self.last_dropped_frames = None
             return (
                 PerformanceSample(
                     run=run,
@@ -153,9 +253,24 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
             )
 
         samples: list[PerformanceSample] = []
-        sample_keys: list[tuple[int | None, int, str]] = []
-        frame_observations: list[tuple[int | None, int | None]] = []
+        sample_keys: list[tuple[str | None, int | None, int | None, int, str]] = []
+        frame_observations: list[tuple[str | None, int | None, int | None, int | None]] = []
         recent = payload.get("recent_frames") or ()
+        stream_id = payload.get("stream_id")
+        if not isinstance(stream_id, str) or not stream_id:
+            stream_id = None
+        connected = payload.get("connected")
+        self.last_panel_connected = connected if isinstance(connected, bool) else None
+        try:
+            current_generation = int(payload["connection_generation"])
+        except (KeyError, TypeError, ValueError):
+            current_generation = None
+        self.last_drop_identity = ((stream_id, current_generation)
+                                   if stream_id and current_generation is not None else None)
+        try:
+            self.last_dropped_frames = int(payload["dropped_frames"])
+        except (KeyError, TypeError, ValueError):
+            self.last_dropped_frames = None
         for item in recent:
             raw_stamp = item.get("monotonic_ns")
             stamp = int(raw_stamp) if raw_stamp is not None else now_ns
@@ -165,9 +280,14 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
                 sequence = int(item["frame"])
             except (KeyError, TypeError, ValueError):
                 sequence = None
-            frame_observations.append((sequence, int(raw_stamp) if raw_stamp is not None else None))
+            try:
+                generation = int(item["connection_generation"])
+            except (KeyError, TypeError, ValueError):
+                generation = None
+            frame_stamp = int(raw_stamp) if raw_stamp is not None else None
+            frame_observations.append((stream_id, generation, sequence, frame_stamp))
             if "recv_ms" in item:
-                sample_keys.append((sequence, stamp, "panel_recv_ms"))
+                sample_keys.append((stream_id, generation, sequence, stamp, "panel_recv_ms"))
                 samples.append(
                     PerformanceSample(
                         run=run,
@@ -180,7 +300,7 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
                     )
                 )
             if "encode_ms" in item:
-                sample_keys.append((sequence, stamp, "panel_encode_ms"))
+                sample_keys.append((stream_id, generation, sequence, stamp, "panel_encode_ms"))
                 samples.append(
                     PerformanceSample(
                         run=run,
@@ -194,7 +314,7 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
                 )
             if ("frame_interval_ms" in item and
                     stamp - int(float(item["frame_interval_ms"]) * 1_000_000) >= self._start_ns):
-                sample_keys.append((sequence, stamp, "frame_interval_ms"))
+                sample_keys.append((stream_id, generation, sequence, stamp, "frame_interval_ms"))
                 samples.append(
                     PerformanceSample(
                         run=run,
@@ -210,6 +330,78 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
         self.last_sample_keys = tuple(sample_keys)
         self.last_poll_failed = False
         return tuple(samples)
+
+
+class PanelFrameCollector(threading.Thread):
+    """Poll frame history independently of slower process/resource sampling."""
+
+    def __init__(self, source: WebPanelMetricsSampleSource, run: str, scenario: str,
+                 interval_seconds: float, end_ns: int) -> None:
+        super().__init__(name="panel-frame-collector", daemon=True)
+        self.source = source
+        self.run_id = run
+        self.scenario = scenario
+        self.interval_seconds = interval_seconds
+        self.end_ns = end_ns
+        self.coverage = PanelFrameSequenceCoverage()
+        self.samples: dict[tuple, PerformanceSample] = {}
+        self.missing: list[PerformanceSample] = []
+        self.completed = False
+        self.cpu_ms: float | None = None
+        self.poll_wall_ms_total = 0.0
+        self.poll_wall_ms_max = 0.0
+        self.errors: list[str] = []
+        self.last_poll_completed_ns: int | None = None
+        self.final_history_poll_attempted = False
+
+    def _poll(self) -> None:
+        wall_start = time.perf_counter_ns()
+        try:
+            samples = self.source.collect_samples(self.run_id, self.scenario)
+            self.coverage.note_poll(getattr(self.source, "last_poll_failed", False),
+                                    getattr(self.source, "last_panel_connected", None))
+            self.coverage.note_drops(getattr(self.source, "last_drop_identity", None),
+                                     getattr(self.source, "last_dropped_frames", None))
+            self.coverage.observe(getattr(self.source, "last_frame_observations", ()))
+            sample_keys = getattr(self.source, "last_sample_keys", tuple(
+                (None, None, None, sample.monotonic_ns, sample.metric) for sample in samples
+            ))
+            for key, sample in zip(sample_keys, samples):
+                if sample.value is not None:
+                    self.samples[key] = sample
+            self.missing.extend(sample for sample in samples if sample.value is None)
+        except Exception as error:
+            self.coverage.note_poll(True)
+            self.errors.append(f"{type(error).__name__}: {error}")
+            self.missing.append(PerformanceSample(
+                run=self.run_id, scenario=self.scenario, source="web_panel",
+                monotonic_ns=self.end_ns, metric="panel_encode_ms", value=None, unit="ms",
+                missing_reason="panel_frame_collector_poll_exception",
+            ))
+        finally:
+            elapsed_ms = (time.perf_counter_ns() - wall_start) / 1_000_000
+            self.poll_wall_ms_total += elapsed_ms
+            self.poll_wall_ms_max = max(self.poll_wall_ms_max, elapsed_ms)
+            self.last_poll_completed_ns = time.monotonic_ns()
+
+    def run(self) -> None:
+        cpu_start = time.thread_time_ns()
+        try:
+            while time.monotonic_ns() < self.end_ns:
+                self._poll()
+                now_ns = time.monotonic_ns()
+                if now_ns >= self.end_ns:
+                    break
+                time.sleep(min(self.interval_seconds,
+                               max(0.0, (self.end_ns - now_ns) / 1_000_000_000)))
+            # A poll that completes after the deadline already fetched the final
+            # bounded history. Otherwise take one final snapshot now.
+            if self.last_poll_completed_ns is None or self.last_poll_completed_ns <= self.end_ns:
+                self.final_history_poll_attempted = True
+                self._poll()
+        finally:
+            self.cpu_ms = (time.thread_time_ns() - cpu_start) / 1_000_000
+            self.completed = True
 
 
 class CompositePerformanceSampleSource(PerformanceSampleSource):
@@ -237,15 +429,16 @@ def main() -> int:
 
     proc_source = LinuxProcessSampleSource()
     all_samples: list[PerformanceSample] = []
-    panel_samples: dict[tuple[int | None, int, str], PerformanceSample] = {}
-    panel_missing: list[PerformanceSample] = []
-    panel_coverage = PanelFrameSequenceCoverage()
     start_ns = time.monotonic_ns()
     end_ns = start_ns + int(max(0.0, arguments.duration) * 1_000_000_000)
     panel_source = WebPanelMetricsSampleSource(
         arguments.panel_url, start_ns=start_ns, end_ns=end_ns
     )
     interval_seconds = max(0.1, arguments.interval)
+    panel_collector = PanelFrameCollector(
+        panel_source, arguments.run, arguments.scenario, interval_seconds, end_ns
+    )
+    panel_collector.start()
     while time.monotonic_ns() < end_ns:
         resource_samples = proc_source.collect_samples(arguments.run, arguments.scenario)
         resource_done_ns = time.monotonic_ns()
@@ -270,36 +463,47 @@ def main() -> int:
                 sample for sample in resource_samples
                 if start_ns <= sample.monotonic_ns <= end_ns
             )
-        if time.monotonic_ns() >= end_ns:
-            break
-        collected = panel_source.collect_samples(arguments.run, arguments.scenario)
-        panel_coverage.note_poll(getattr(panel_source, "last_poll_failed", False))
-        panel_coverage.observe(getattr(panel_source, "last_frame_observations", ()))
-        sample_keys = getattr(panel_source, "last_sample_keys", tuple(
-            (None, sample.monotonic_ns, sample.metric) for sample in collected
-        ))
-        for key, sample in zip(sample_keys, collected):
-            if sample.value is not None:
-                panel_samples[key] = sample
-        panel_missing.extend(sample for sample in collected if sample.value is None)
         now_ns = time.monotonic_ns()
         if now_ns >= end_ns:
             break
         time.sleep(min(interval_seconds, max(0.0, (end_ns - now_ns) / 1_000_000_000)))
-    # The final history fetch may finish later, but only frame timestamps inside
-    # the fixed run window are accepted by the source.
-    collected = panel_source.collect_samples(arguments.run, arguments.scenario)
-    panel_coverage.note_poll(getattr(panel_source, "last_poll_failed", False))
-    panel_coverage.observe(getattr(panel_source, "last_frame_observations", ()))
-    sample_keys = getattr(panel_source, "last_sample_keys", tuple(
-        (None, sample.monotonic_ns, sample.metric) for sample in collected
-    ))
-    for key, sample in zip(sample_keys, collected):
-        if sample.value is not None:
-            panel_samples[key] = sample
-    panel_missing.extend(sample for sample in collected if sample.value is None)
-    all_samples.extend(panel_samples.values())
-    all_samples.extend(panel_missing)
+    panel_collector.join(timeout=2.0)
+    collector_completed = not panel_collector.is_alive() and panel_collector.completed
+    if collector_completed:
+        all_samples.extend(panel_collector.samples.values())
+        all_samples.extend(panel_collector.missing)
+        coverage_payload = panel_collector.coverage.report()
+    else:
+        coverage_payload = PanelFrameSequenceCoverage().report()
+        coverage_payload["status"] = "collector_shutdown_timeout"
+        all_samples.append(PerformanceSample(
+            run=arguments.run,
+            scenario=arguments.scenario,
+            source="web_panel",
+            monotonic_ns=end_ns,
+            metric="panel_encode_ms",
+            value=None,
+            unit="ms",
+            missing_reason="panel_frame_collector_shutdown_timeout",
+        ))
+    coverage_payload.update({
+        "collector_completed": collector_completed,
+        "collector_thread_cpu_ms": panel_collector.cpu_ms if collector_completed else None,
+        "collector_thread_cpu_scope": "measurement process frame collector thread; excludes panel server",
+        "collector_poll_wall_ms_total": (
+            panel_collector.poll_wall_ms_total if collector_completed else None),
+        "collector_poll_wall_ms_max": (
+            panel_collector.poll_wall_ms_max if collector_completed else None),
+        "collector_shutdown_timeout_ms": 2000,
+        "collector_errors": panel_collector.errors if collector_completed else None,
+        "final_history_poll_attempted": (
+            panel_collector.final_history_poll_attempted if collector_completed else None),
+        "resource_sampling": (
+            "procfs remains synchronous and can delay CLI completion; frame collection runs independently"
+        ),
+    })
+    if collector_completed and panel_collector.errors:
+        coverage_payload["status"] = "collector_error"
 
     summaries = SummarizePerformanceRun.summarize(all_samples)
     out_dir = Path(arguments.out_dir) / arguments.run
@@ -309,7 +513,6 @@ def main() -> int:
             fh.write(json.dumps(asdict(sample)) + "\n")
     summary_payload = [asdict(item) for item in summaries]
     (out_dir / "summary.json").write_text(json.dumps(summary_payload, indent=2), encoding="utf-8")
-    coverage_payload = panel_coverage.report()
     (out_dir / "coverage.json").write_text(json.dumps(coverage_payload, indent=2), encoding="utf-8")
 
     for item in summaries:

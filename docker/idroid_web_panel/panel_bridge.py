@@ -121,6 +121,7 @@ class PanelBridge:
                     entry: dict[str, float | int] = {
                         "monotonic_ns": done_ns,
                         "frame": self.frames,
+                        "connection_generation": conn_gen,
                         "recv_ms": recv_ms,
                         "encode_ms": (done_ns - encode_start_ns) / 1_000_000.0,
                         "queue_ms": (encode_start_ns - received_ns) / 1_000_000.0,
@@ -193,15 +194,16 @@ class PanelBridge:
 
     def metrics_snapshot(self) -> dict:
         with self._encode_cond:
-            dropped = self.dropped_frames
-        with self.lock:
-            return {
-                "connected": self.connected,
-                "frames": self.frames,
-                "dropped_frames": dropped,
-                "encoder": self.encoder.backend,
-                "recent_frames": list(self._frame_metrics),
-            }
+            with self.lock:
+                return {
+                    "connected": self.connected,
+                    "stream_id": self.stream_id,
+                    "connection_generation": self._connection_gen,
+                    "frames": self.frames,
+                    "dropped_frames": self.dropped_frames,
+                    "encoder": self.encoder.backend,
+                    "recent_frames": list(self._frame_metrics),
+                }
 
     def send_raw(self, data: bytes) -> bool:
         with self.lock:

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -41,9 +42,12 @@ class PerformanceWindowTest(unittest.TestCase):
         start_ns = 100
         deadline_ns = start_ns + 1_000_000_000
         clock = [start_ns]
+        panel_polled = threading.Event()
 
         class SlowProcSource:
             def collect_samples(self, run, scenario):
+                if not panel_polled.wait(0.25):
+                    raise AssertionError("frame collector was blocked behind procfs")
                 clock[0] = deadline_ns + 10
                 return (PerformanceSample(
                     run=run, scenario=scenario, source="procfs", monotonic_ns=start_ns,
@@ -52,11 +56,14 @@ class PerformanceWindowTest(unittest.TestCase):
 
         class FixedPanelSource:
             last_bounds = None
+            calls = 0
 
             def __init__(self, panel_url, start_ns, end_ns):
                 type(self).last_bounds = (start_ns, end_ns)
 
             def collect_samples(self, run, scenario):
+                type(self).calls += 1
+                panel_polled.set()
                 return ()
 
         with tempfile.TemporaryDirectory() as output_dir, \
@@ -68,8 +75,13 @@ class PerformanceWindowTest(unittest.TestCase):
             self.assertEqual(measure_linux_x86.main(), 0)
             samples = [json.loads(line) for line in
                        (Path(output_dir) / "bounded" / "samples.jsonl").read_text().splitlines()]
+            coverage = json.loads((Path(output_dir) / "bounded" / "coverage.json").read_text())
 
         self.assertEqual(FixedPanelSource.last_bounds, (start_ns, deadline_ns))
+        self.assertGreaterEqual(FixedPanelSource.calls, 1)
+        self.assertTrue(coverage["collector_completed"])
+        self.assertIsNotNone(coverage["collector_thread_cpu_ms"])
+        self.assertGreaterEqual(coverage["collector_poll_wall_ms_total"], 0.0)
         self.assertEqual(len(samples), 1)
         self.assertIsNone(samples[0]["value"])
         self.assertEqual(samples[0]["missing_reason"], "sample_completed_after_window")
