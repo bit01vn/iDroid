@@ -327,3 +327,25 @@ Signed-off-by: iDroid Contributors <dev@idroid.run>
      const char *bg = getenv("IDROID_QEMU_BG_TB_MIB");
      if (!bg || !*bg || !name || !*name) {
          return;
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -1618,9 +1618,18 @@
+     CPUARMState *env = &cpu->env;
+     Error *local_err = NULL;
+ 
+-#if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
++#if defined(CONFIG_TCG)
++#if !defined(CONFIG_USER_ONLY)
+     /* Use pc-relative instructions in system-mode */
+     tcg_cflags_set(cs, CF_PCREL);
++#else
++    {
++        const char *multi = getenv("IDROID_QEMU_SHARED_TB_MULTI");
++        if (multi && !strcmp(multi, "1")) {
++            tcg_cflags_set(cs, CF_PCREL);
++        }
++    }
++#endif
+ #endif
+ 
+     /* If we needed to query the host kernel for the CPU features

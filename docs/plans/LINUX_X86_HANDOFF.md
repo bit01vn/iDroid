@@ -1,5 +1,23 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## `CF_PCREL` user-mode & per-app `PR_SET_NAME` routing for `shared-tb-multi` (2026-12-30)
+
+- **Implementation:**
+  1. Enabled `CF_PCREL` in `target/arm/cpu.c` when `IDROID_QEMU_SHARED_TB_MULTI=1`
+     so generated user-mode AArch64 TBs are PC-relative and safely shareable
+     across ASLR slides (`state.cflags & CF_PCREL` -> `key->pc = norm.image_offset`).
+  2. Added `idroid_switch_multi_store()` / `idroid_app_store` in
+     `accel/tcg/idroid-shared-tb.c` (via `idroid_apply_process_tb_cap` on
+     `prctl(PR_SET_NAME)`), routing UI apps (`Preferences`, `MobileSafari`,
+     `Files`, `WidgetRenderer_Default`, etc.) to `app_<name>.tb` while keeping
+     background daemons in `shared_core.tb` (preventing 13 GiB daemon TB
+     duplication) and falling back to `shared_core.tb` for `dyld_shared_cache` hits.
+- **Verification:**
+  - `python3 -m unittest tests/host/linux_x86/integration/test_multi_file_tb_cache.py`: **4/4 PASS** (`0.311 s`)
+  - `python3 scripts/test-qemu-precache-experimental.py build/host-kernel-tools/qemu-shared-multi-run/build/qemu-aarch64`: **PASS** (`precache_smc_fork_threads: "pass"`)
+  - Live `--gpu --shared-tb-multi` Boot 1 (`124 MiB` `shared_core.tb`) -> Boot 2
+    (`168 MiB` `shared_core.tb`, `backboardd` `connected: true`, `0` `signal 11`).
+
 ## `shared-tb-multi` `SIGSEGV` (`signal 11`) RCA & `CF_PCREL` guard (2026-12-30)
 
 - **Root Cause:** In `tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch`,
