@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Measure live iPadOS transitions, app launch latency, and sampled host resource usage (not input-to-glass latency)."""
 import argparse
+from dataclasses import asdict
 import io
 import json
 import math
@@ -11,7 +12,8 @@ import subprocess
 import time
 import urllib.request
 from PIL import Image
-from scene_recognition import frame_diff_rms
+from process_identity import classify_role_transitions, snapshot_roles
+from scene_recognition import ScenarioSpec, frame_diff_rms
 import measure_panel_swipes as swipe_probe
 
 
@@ -207,7 +209,93 @@ def summarize_swipes(swipes: list[dict]) -> dict:
     }
 
 
-def main():
+def default_p1c_scenarios() -> list[ScenarioSpec]:
+    """Return default P1c scenario specifications with normalized coordinates."""
+    return [
+        ScenarioSpec(
+            name="home_ab",
+            start_scene="home_page1",
+            target_scene="home_page2",
+            action_kind="swipe",
+            action_payload={"x1": 0.80, "y1": 0.50, "x2": 0.20, "y2": 0.50, "duration_ms": 200},
+        ),
+        ScenarioSpec(
+            name="home_ba",
+            start_scene="home_page2",
+            target_scene="home_page1",
+            action_kind="swipe",
+            action_payload={"x1": 0.20, "y1": 0.50, "x2": 0.80, "y2": 0.50, "duration_ms": 200},
+        ),
+        ScenarioSpec(
+            name="settings_scroll",
+            start_scene="settings_top",
+            target_scene="settings_scrolled",
+            action_kind="swipe",
+            action_payload={
+                "x1": 0.50,
+                "y1": 0.75,
+                "x2": 0.50,
+                "y2": 0.25,
+                "duration_ms": 250,
+                "unavailable_reason": "no verified settings reference images",
+            },
+            crop_box=(0.25, 0.15, 0.95, 0.85),
+        ),
+        ScenarioSpec(
+            name="files_recents",
+            start_scene="files_browse",
+            target_scene="files_recents",
+            action_kind="tap",
+            action_payload={
+                "x": 0.12,
+                "y": 0.22,
+                "unavailable_reason": "no verified files reference images",
+            },
+            crop_box=(0.20, 0.15, 0.95, 0.85),
+        ),
+        ScenarioSpec(
+            name="switcher_toggle",
+            start_scene="home_page1",
+            target_scene="app_switcher",
+            action_kind="swipe",
+            action_payload={
+                "x1": 0.50,
+                "y1": 0.98,
+                "x2": 0.50,
+                "y2": 0.55,
+                "duration_ms": 300,
+                "unavailable_reason": "no verified switcher reference images",
+            },
+            crop_box=(0.10, 0.20, 0.90, 0.80),
+        ),
+    ]
+
+
+def _find_role_pids(proc_root: Path = Path("/proc")) -> dict[str, int | None]:
+    """Discover PIDs for key iDroid host roles under proc_root."""
+    roles: dict[str, int | None] = {"ikernel": None, "gpu_host": None, "panel_bridge": None}
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return roles
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            cmdline = (proc_root / entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if b"ikernel" in cmdline and roles["ikernel"] is None:
+            roles["ikernel"] = pid
+        elif b"gpu-host" in cmdline and roles["gpu_host"] is None:
+            roles["gpu_host"] = pid
+        elif b"web-panel.py" in cmdline and roles["panel_bridge"] is None:
+            roles["panel_bridge"] = pid
+    return roles
+
+
+def main(process_snapshotter=snapshot_roles):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--panel-url", default="http://127.0.0.1:8080")
     parser.add_argument("--state-dir", type=Path, default=Path("/tmp/idroid-x86-session"))
@@ -228,6 +316,8 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     journal = args.output.with_suffix(args.output.suffix + '.trials.jsonl')
     # Keep each attempt on disk before the probe can dispatch the next action.
+    role_pids = _find_role_pids()
+    identity_before = process_snapshotter(role_pids)
     with swipe_probe.open_journal(journal) as file:
         write = swipe_probe.journal_writer(file)
         resources_idle = collect_process_resources(args.state_dir)
@@ -237,11 +327,16 @@ def main():
                                  record_intent=lambda intent: write(
                                      {'record_type': 'armed', 'schema_version': 4, 'reference_set': metadata, **intent}))
         resources_active = collect_process_resources(args.state_dir)
+    identity_after = process_snapshotter(role_pids)
+    process_transition = classify_role_transitions(identity_before, identity_after)
     swipes = result['swipes']
     report = {
         'schema_version': 4, 'reference_set': metadata, 'trial_journal': str(journal),
         'open_settings_app': None,
         'settings_unavailable_reason': 'no verified reference or interactivity probe',
+        'process_identity_before': {role: asdict(ident) for role, ident in identity_before.items()},
+        'process_identity_after': {role: asdict(ident) for role, ident in identity_after.items()},
+        'process_transition': process_transition,
         'swipes': swipes, 'swipes_summary': {
             'count': len(swipes), 'confirmed_scene_count': sum(x['outcome'] == 'confirmed' for x in swipes),
             'interactive_verified_count': 0,

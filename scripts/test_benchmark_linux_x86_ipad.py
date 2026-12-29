@@ -9,6 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
 import benchmark_linux_x86_ipad as benchmark
+from process_identity import ProcessIdentity
+from scene_recognition import ScenarioSpec, classify, crop_image
 
 
 class BenchmarkTest(unittest.TestCase):
@@ -80,6 +82,46 @@ class BenchmarkTest(unittest.TestCase):
         self.assertIsNone(result['first_change_ms'])
         self.assertFalse(result['destination_verified'])
         self.assertNotIn('settle_ms', result)
+
+    def test_crop_box_and_scenario_spec(self):
+        img = Image.new('RGB', (100, 100), 'black')
+        cropped = crop_image(img, crop_box=(0.2, 0.2, 0.8, 0.8))
+        self.assertEqual(cropped.size, (96, 32))
+        ref_a = crop_image(Image.new('RGB', (100, 100), 'black'), crop_box=(0.2, 0.2, 0.8, 0.8))
+        ref_b = crop_image(Image.new('RGB', (100, 100), 'white'), crop_box=(0.2, 0.2, 0.8, 0.8))
+        self.assertEqual(classify(cropped, [ref_a, ref_b], crop_box=(0.2, 0.2, 0.8, 0.8)), 0)
+
+        scenarios = benchmark.default_p1c_scenarios()
+        names = [s.name for s in scenarios]
+        self.assertEqual(names, ['home_ab', 'home_ba', 'settings_scroll', 'files_recents', 'switcher_toggle'])
+        self.assertTrue(all(isinstance(s, ScenarioSpec) for s in scenarios))
+        self.assertIn('unavailable_reason', scenarios[2].action_payload)
+
+    def test_process_identity_recorded_in_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            a, b, output = root / 'a.png', root / 'b.png', root / 'report.json'
+            Image.new('RGB', (120, 120), 'black').save(a)
+            Image.new('RGB', (120, 120), 'white').save(b)
+            trial = {'iteration': 0, 'outcome': 'confirmed', 'interactive_verified': False}
+            before_snap = {'ikernel': ProcessIdentity(10, '100', '/bin/ikernel', 'boot1', 'ok')}
+            after_snap = {'ikernel': ProcessIdentity(10, '100', '/bin/ikernel', 'boot1', 'ok')}
+            args = ['benchmark', '--reference-page1', str(a), '--reference-page2', str(b),
+                    '--output', str(output), '--swipes', '1']
+            with patch.object(sys, 'argv', args), \
+                 patch.object(benchmark.swipe_probe, 'run', return_value={
+                     'swipes': [trial], 'frames': [], 'metrics_errors': [],
+                     'metrics_available': False, 'metrics_coverage': 'unknown',
+                 }), \
+                 patch.object(benchmark, 'collect_process_resources', return_value={}), \
+                 patch('builtins.print'):
+                benchmark.main(process_snapshotter=lambda _pids, _idx=[0]: (
+                    before_snap if _idx.__setitem__(0, _idx[0] + 1) or _idx[0] == 1 else after_snap
+                ))
+            report = json.loads(output.read_text())
+            self.assertEqual(report['process_transition'], {'ikernel': 'resumed'})
+            self.assertEqual(report['process_identity_before']['ikernel']['pid'], 10)
+            self.assertEqual(report['process_identity_after']['ikernel']['status'], 'ok')
 
 
 if __name__ == '__main__':

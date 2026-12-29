@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from PIL import ImageChops, ImageStat
 
 
-def crop_image(image):
+def crop_image(image, crop_box: tuple[float, float, float, float] = (0.10, 0.58, 0.90, 0.80)):
     image = image.convert("RGB")
     width, height = image.size
-    return image.crop((int(width * .10), int(height * .58),
-                       int(width * .90), int(height * .80))).resize((96, 32))
+    left, top, right, bottom = crop_box
+    return image.crop((int(width * left), int(height * top),
+                       int(width * right), int(height * bottom))).resize((96, 32))
 
 
 def distance(left, right):
@@ -23,13 +24,34 @@ def frame_diff_rms(a, b):
     return sum(rms) / len(rms)
 
 
-def classify(frame, references, threshold=20, margin=6):
+def classify(
+    frame,
+    references,
+    threshold=20,
+    margin=6,
+    crop_box: tuple[float, float, float, float] = (0.10, 0.58, 0.90, 0.80),
+):
+    del crop_box
     values = [distance(frame, reference) for reference in references]
     if len(values) < 2:
         raise ValueError("at least two references are required")
     ranked = sorted(range(len(values)), key=values.__getitem__)
     winner, runner_up = ranked[:2]
     return winner if values[winner] < threshold and values[winner] + margin < values[runner_up] else None
+
+
+@dataclass(frozen=True)
+class ScenarioSpec:
+    """Declarative specification for a scene transition benchmark scenario."""
+
+    name: str
+    start_scene: str
+    target_scene: str
+    action_kind: str
+    action_payload: dict
+    crop_box: tuple[float, float, float, float] = (0.10, 0.58, 0.90, 0.80)
+    threshold: float = 20.0
+    margin: float = 6.0
 
 
 @dataclass(frozen=True)
