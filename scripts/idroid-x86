@@ -151,6 +151,11 @@ cmd_session_lifecycle() {
         export IDROID_SESSION_PANEL="$RUNTIME_DIR/bin/web-panel.py"
       fi
       ;;
+    *)
+      if [ -z "${IDROID_PANEL_NATIVE_ENCODER:-}" ] && [ -f "$ROOT/build/panel-native/libidroid-panel-encoder.so" ]; then
+        export IDROID_PANEL_NATIVE_ENCODER="$ROOT/build/panel-native/libidroid-panel-encoder.so"
+      fi
+      ;;
   esac
   export IDROID_SESSION_TRANSLATOR="$TRANSLATOR"
   export IDROID_SESSION_IKERNEL="$IKERNEL"

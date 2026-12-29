@@ -13,6 +13,10 @@ guest session manual swipes visibly reached both Home pages, but the automated
 two-frame confirmation failed because the old panel lacked identity headers.
 The session was restarted to verify the updated panel; guest boot and the live
 two-frame test must be checked after Home is ready.
+The source panel defaults to Pillow unless configured; native startup now
+supplies the built C++ encoder when present and honors an explicit override.
+The first restarted session predates this encoder adjustment and reports
+Pillow, so it must not be used as a C++-encoder performance control.
 
 The same session subsequently reached the Vietnamese Home screen: visual
 inspection confirmed Home and the panel reported 136 frames. The earlier
