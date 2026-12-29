@@ -211,8 +211,8 @@ case "${1:-}" in
     SCRATCH_ARG="$2"
     PANEL_PORT_ARG="$3"
     PROGRAM_ARG="$4"
-    P_CORES="${IDROID_P_CORES:-SpringBoard,backboardd,chronod,WidgetRenderer_Default,com.apple.WebKit.WebContent,com.apple.WebKit.GPU,com.apple.WebKit.Networking,idroid-dns}"
-    E_CORES="${IDROID_E_CORES:-PhotosFileProvider,mediaanalysisd,photoanalysisd,duetexpertd,knowledge-agent,assistantd,suggestd,searchpartyuseragent,corespeechd,cloudd,bird,homed,BiomeAgent,triald,spotlightknowledged,mds,mds_stores}"
+    P_CORES="${IDROID_P_CORES:-SpringBoard,backboardd,com.apple.WebKit.WebContent,com.apple.WebKit.GPU,com.apple.WebKit.Networking,idroid-dns}"
+    E_CORES="${IDROID_E_CORES:-PhotosFileProvider,mediaanalysisd,photoanalysisd,duetexpertd,knowledge-agent,assistantd,suggestd,searchpartyuseragent,corespeechd,cloudd,bird,homed,BiomeAgent,triald,spotlightknowledged,mds,mds_stores,mobiletimerd,identityservicesd,trustd}"
     LAUNCH_READAHEAD_MS="${IDROID_LAUNCH_READAHEAD_MS:-15000}"
     set -- "$TRANSLATOR" -cpu max,pauth=off -tb-size "${QEMU_TB_SIZE:-16}" "$IKERNEL" \
       --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
