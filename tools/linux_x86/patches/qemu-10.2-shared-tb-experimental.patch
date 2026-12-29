@@ -83,10 +83,10 @@ index 7c20d9d..9bb9032 100644
  
 diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
 new file mode 100644
-index 0000000..ccfff03
+index 0000000..0c0b66d
 --- /dev/null
 +++ b/accel/tcg/idroid-shared-tb.c
-@@ -0,0 +1,381 @@
+@@ -0,0 +1,405 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "qemu/osdep.h"
 +#include "qemu/target-info.h"
@@ -136,10 +136,27 @@ index 0000000..ccfff03
 +    off_t page;
 +    void *addr;
 +};
-+#define IDROID_MAX_MAPPED_PAGES 4096u
-+#define IDROID_PAGE_HASH_SIZE 8192u
++#define IDROID_MAX_MAPPED_PAGES 8192u
++#define IDROID_PAGE_HASH_SIZE 16384u
 +static struct IdroidMappedPage idroid_mapped_pages[IDROID_MAX_MAPPED_PAGES];
 +static int32_t idroid_page_hash[IDROID_PAGE_HASH_SIZE];
++static uint64_t idroid_stat_prehit;
++static uint64_t idroid_stat_prepublish;
++static uint64_t idroid_stat_translate;
++
++static void __attribute__((destructor)) idroid_shared_summary(void)
++{
++    if (!idroid_shared_trace) {
++        return;
++    }
++    unsigned long long prehit = __atomic_load_n(&idroid_stat_prehit, __ATOMIC_RELAXED);
++    unsigned long long prepublish = __atomic_load_n(&idroid_stat_prepublish, __ATOMIC_RELAXED);
++    unsigned long long translate = __atomic_load_n(&idroid_stat_translate, __ATOMIC_RELAXED);
++    if (prehit || prepublish || translate) {
++        fprintf(stderr, "idroid-shared-tb summary prehit=%llu prepublish=%llu translate=%llu\n",
++                prehit, prepublish, translate);
++    }
++}
 +
 +static unsigned idroid_page_hash_index(off_t page)
 +{
@@ -244,7 +261,7 @@ index 0000000..ccfff03
 +            if (sum) g_checksum_free(sum);
 +            if (idroid_identity_ok) {
 +                idroid_page_hash_reset();
-+                idroid_external_base = mmap(NULL, 4096u * 4096u, PROT_NONE,
++                idroid_external_base = mmap(NULL, IDROID_MAX_MAPPED_PAGES * 4096u, PROT_NONE,
 +                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 +                if (idroid_external_base == MAP_FAILED) {
 +                    idroid_external_base = NULL;
@@ -368,7 +385,10 @@ index 0000000..ccfff03
 +    tb->jmp_reset_offset[0] = tb->jmp_reset_offset[1] = TB_JMP_OFFSET_INVALID;
 +    tb->jmp_insn_offset[0] = tb->jmp_insn_offset[1] = TB_JMP_OFFSET_INVALID;
 +    *code_size = meta.code_size; *search_size = meta.search_size;
-+    if (report && idroid_shared_trace) fprintf(stderr, "idroid-shared-tb prehit pc=%" PRIx64 "\n", state.pc);
++    if (report) {
++        __atomic_add_fetch(&idroid_stat_prehit, 1, __ATOMIC_RELAXED);
++        if (idroid_shared_trace) fprintf(stderr, "idroid-shared-tb prehit pc=%" PRIx64 "\n", state.pc);
++    }
 +    return true;
 +}
 +bool idroid_preload_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
@@ -386,8 +406,11 @@ index 0000000..ccfff03
 +void idroid_note_translate(uint64_t pc)
 +{
 +    static __thread unsigned logged;
-+    if (idroid_shared_trace && idroid_precache && logged++ < 1024)
-+        fprintf(stderr, "idroid-shared-tb translate pc=%" PRIx64 "\n", pc);
++    if (idroid_precache) {
++        __atomic_add_fetch(&idroid_stat_translate, 1, __ATOMIC_RELAXED);
++        if (idroid_shared_trace && logged++ < 1024)
++            fprintf(stderr, "idroid-shared-tb translate pc=%" PRIx64 "\n", pc);
++    }
 +}
 +void idroid_pre_record(TCGTBCPUState state, TranslationBlock *tb,
 +                       void *guest, void *generated, int code_size, int search_size)
@@ -404,6 +427,7 @@ index 0000000..ccfff03
 +    idroid_pre_checksum(data, total, &meta, meta.checksum);
 +    memcpy(data + total, &meta, sizeof meta);
 +    if (!shared_tb_intern(&idroid_store, &key, sizeof key, data, total + sizeof meta, &offset, &reused)) {
++        __atomic_add_fetch(&idroid_stat_prepublish, 1, __ATOMIC_RELAXED);
 +        if (idroid_shared_trace) fprintf(stderr, "idroid-shared-tb prepublish\n");
 +        int code, search;
 +        (void)idroid_pre_map_tb(state, tb, guest, generated, &code, &search, false);
@@ -413,7 +437,7 @@ index 0000000..ccfff03
 +{
 +    pthread_mutex_lock(&idroid_map_lock);
 +    unsigned count = __atomic_load_n(&idroid_external_count, __ATOMIC_RELAXED);
-+    if (count && mmap(idroid_external_base, 4096u * 4096u, PROT_NONE,
++    if (count && mmap(idroid_external_base, IDROID_MAX_MAPPED_PAGES * 4096u, PROT_NONE,
 +                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) abort();
 +    idroid_page_hash_reset();
 +    __atomic_store_n(&idroid_external_count, 0, __ATOMIC_RELEASE);

@@ -24,13 +24,21 @@ class TranslationCacheSizingTest(unittest.TestCase):
         with patch.object(Path, "read_text", read_text):
             self.assertEqual(default_translation_cache_mib(), 16)
 
+        def medium_memory(path):
+            if str(path) == "/proc/meminfo":
+                return "MemTotal:       33554432 kB\n"
+            return str(16 * 1024**3)
+
+        with patch.object(Path, "read_text", medium_memory):
+            self.assertEqual(default_translation_cache_mib(), 64)
+
         def ample_memory(path):
             if str(path) == "/proc/meminfo":
                 return "MemTotal:       33554432 kB\n"
             return "max"
 
         with patch.object(Path, "read_text", ample_memory):
-            self.assertEqual(default_translation_cache_mib(), 64)
+            self.assertEqual(default_translation_cache_mib(), 128)
 
 
 class SessionLifecycleTest(unittest.TestCase):
@@ -60,6 +68,19 @@ class SessionLifecycleTest(unittest.TestCase):
 
     def start(self):
         return self.command("session", "start", "--root", str(self.root), "--web-port", "0")
+
+    def test_frame_trace_is_opt_in_and_forwarded(self):
+        arguments = self.directory / "kernel-arguments"
+        self.translator.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > "
+                                   + shlex.quote(str(arguments)) + "\nexec sleep 60\n")
+        self.environment["IDROID_SESSION_TRACE_TIMELINE"] = "1"
+        self.assertEqual(self.start().returncode, 0)
+        self.assertNotIn("--log\ntimeline\n", arguments.read_text())
+        self.assertEqual(self.command("session", "stop").returncode, 0)
+        result = self.command("session", "start", "--root", str(self.root),
+                              "--web-port", "0", "--trace-timeline")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--log\ntimeline\n", arguments.read_text())
 
     def test_unowned_pid_is_not_running_or_killed(self):
         unrelated = subprocess.Popen(["sleep", "60"])

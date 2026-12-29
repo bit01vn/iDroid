@@ -27,7 +27,7 @@ from tools.linux_x86.infrastructure.adapters.filesystem_vulkan_icd_manifest_cata
 
 
 def default_translation_cache_mib() -> int:
-    """Use 64 MiB only when the host and its cgroup can hold many guest processes."""
+    """Size the TCG cache to what the host and its cgroup can hold across guests."""
     limits = []
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
@@ -42,7 +42,14 @@ def default_translation_cache_mib() -> int:
             limits.append(int(value))
     except (OSError, ValueError):
         pass
-    return 64 if limits and min(limits) >= 24 * 1024**3 else 16
+    if not limits:
+        return 16
+    available = min(limits)
+    if available >= 24 * 1024**3:
+        return 128
+    if available >= 12 * 1024**3:
+        return 64
+    return 16
 
 
 class LinuxSession:
