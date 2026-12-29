@@ -260,6 +260,10 @@ int shared_tb_find(SharedTbStore *store, const void *key, size_t key_length,
      * the key directly via pread without taking flock or calling fstat. */
     int rc = find_in_index(store, hash, key, key_length, bytes, capacity, length, offset, record);
     if (rc <= 0) return rc;
+    if (fstat(store->fd, &st) < 0 || validate_store_size(store, st.st_size) < 0) {
+        errno = EINVAL; return -1;
+    }
+    if (st.st_size == store->indexed_until) { errno = ENOENT; return -1; }
     snprintf(fd_path, sizeof fd_path, "/proc/self/fd/%d", store->fd);
     int lock_fd = open(fd_path, O_RDONLY | O_CLOEXEC);
     if (lock_fd < 0) return -1;
