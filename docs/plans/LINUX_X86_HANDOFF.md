@@ -2,6 +2,14 @@
 
 ## Web input event coalescing (2026-12-29)
 
+Follow-up: when the viewer tab is hidden, status, location and network HTTP
+polls are skipped and checked again at five-second intervals. On return to the
+tab those indicators may take up to five seconds to refresh. The MJPEG stream
+and guest frame encoder are unchanged. The Node input regression and diff check
+passed; no browser CPU or latency A/B was obtained because the browser control
+surface was unavailable. The running guest displayed Safari, so it was left
+undisturbed. Frame identity headers were observed from the current live panel.
+
 The web viewer now batches pointer moves to the next animation frame, keeping
 the latest position and flushing it before up/cancel. Down and end remain
 ordered by the existing HTTP queue; right mouse clicks no longer create guest

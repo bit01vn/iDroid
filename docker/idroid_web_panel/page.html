@@ -253,6 +253,10 @@ function homeSwipe() { post('/api/swipe', {x0: 0.5, y0: 0.995, x1: 0.5, y1: 0.4,
 function controlCenter() { post('/api/swipe', {x0: 0.85, y0: 0.0, x1: 0.85, y1: 0.45, duration: 0.25}); }
 
 async function pollStatus() {
+  if (document.hidden) {
+    setTimeout(pollStatus, 5000);
+    return;
+  }
   try {
     const s = await boundedFetch('/api/status', {}, true);
     if (s.connected && s.frames > 0 && !streamFailed) {
@@ -290,6 +294,10 @@ locationSource.addEventListener('change', () => {
   document.getElementById('location-manual').hidden = locationSource.value !== 'manual';
 });
 async function pollLocation() {
+  if (document.hidden) {
+    setTimeout(pollLocation, 5000);
+    return;
+  }
   try {
     const state = await boundedFetch('/api/location', {}, true);
     locationConnect.disabled = false;
@@ -326,6 +334,10 @@ locationConnect.addEventListener('click', () => configureLocation(locationSource
 locationStop.addEventListener('click', () => configureLocation('off'));
 pollLocation();
 async function pollNetwork() {
+  if (document.hidden) {
+    setTimeout(pollNetwork, 5000);
+    return;
+  }
   const message = document.getElementById('network-message');
   try {
     const state = await boundedFetch('/api/network', {}, true);
