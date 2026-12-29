@@ -1,5 +1,49 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Per-Device Peripheral Connection & Web UI Toggles (2026-12-30)
+
+- **Objective:** Implement independent per-device Connect/Disconnect toggles in the
+  Web UI and corresponding backend device bridges for Keyboard, Mouse/Pointer,
+  Microphone, and Camera with isolated teardown and unexpected-disconnect recovery.
+- **Revision:** Baseline `b4edc209`.
+- **Agents:** Hydrogen Medium (Coordinator), Hydrogen Low (Backend & Device
+  Bridges), Helium Low (Web UI & Client Input/Media Capture).
+- **Architecture & Protocol:**
+  - **Control & Transport:** `GET /api/peripherals`, `POST /api/peripherals`, and
+    multiplexed WebSocket `/input` supporting `peripheral_control` ->
+    `peripheral_status` (`disconnected` / `connecting` / `connected` / `error`),
+    `hid_key`, `hid_pointer`, `hid_wheel`, and binary opcode `2` frames (`0x01`
+    stereo 48 kHz PCM16 for Mic; `0x02` + `<II` + NV12 for Camera), while
+    preserving legacy `{phase, x, y}` touch events.
+  - **Backend Bridges (`docker/idroid_web_panel/`):**
+    - `peripheral_device.py` (`DeviceType`, `DeviceState`, `PeripheralStatus`)
+    - `hid_bridge.py` (`HidBridge`: `IDKB`/`IDKK`/`IDMD`/`IDPT`/`IDCR` over
+      `PanelBridge.send_raw()`, held-key & held-button tracking + release)
+    - `mic_bridge.py` (`MicBridge`: `mic-pcm.fifo` & `mic-demand.fifo` mode
+      `0600` in `--peripheral-home`, non-blocking write & clean unlink)
+    - `camera_bridge.py` (`CameraBridge`: `camera.sock` Unix socket server,
+      1-byte stream ID + `FrameSize[2]` + NV12 frames, clean unlink)
+    - `peripheral_manager.py` (`PeripheralManager`: per-device state machine +
+      `disconnect_all()` on WebSocket close)
+    - Wired in `docker/web-panel.py` (`--peripheral-home` loopback-gated) and
+      `tools/linux_x86/linux_session.py` (`--peripheral-home str(root.parent)`).
+  - **Web UI (`docker/idroid_web_panel/page.html`):**
+    - Added `#peripherals-panel` with 4 independent Connect/Disconnect toggles,
+      status badges, and error alerts (`role="alert"`).
+    - Keyboard USB HID Usage Page `0x07` mapping (including `MetaLeft` -> `0xE3`
+      Command), input-field guard, and held-key release on `blur`/`visibilitychange`/disconnect.
+    - Mouse pointer & wheel forwarding when connected (leaving touch unchanged
+      when disconnected) and held-button release on `blur`/disconnect.
+    - Microphone (`getUserMedia({audio})`, 48 kHz stereo PCM16) and Camera
+      (`getUserMedia({video})`, RGBA -> NV12) with `track.stop()` on disconnect.
+- **Tests Executed (after final edit):**
+  - `python3 -m unittest discover -s tests/host/linux_x86/unit -p "test_*.py"`: **63/63 PASS** (`1.263 s`)
+  - `python3 -m unittest discover -s tests/host/linux_x86/integration -p "test_*.py"`: **86/86 PASS** (`40.393 s`)
+  - `python3 -m unittest discover -s scripts -p "test_web_panel*.py"`: **25/25 PASS** (`12.763 s`)
+  - `node --test scripts/test_web_panel_peripherals.js scripts/test_web_panel_location.js scripts/test_web_panel_network.js scripts/test_web_panel_input.js`: **8/8 PASS** (`156.89 ms`)
+  - Note: pre-existing `test_web_panel_browser.js` and `test_web_panel_recovery.js` fail under `node --test` due to unmocked `window` at pre-existing `window.addEventListener('blur', cancelActivePointer)` in `page.html`.
+- **Open / Next Steps:** Run live booted iDroid session verification on Linux x86_64 host with physical Keyboard/Mouse/Mic/Camera hardware to confirm end-to-end `backboardd` HID, `audiomxd` `DigitalMic`, and `cameracaptured` NV12 preview behavior.
+
 ## Multi-file TB cache foundation, `shared_tb.pool` >100 MiB RCA & GPU/widget diagnostics (2026-12-30)
 
 - **Objective:** Diagnose why `shared_tb.pool` plateaus above ~100 MiB, implement
