@@ -33,7 +33,9 @@
 - **Implementation:**
   1. `tools/linux_x86/shared_tb/store.h`, `tools/linux_x86/shared_tb/store.c`:
      Added `SHARED_TB_LARGE_PACKED_RECORD_SIZE` (`4096` B), `shared_tb_open_packed_sized()`,
-     and in-process `pthread_mutex_t` serialization before `flock(LOCK_EX)`.
+     in-process `pthread_mutex_t` serialization before `flock(LOCK_EX)`, and an
+     in-process index fast-path in `shared_tb_intern()` to skip `open("/proc/self/fd/...")`
+     and `flock(LOCK_EX)` when an immutable published record is already indexed.
   2. `tools/linux_x86/domain/tb_cache_policy.py`,
      `tools/linux_x86/domain/boot_cache_warmer.py`,
      `tools/linux_x86/linux_session.py`:
@@ -47,14 +49,15 @@
      (verified `patch --dry-run --fuzz=0` cleanly on `build/host-kernel-tools/qemu-shared-run.ruuAhf/source`),
      wiring `idroid_select_multi_store_path()` (using `IDROID_GUEST_EXE` with
      `exec_path` fallback), `idroid_open_multi_store()` (`4096` B packed records),
-     and `idroid_normalize_pc()` into `idroid_store_init()` and `idroid_pre_key()`.
-     Built isolated experimental `qemu-aarch64` in
+     and `idroid_normalize_pc()` backed by a binary-searched in-process `/proc/self/maps`
+     cache + anonymous-page ring cache (eliminating per-TB `/proc/self/maps` opens
+     that caused high CPU and `frames: 1` boot stall in the initial multi-TB live test).
+     Rebuilt isolated experimental `qemu-aarch64` in
      `build/host-kernel-tools/qemu-shared-multi-run/build/qemu-aarch64`
-     (`399/399`, SHA-256 `10d7f16e4e57c4994af56071a0425b643b9d6523323d98bd00815cc0f85794a7`)
+     (SHA-256 `81935d0c59693f288619fe46be61832554f48b09a52242df09d909b902c80d8f`)
      without replacing the live QEMU binary; `scripts/test-qemu-precache-experimental.py`
-     passed (`precache_smc_fork_threads: "pass"`), and live multi-file routing
-     verified `app_Preferences.tb` (`24,576` B) and `shared_core.tb` (`24,576` B)
-     with `prehit pc=` hits on second run.
+     passed (`precache_smc_fork_threads: "pass"`), and multi-file routing verified
+     `app_Preferences.tb` (`24,576` B) with `prehit pc=` hits on second run.
   4. `VkPipelineCache` persistence verification (`reims-vgpu` / `gpu-host.cpp`):
      Verified `reims-vgpu` persists its pipeline cache under
      `/home/bit01/.cache/reims-vgpu-rt/pipelines-*` (`12.0 MiB -> 19.4 MiB`,
