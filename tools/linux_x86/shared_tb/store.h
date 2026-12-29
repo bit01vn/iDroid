@@ -38,6 +38,10 @@ int shared_tb_intern(SharedTbStore *store, const void *key, size_t key_length,
  * compatibility before importing or executing it. */
 int shared_tb_find(SharedTbStore *store, const void *key, size_t key_length,
                    void *bytes, size_t capacity, size_t *length, off_t *offset);
+/* Nonblocking lookup: EAGAIN means use private translation; it never waits for
+ * the store mutex or another process's append lock. Record reads can still I/O. */
+int shared_tb_try_find(SharedTbStore *store, const void *key, size_t key_length,
+                       void *bytes, size_t capacity, size_t *length, off_t *offset);
 void *shared_tb_map(SharedTbStore *store, off_t offset);
 /* Map the containing packed page and return the payload address separately. */
 void *shared_tb_map_packed(SharedTbStore *store, off_t offset, size_t key_length,

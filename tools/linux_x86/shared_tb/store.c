@@ -284,7 +284,8 @@ static int find_in_index(SharedTbStore *store, uint64_t hash,
 }
 
 static int shared_tb_find_locked(SharedTbStore *store, const void *key, size_t key_length,
-                                 void *bytes, size_t capacity, size_t *length, off_t *offset) {
+                                 void *bytes, size_t capacity, size_t *length, off_t *offset,
+                                 int nonblocking) {
     unsigned char record[RECORD_BYTES];
     struct stat st;
     char fd_path[64];
@@ -294,14 +295,23 @@ static int shared_tb_find_locked(SharedTbStore *store, const void *key, size_t k
      * the key directly via pread without taking flock or calling fstat. */
     int rc = find_in_index(store, hash, key, key_length, bytes, capacity, length, offset, record);
     if (rc <= 0) return rc;
-    if (fstat(store->fd, &st) < 0 || validate_store_size(store, st.st_size) < 0) {
-        errno = EINVAL; return -1;
+    if (!nonblocking) {
+        if (fstat(store->fd, &st) < 0 || validate_store_size(store, st.st_size) < 0) {
+            errno = EINVAL; return -1;
+        }
+        if (st.st_size == store->indexed_until) { errno = ENOENT; return -1; }
     }
-    if (st.st_size == store->indexed_until) { errno = ENOENT; return -1; }
     snprintf(fd_path, sizeof fd_path, "/proc/self/fd/%d", store->fd);
     int lock_fd = open(fd_path, O_RDONLY | O_CLOEXEC);
     if (lock_fd < 0) return -1;
-    if (flock(lock_fd, LOCK_SH) < 0) { close(lock_fd); return -1; }
+    if (flock(lock_fd, LOCK_SH | (nonblocking ? LOCK_NB : 0)) < 0) {
+        int saved_errno = errno;
+        close(lock_fd);
+        if (nonblocking && (saved_errno == EWOULDBLOCK || saved_errno == EAGAIN))
+            saved_errno = EAGAIN;
+        errno = saved_errno;
+        return -1;
+    }
     int result = -1;
     if (fstat(store->fd, &st) < 0 || validate_store_size(store, st.st_size) < 0) {
         errno = EINVAL; goto done;
@@ -321,7 +331,23 @@ int shared_tb_find(SharedTbStore *store, const void *key, size_t key_length,
     /* The index and indexed_until are mutated by both intern and cache misses.
      * Keep the same lock order as intern: process mutex, then file flock. */
     pthread_mutex_lock(&store->lock);
-    int result = shared_tb_find_locked(store, key, key_length, bytes, capacity, length, offset);
+    int result = shared_tb_find_locked(store, key, key_length, bytes, capacity,
+                                       length, offset, 0);
+    int saved_errno = errno;
+    pthread_mutex_unlock(&store->lock);
+    errno = saved_errno;
+    return result;
+}
+
+int shared_tb_try_find(SharedTbStore *store, const void *key, size_t key_length,
+                       void *bytes, size_t capacity, size_t *length, off_t *offset) {
+    int lock_result = pthread_mutex_trylock(&store->lock);
+    if (lock_result) {
+        errno = lock_result == EBUSY ? EAGAIN : lock_result;
+        return -1;
+    }
+    int result = shared_tb_find_locked(store, key, key_length, bytes, capacity,
+                                       length, offset, 1);
     int saved_errno = errno;
     pthread_mutex_unlock(&store->lock);
     errno = saved_errno;

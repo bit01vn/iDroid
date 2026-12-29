@@ -1,5 +1,28 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 1: standalone transport and try-lookup
+
+The standalone process-writer API sends bounded copied key/payload records in
+one nonblocking Unix SOCK_SEQPACKET message. Routes are configured by the
+writer, never supplied as client paths. Queue saturation, disconnect and
+oversize reject persistence; no synchronous write fallback is introduced.
+The writer owns separate store/index/mutex instances, validates peer/socket
+and message boundaries, and disables a route on persistence error.
+
+`shared_tb_try_find()` offers try-mutex and nonblocking shared-file-lock
+refresh; contention returns EAGAIN for private translation. Existing blocking
+lookup is preserved. This is not formal lock-free I/O: pread/page faults and
+file operations may still take time. Root independently compiled and ran the
+process/socket writer suite and try-find suite with strict warnings/timeouts;
+both passed. Tests cover payload copying, saturation, duplicates, malformed
+messages/ancillary FDs, disconnect/no SIGPIPE, injected write failure, inherited
+transport across fork, lock contention and partial-tail rejection.
+
+This milestone is NOT integrated into QEMU or session launch, remains disabled,
+and was not enabled on guest. Named-listener/exec lifecycle, bounded shutdown,
+crash-tail recovery and QEMU reader/map/once fork coordination still gate
+integration. Transport fork tests do not prove those broader properties.
+
 ## Async persistence prerequisites: index synchronization
 
 Review confirmed synchronous `shared_tb_intern()` calls from TB recording and
