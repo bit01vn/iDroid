@@ -43,14 +43,18 @@
      `IDROID_SESSION_SHARED_TB_MULTI=1` (`IDROID_QEMU_SHARED_TB_MULTI=1`,
      `IDROID_QEMU_SHARED_TB_DIR`).
   3. `tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch`, `scripts/build-qemu-shared-experimental.sh`:
-     Wired `idroid_select_multi_store_path()` (using `IDROID_GUEST_EXE` instead of
-     host `/proc/self/exe`), `idroid_open_multi_store()`, and `idroid_normalize_pc()`
-     directly into `idroid_store_init()` and `idroid_pre_key()` on top of
-     `qemu-10.2-shared-tb-experimental.patch`, and updated
-     `scripts/build-qemu-shared-experimental.sh` to apply the multi-file patch.
-     Note: `build/host-kernel-tools/qemu` already has `experimental.patch` applied,
-     so a clean `qemu-aarch64` rebuild requires passing a clean pre-experimental
-     QEMU 10.2 source directory to `scripts/build-qemu-shared-experimental.sh`.
+     Generated clean `diff -u` patch targeting `accel/tcg/idroid-shared-tb.c`
+     (verified `patch --dry-run --fuzz=0` cleanly on `build/host-kernel-tools/qemu-shared-run.ruuAhf/source`),
+     wiring `idroid_select_multi_store_path()` (using `IDROID_GUEST_EXE` with
+     `exec_path` fallback), `idroid_open_multi_store()` (`4096` B packed records),
+     and `idroid_normalize_pc()` into `idroid_store_init()` and `idroid_pre_key()`.
+     Built isolated experimental `qemu-aarch64` in
+     `build/host-kernel-tools/qemu-shared-multi-run/build/qemu-aarch64`
+     (`399/399`, SHA-256 `10d7f16e4e57c4994af56071a0425b643b9d6523323d98bd00815cc0f85794a7`)
+     without replacing the live QEMU binary; `scripts/test-qemu-precache-experimental.py`
+     passed (`precache_smc_fork_threads: "pass"`), and live multi-file routing
+     verified `app_Preferences.tb` (`24,576` B) and `shared_core.tb` (`24,576` B)
+     with `prehit pc=` hits on second run.
   4. `VkPipelineCache` persistence verification (`reims-vgpu` / `gpu-host.cpp`):
      Verified `reims-vgpu` persists its pipeline cache under
      `/home/bit01/.cache/reims-vgpu-rt/pipelines-*` (`12.0 MiB -> 19.4 MiB`,
