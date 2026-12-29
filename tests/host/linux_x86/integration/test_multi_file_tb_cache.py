@@ -98,6 +98,15 @@ class TestMultiFileTbCache(unittest.TestCase):
         # stripping ASLR slide from key->pc without CF_PCREL causes SIGSEGV on replay.
         self.assertIn("state.cflags & CF_PCREL", text)
 
+    def test_multi_tb_patch_routes_prctl_exec_to_app_store(self) -> None:
+        patch_path = (
+            Path(__file__).resolve().parents[4]
+            / "tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch"
+        )
+        text = patch_path.read_text(encoding="utf-8")
+        self.assertIn("idroid_switch_multi_store", text)
+        self.assertIn("idroid_app_store", text)
+
 
 if __name__ == "__main__":
     unittest.main()

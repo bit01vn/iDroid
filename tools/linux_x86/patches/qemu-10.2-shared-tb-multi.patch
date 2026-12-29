@@ -4,8 +4,8 @@ Subject: [PATCH] accel/tcg: wire opt-in multi-file TB cache, cached map normaliz
 Layer on top of qemu-10.2-shared-tb-experimental.patch:
 - Opt-in via IDROID_QEMU_SHARED_TB_MULTI=1 and IDROID_QEMU_SHARED_TB_DIR=<dir>.
 - Opens 4096-byte packed records (shared_tb_open_packed_sized) to lift the 1656B payload cap.
-- Routes system/dyld binaries to shared_core.tb and app binaries (via IDROID_GUEST_EXE or exec_path) to app_<name>.tb.
-- Normalizes guest PC to (image_id, image_offset) using an in-process binary-searched /proc/self/maps cache.
+- Routes core daemons to shared_core.tb and UI apps (via prctl PR_SET_NAME / IDROID_GUEST_EXE) to app_<name>.tb.
+- Normalizes guest PC to (image_id, image_offset) using an in-process binary-searched /proc/self/maps cache (guarded by CF_PCREL).
 - Provides per-process idroid_helper_table for position-independent cached TBs.
 
 Signed-off-by: iDroid Contributors <dev@idroid.run>
@@ -191,7 +191,65 @@ Signed-off-by: iDroid Contributors <dev@idroid.run>
      const char *trace = getenv("IDROID_QEMU_SHARED_TB_TRACE");
      idroid_shared_trace = trace && !strcmp(trace, "1");
      const char *pre = getenv("IDROID_QEMU_PRECACHE");
-@@ -163,10 +330,11 @@
+@@ -40,6 +207,57 @@
+     }
+ }
+ static SharedTbStore idroid_store = { .fd = -1 };
++static SharedTbStore idroid_app_store = { .fd = -1 };
++
++static bool idroid_is_core_process(const char *name)
++{
++    static const char *const kApps[] = {
++        "Preferences", "MobileSafari", "Files", "AppStore", "Camera",
++        "Maps", "MobileNotes", "MobileCal", "Weather", "Stocks",
++        "WidgetRenderer_Default", "Photos", "MobileMail", "MobileSMS",
++        "Music", "TV", "Books", "Podcasts", "Reminders", "Clock",
++        "Calculator", "Measure", "Compass", "VoiceMemos", "Contacts",
++        "FaceTime", "Phone", "Health", "Journal", "Freeform", "Tips",
++        "Shortcuts", "Translate", "Magnifier", "Passcodes", "Home",
++    };
++    for (size_t i = 0; i < sizeof kApps / sizeof kApps[0]; i++) {
++        if (!strcmp(name, kApps[i])) {
++            return false;
++        }
++    }
++    return true;
++}
++
++static void idroid_switch_multi_store(const char *name)
++{
++    if (!idroid_shared_tb_multi || !idroid_shared_tb_dir || !*idroid_shared_tb_dir ||
++        !idroid_precache || !idroid_portable_tb || tcg_splitwx_diff ||
++        !name || !*name || (pid_t)syscall(SYS_gettid) != getpid()) {
++        return;
++    }
++    if (idroid_is_core_process(name)) {
++        return;
++    }
++    char safe[64];
++    size_t j = 0;
++    for (size_t i = 0; name[i] && j + 1 < sizeof safe; i++) {
++        unsigned char ch = (unsigned char)name[i];
++        safe[j++] = (isalnum(ch) || ch == '_' || ch == '-' || ch == '.') ? (char)ch : '_';
++    }
++    safe[j] = '\0';
++    if (!safe[0]) {
++        return;
++    }
++    char path[512];
++    snprintf(path, sizeof path, "%s/app_%s.tb", idroid_shared_tb_dir, safe);
++    if (idroid_app_store.fd >= 0) {
++        shared_tb_close(&idroid_app_store);
++        idroid_app_store.fd = -1;
++    }
++    if (idroid_open_multi_store(&idroid_app_store, path) != 0) {
++        idroid_app_store.fd = -1;
++    }
++}
+ static pthread_once_t idroid_store_once = PTHREAD_ONCE_INIT;
+ static void *idroid_pages[4096];
+ static unsigned idroid_page_count;
+@@ -163,10 +381,11 @@
  }
  static void idroid_store_init(void)
  {
@@ -205,7 +263,7 @@ Signed-off-by: iDroid Contributors <dev@idroid.run>
                                        shared_tb_open(&idroid_store, path);
          if (opened == 0 && idroid_precache) {
              struct stat st;
-@@ -224,6 +392,15 @@
+@@ -224,6 +443,15 @@
      memset(key, 0, sizeof *key);
      memcpy(key->tag, "IDPRE002", 8); memcpy(key->binary, idroid_binary_hash, 32);
      key->pc = state.pc; key->cs = state.cs_base; key->flags = state.flags;
@@ -221,3 +279,51 @@ Signed-off-by: iDroid Contributors <dev@idroid.run>
      key->cflags = state.cflags; key->host_features = cpuinfo_init();
      key->page_flags = flags & (PAGE_READ | PAGE_EXEC | PAGE_WRITE_ORG | PAGE_WRITE);
      memcpy(key->guest, guest, sizeof key->guest);
+@@ -267,11 +495,24 @@
+     unsigned char data[4096]; size_t length; off_t offset;
+     if (!idroid_pre_key(state, guest, &key)) return false;
+     key.exe_base = idroid_exe_base;
+-    if (shared_tb_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset)) {
+-        if (!idroid_exe_base) return false;
+-        key.exe_base = 0;
+-        if (shared_tb_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset))
+-            return false;
++    SharedTbStore *find_store = (idroid_app_store.fd >= 0) ? &idroid_app_store : &idroid_store;
++    if (shared_tb_find(find_store, &key, sizeof key, data, sizeof data, &length, &offset)) {
++        bool hit_core = false;
++        if (find_store == &idroid_app_store && idroid_store.fd >= 0) {
++            if (!shared_tb_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset)) {
++                hit_core = true;
++            }
++        }
++        if (!hit_core) {
++            if (!idroid_exe_base) return false;
++            key.exe_base = 0;
++            if (shared_tb_find(find_store, &key, sizeof key, data, sizeof data, &length, &offset)) {
++                if (!(find_store == &idroid_app_store && idroid_store.fd >= 0 &&
++                      !shared_tb_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset))) {
++                    return false;
++                }
++            }
++        }
+     }
+     if (length < sizeof meta) return false;
+     memcpy(&meta, data + length - sizeof meta, sizeof meta);
+@@ -346,7 +587,8 @@
+     memcpy(data, generated, total);
+     idroid_pre_checksum(data, total, &meta, meta.checksum);
+     memcpy(data + total, &meta, sizeof meta);
+-    if (!shared_tb_intern(&idroid_store, &key, sizeof key, data, total + sizeof meta, &offset, &reused)) {
++    SharedTbStore *rec_store = (idroid_app_store.fd >= 0) ? &idroid_app_store : &idroid_store;
++    if (!shared_tb_intern(rec_store, &key, sizeof key, data, total + sizeof meta, &offset, &reused)) {
+         __atomic_add_fetch(&idroid_stat_prepublish, 1, __ATOMIC_RELAXED);
+         if (idroid_shared_trace) fprintf(stderr, "idroid-shared-tb prepublish\n");
+         int code, search;
+@@ -438,6 +680,7 @@
+ 
+ void idroid_apply_process_tb_cap(const char *name)
+ {
++    idroid_switch_multi_store(name);
+     const char *bg = getenv("IDROID_QEMU_BG_TB_MIB");
+     if (!bg || !*bg || !name || !*name) {
+         return;
