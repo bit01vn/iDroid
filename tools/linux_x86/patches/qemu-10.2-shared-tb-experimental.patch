@@ -83,10 +83,10 @@ index 7c20d9d..9bb9032 100644
  
 diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
 new file mode 100644
-index 0000000..0e8d121
+index 0000000..a027a3e
 --- /dev/null
 +++ b/accel/tcg/idroid-shared-tb.c
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,411 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "qemu/osdep.h"
 +#include "qemu/target-info.h"
@@ -441,10 +441,12 @@ index 0000000..0e8d121
 +{
 +    pthread_mutex_lock(&idroid_map_lock);
 +    unsigned count = __atomic_load_n(&idroid_external_count, __ATOMIC_RELAXED);
-+    if (count && mmap(idroid_external_base, IDROID_MAX_MAPPED_PAGES * 4096u, PROT_NONE,
-+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) abort();
-+    idroid_page_hash_reset();
-+    __atomic_store_n(&idroid_external_count, 0, __ATOMIC_RELEASE);
++    if (count >= IDROID_MAX_MAPPED_PAGES) {
++        if (mmap(idroid_external_base, IDROID_MAX_MAPPED_PAGES * 4096u, PROT_NONE,
++                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) abort();
++        idroid_page_hash_reset();
++        __atomic_store_n(&idroid_external_count, 0, __ATOMIC_RELEASE);
++    }
 +    pthread_mutex_unlock(&idroid_map_lock);
 +    for (unsigned i = 0; i < idroid_page_count; i++) {
 +        if (mmap(idroid_pages[i], 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
