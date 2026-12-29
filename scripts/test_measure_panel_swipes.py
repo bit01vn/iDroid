@@ -145,6 +145,7 @@ class SwipeTest(unittest.TestCase):
             self.assertEqual(self.phases, [1])
             self.assertEqual(len(result['swipes']), 1)
             self.assertIsNone(result['swipes'][0]['scene_ready_server_s'])
+            self.assertEqual(result['swipes'][0]['outcome'], 'observation_timeout')
         finally:
             release.set()
 

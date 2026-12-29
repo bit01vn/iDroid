@@ -177,12 +177,13 @@ def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=No
             if thread.is_alive():
                 failures.append('swipe worker did not finish; action state uncertain')
             if observer.is_alive():
-                failures.append('observation worker did not finish')
+                failures.append('observation worker did not stop before deadline')
             ready = (observation['ready'] if action['success'] and action['completed_ns'] is not None
                      and action['completed_ns'] <= deadline else None)
             outcome = ('confirmed' if ready is not None and not failures and not thread.is_alive()
                        and not observer.is_alive() else 'action_uncertain' if not action['success']
-                       or thread.is_alive() else 'observation_failed')
+                       or thread.is_alive() else 'observation_timeout' if ready is None
+                       and time.monotonic_ns() >= deadline else 'observation_failed')
             record({'iteration': i, 'started_ns': started, 'dispatch_ns': started,
                             'action_completed_ns': action['completed_ns'], 'action_success': action['success'],
                             'expected_page': expected + 1,

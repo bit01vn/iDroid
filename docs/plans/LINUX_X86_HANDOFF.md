@@ -1,5 +1,25 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Fresh-observation gate and isolated build evidence (2026-12-29)
+
+After a viewer-only reload, one journaled diagnostic Home action completed in
+about 0.607 s but no fresh changed frame was observed within its eight-second
+window. The probe stopped without retry; evidence is under
+`/tmp/idroid-p1b-refresh-20261229/`. Read-only HTTP frame/metrics/status requests
+all returned 200 in under 1 ms, with only the pre-input frame available. This
+does not establish a blocked HTTP worker or the guest's final destination.
+The probe now labels this `observation_timeout` and describes a worker not
+stopping before deadline without attributing a cause. Eleven swipe and five
+benchmark tests passed after that reporting clarification.
+
+An isolated ikernel build in `build/p0-provenance/linux-arm64` completed;
+all 14 platform tests passed. Comparison in `build/p0-provenance/` found all
+runtime code/data sections byte-identical to the existing ikernel. The file
+hash difference was traced to embedded build-directory strings in debug
+tables. Normal QEMU clean-source replay remains open. No runtime binaries or
+guest Data were replaced. Fresh-frame/live scenario acceptance still blocks
+P3 execution; the protocol can be reviewed independently.
+
 ## P3 protocol preparation, execution gated (2026-12-29)
 
 The [P3 Home protocol](linux-x86-p3-protocol.md) predeclares manifests,
