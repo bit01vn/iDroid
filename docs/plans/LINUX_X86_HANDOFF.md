@@ -42,21 +42,32 @@
      multiple TB stores, and wired opt-in `--shared-tb-multi` /
      `IDROID_SESSION_SHARED_TB_MULTI=1` (`IDROID_QEMU_SHARED_TB_MULTI=1`,
      `IDROID_QEMU_SHARED_TB_DIR`).
-  3. `tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch`: Added initial
-     `translate-all.c` helper scaffolding (`idroid_helper_table`,
-     `idroid_normalize_pc`, `idroid_select_multi_store_path`,
-     `idroid_open_multi_store`); call-site wiring into `idroid_pre_key()` /
-     `idroid_store_init()` / TCG codegen and `qemu-aarch64` rebuild remain open.
-  4. `tools/linux_x86/domain/widget_metrics.py`,
+  3. `tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch`, `scripts/build-qemu-shared-experimental.sh`:
+     Wired `idroid_select_multi_store_path()` (using `IDROID_GUEST_EXE` instead of
+     host `/proc/self/exe`), `idroid_open_multi_store()`, and `idroid_normalize_pc()`
+     directly into `idroid_store_init()` and `idroid_pre_key()` on top of
+     `qemu-10.2-shared-tb-experimental.patch`, and updated
+     `scripts/build-qemu-shared-experimental.sh` to apply the multi-file patch.
+     Note: `build/host-kernel-tools/qemu` already has `experimental.patch` applied,
+     so a clean `qemu-aarch64` rebuild requires passing a clean pre-experimental
+     QEMU 10.2 source directory to `scripts/build-qemu-shared-experimental.sh`.
+  4. `VkPipelineCache` persistence verification (`reims-vgpu` / `gpu-host.cpp`):
+     Verified `reims-vgpu` persists its pipeline cache under
+     `/home/bit01/.cache/reims-vgpu-rt/pipelines-*` (`12.0 MiB -> 19.4 MiB`,
+     `rt-translations-loaded: 903 -> 1529`, `rt-translations: 3 -> 68` in
+     `/tmp/idroid-x86-session/gpu-host.log`); `56%` pipeline misses (`1125 -> 2599`)
+     reflect first-time `VkPipeline` variant compilation rather than a missing or
+     reset `cache_dir` in `gpu/host/gpu-host.cpp`.
+  5. `tools/linux_x86/domain/widget_metrics.py`,
      `tools/linux_x86/infrastructure/widget_log_parser.py`,
      `tests/host/linux_x86/unit/test_widget_metrics.py`:
      Extended RED->GREEN to track `rt-refused-texture-format-204` and per-PID
      `ChronodWidgetExtensionWatchdog` lifetimes.
 - **Tests Executed (after final edit):**
-  - `python3 -m unittest discover -s tests/host/linux_x86/unit -p "test_*.py" -v`: **57/57 PASS** (`1.054 s`)
-  - `python3 -m unittest discover -s tests/host/linux_x86/integration -p "test_*.py" -v`: **84/84 PASS** (`38.472 s`, including `test_multi_file_tb_cache.py` compiling `store.c` and verifying 4096 B / 3000 B payload intern & find)
+  - `python3 -m unittest discover -s tests/host/linux_x86/unit -p "test_*.py"` : **57/57 PASS** (`1.071 s`)
+  - `python3 -m unittest discover -s tests/host/linux_x86/integration -p "test_*.py"` : **84/84 PASS** (`40.233 s`, including `test_multi_file_tb_cache.py` compiling `store.c` and verifying 4096 B / 3000 B payload intern & find)
   - `ctest --test-dir build/linux-x86_64/platform-tests --output-on-failure`: **15/15 PASS** (`0.03 s`)
-- **Open / Next Steps:** Wire `qemu-10.2-shared-tb-multi.patch` into `idroid_pre_key()`/`idroid_store_init()` (passing guest binary path via `IDROID_GUEST_EXE` instead of host `/proc/self/exe`), rebuild `qemu-aarch64` via `scripts/build-qemu-shared-experimental.sh`, investigate `VkPipelineCache` persistence in `metal2vulkan`/`reims-vgpu` for the `55.89 s` pipeline-creation bottleneck, and run matched live A/B boots.
+- **Open / Next Steps:** Pass a clean QEMU 10.2 baseline to `scripts/build-qemu-shared-experimental.sh` to build `qemu-aarch64` with `qemu-10.2-shared-tb-multi.patch`, wire `idroid_helper_table` into TCG helper-call emission if helper-bearing TBs are persisted, and run matched live A/B boots.
 
 ## `WidgetSheddingPolicy`, `libreims_vgpu.so` build check & render-pass analysis (2026-12-29)
 
