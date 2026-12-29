@@ -2,6 +2,19 @@
 
 ## Web input event coalescing (2026-12-29)
 
+Live follow-up with the checkout panel and C++ encoder: the Home gesture
+returned from Safari and two page swipes using references captured from this
+session were confirmed with distinct frame identities and no reported input or
+metrics errors. Server observation to confirmed scene was 0.775 s and 1.333 s;
+the first changed server frames were at 0.556 s and 0.452 s respectively.
+This is one two-swipe run, driven through the HTTP gesture endpoint, not a
+physical touch test, browser pointer-path test, A/B or input-to-glass latency.
+An earlier run with old references confirmed the first page then rejected the
+second starting scene; visual inspection showed the second page. The fresh
+references are local artifacts under `/tmp`, not committed fixtures. Browser
+automation was unavailable in the session; CPU and browser latency A/B remain
+open. The guest was left on Home.
+
 Follow-up: when the viewer tab is hidden, status, location and network HTTP
 polls are skipped and checked again at five-second intervals. On return to the
 tab those indicators may take up to five seconds to refresh. The MJPEG stream
