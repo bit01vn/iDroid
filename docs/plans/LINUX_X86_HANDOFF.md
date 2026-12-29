@@ -1,5 +1,27 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Wallpaper ASTC format 204 RCA & `idroid-always` PNG fallback (2026-12-30)
+
+- **Root Cause:** `+[PUIImageOnDiskFormat defaultFormat]` (`0x1B409055C`) in
+  `tools/fwprep/cache.go` only had `padCPU: true` (`idroid-cpu`) without
+  `always: true` (`idroid-always`). On Linux `x86_64` with `--gpu-bundle` on
+  desktop Vulkan GPUs lacking ASTC (NVIDIA GTX 1660 Ti), `PosterBoard`
+  generated/loaded ASTC snapshots (`Composite.atx`, Metal pixel format `204`),
+  which `reims-vgpu` refused (`rt-refused-texture-format-204`), leaving the
+  Home Screen wallpaper black.
+- **Fix (RED -> GREEN):**
+  1. Updated `TestPadCPUOverlayIncludesWallpaperAndAppFallbacks` in
+     `tools/fwprep/cache_test.go` to require `0x1B409055C` in `alwaysFile`
+     (`idroid-always`) -> confirmed **RED**.
+  2. Added `always: true` to `0x1B409055C` in `tools/fwprep/cache.go` ->
+     `(cd tools/fwprep && ./with-apfs.sh test ./...)` **GREEN** (`idroid/tools/fwprep`,
+     `aea`, `lzraven`), rebuilt `build/host/fwprep` / `build/linux-x86_64/fwprep`,
+     and ran `fwprep cache -patch-only` to add `1b409055c 14016280` to `idroid-always`.
+- **Note for existing rootfs:** Pre-existing `Composite.atx` files under
+  `/var/mobile/Library/Application Support/PRBPosterExtensionDataStore/*/Extensions/*/SnapshotBundles/*/Snapshot.pks/Resources/Composite.atx`
+  from earlier boots remain ASTC until refreshed (e.g. re-saving wallpaper in
+  Settings or clearing `SnapshotCache.cachedb`).
+
 ## Per-Device Peripheral Connection & Web UI Toggles (2026-12-30)
 
 - **Objective:** Implement independent per-device Connect/Disconnect toggles in the

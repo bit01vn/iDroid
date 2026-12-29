@@ -65,13 +65,14 @@
   #peripherals-panel { width: 100%; padding: 10px; border: 1px solid #444; border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }
   .peripheral-row { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid #2a2a2a; }
   .peripheral-row:first-of-type { border-top: none; padding-top: 0; }
-  .peripheral-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
-  .peripheral-info { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .peripheral-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; font-size: 13px; }
+  .peripheral-info { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
   .peripheral-badge { font-size: 11px; padding: 2px 6px; border-radius: 999px; background: #2a2a2a; color: #bbb; border: 1px solid #444; white-space: nowrap; }
   .peripheral-badge[data-state="connecting"] { background: #3b2f0b; color: #f6c957; border-color: #7a5c14; }
   .peripheral-badge[data-state="connected"] { background: #10321d; color: #5ce08d; border-color: #1f6b3a; }
   .peripheral-badge[data-state="error"] { background: #3b1414; color: #ff8080; border-color: #7a2626; }
   .peripheral-row button { padding: 4px 10px; font-size: 12px; min-height: 28px; }
+  button:disabled { opacity: 0.55; cursor: default; }
   .peripheral-error { font-size: 11px; color: #ff8a8a; margin: 0; overflow-wrap: anywhere; }
 </style>
 </head>
