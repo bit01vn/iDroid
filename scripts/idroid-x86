@@ -14,6 +14,9 @@ set -eu
 
 ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 TRANSLATOR="${IDROID_QEMU_AARCH64:-$ROOT/build/host-kernel-tools/qemu-user-build/qemu-aarch64}"
+if [ -z "${IDROID_QEMU_AARCH64:-}" ] && [ "${IDROID_SESSION_SHARED_TB:-0}" = "1" ] && [ -x "$ROOT/build/host-kernel-tools/qemu-shared-build/qemu-aarch64" ]; then
+  TRANSLATOR="$ROOT/build/host-kernel-tools/qemu-shared-build/qemu-aarch64"
+fi
 IKERNEL="${IDROID_IKERNEL:-$ROOT/build/linux-arm64/ikernel}"
 HELPER="${IDROID_EXEC_HELPER:-$ROOT/build/native-exec-validation/exec-validation-helper}"
 FWPREP="${IDROID_FWPREP:-$ROOT/build/linux-x86_64/fwprep}"
@@ -206,6 +209,9 @@ case "${1:-}" in
       --syscall-user-dispatch --exec-validation-helper "$HELPER" --battery-ac \
       --home-cores --p-cores "$P_CORES" --e-cores "$E_CORES" \
       --p-cores-apps --e-cores-widgets --launch-readahead-ms "$LAUNCH_READAHEAD_MS"
+    if [ "${IDROID_SESSION_TRACE_TIMELINE:-}" = 1 ]; then
+      set -- "$@" --log timeline
+    fi
     if [ -n "${IDROID_SESSION_LOCATION_SOCKET:-}" ]; then
       set -- "$@" --battery-socket "$IDROID_SESSION_LOCATION_SOCKET"
     fi

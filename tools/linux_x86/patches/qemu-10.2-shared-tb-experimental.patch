@@ -83,7 +83,7 @@ index 7c20d9d..9bb9032 100644
  
 diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
 new file mode 100644
-index 0000000..a027a3e
+index 0000000..5cd9cdc
 --- /dev/null
 +++ b/accel/tcg/idroid-shared-tb.c
 @@ -0,0 +1,411 @@
@@ -136,8 +136,8 @@ index 0000000..a027a3e
 +    off_t page;
 +    void *addr;
 +};
-+#define IDROID_MAX_MAPPED_PAGES 8192u
-+#define IDROID_PAGE_HASH_SIZE 16384u
++#define IDROID_MAX_MAPPED_PAGES 16384u
++#define IDROID_PAGE_HASH_SIZE 32768u
 +static struct IdroidMappedPage idroid_mapped_pages[IDROID_MAX_MAPPED_PAGES];
 +static int32_t idroid_page_hash[IDROID_PAGE_HASH_SIZE];
 +static uint64_t idroid_stat_prehit;

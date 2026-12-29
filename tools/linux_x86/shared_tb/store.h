@@ -12,8 +12,8 @@
  * read-only, not executable.
  * This does not decide whether a TB is portable or safe to execute. */
 enum {
-    SHARED_TB_MAX_RECORDS = 32768,
-    SHARED_TB_INDEX_SIZE = 65536,
+    SHARED_TB_MAX_RECORDS = 65536,
+    SHARED_TB_INDEX_SIZE = 131072,
 };
 typedef struct { uint64_t hash; off_t offset; } SharedTbIndexEntry;
 typedef struct {
