@@ -22,6 +22,15 @@ as diagnostics while returning success. The suite also reported validation
 messages it classifies as known false positives. These results do not prove
 that every XR blend matches Metal or establish guest performance.
 
+The GPU input-attachment group also passed 6/6, and the fetch group passed
+27/27 on the same NVIDIA device. The fetch group first exposed a test that
+assumed a feedback-loop-capable device always used that path. Its options now
+mask dual-source blending for that test, which forces the intended feedback
+loop. A separate `--nocapture` run verified it executed on NVIDIA. The
+independent GPU patch workflow applied both source series cleanly, compiled
+the changed metal2vulkan patch and compiled all 70 reims-vgpu commits against
+it. A final clean-series check is still needed after exporting the fetch test.
+
 The limited dual-source capability regression passed on pinned nightly Rust.
 The runtime unit suite passed 498 tests with two ignored and two doc tests
 on stable Rust with RUSTC_BOOTSTRAP. The validation runtime fingerprint test
