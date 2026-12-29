@@ -83,10 +83,10 @@ index 7c20d9d..9bb9032 100644
  
 diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
 new file mode 100644
-index 0000000..6b9a736
+index 0000000..8592850
 --- /dev/null
 +++ b/accel/tcg/idroid-shared-tb.c
-@@ -0,0 +1,329 @@
+@@ -0,0 +1,330 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "qemu/osdep.h"
 +#include "qemu/target-info.h"
@@ -236,6 +236,7 @@ index 0000000..6b9a736
 +        uint32_t op;
 +        memcpy(&op, (const unsigned char *)data + i, sizeof op);
 +        if ((op & 0x1f000000u) != 0x11000000u && /* ADD/SUB (imm) */
++            (op & 0x1f000000u) != 0x10000000u && /* ADR / ADRP */
 +            (op & 0x1f800000u) != 0x12000000u && /* Logical (imm) */
 +            (op & 0x1f800000u) != 0x12800000u && /* MOVN/MOVZ/MOVK */
 +            (op & 0x1f800000u) != 0x13000000u && /* Bitfield */
