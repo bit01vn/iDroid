@@ -25,6 +25,10 @@ Thiết kế và tiêu chí nghiệm thu: [qemu-shared-translation-cache.md](qem
       - **Idle tại Home:** `154` tiến trình / `2.352` luồng; tổng **PSS = 18.688,2 MiB (~18,25 GiB)** (`qemu+guest` 18.132,4 MiB, `gpu-host` 503,2 MiB, `panel` 52,6 MiB), RSS 45.067,8 MiB, `Shared_Clean` 20.572,8 MiB, `Shared_Dirty` 6.833,7 MiB, **VRAM = 615 MiB**, Swap 0 MiB; `shared_tb.pool` **30,5 MiB** được map ở **150/154** tiến trình.
       - **Active:** `160` tiến trình / `2.432` luồng; tổng **PSS = 19.457,3 MiB (~19,00 GiB)**, **VRAM = 615 MiB**, `shared_tb.pool` map ở **153/160** tiến trình.
       - **Chuyển cảnh vuốt Home:** `swipe_right_home` ghi nhận `first_change_ms = 466,0 ms`, `settle_ms = 466,0 ms`, `server_frames_delta = 6`. Đã tắt sạch phiên (`Session: STOPPED`).
+  - **Khôi phục `goto_ptr` (`lookup_tb_ptr`) & hỗ trợ `B.cond` (`2026-12-29`):**
+    - Trong `accel/tcg/cpu-exec.c`: khi bật `idroid_precache`, chỉ giữ `CF_NO_GOTO_TB` và bỏ `CF_NO_GOTO_PTR` để khôi phục nhảy gián tiếp `lookup_tb_ptr` cho `RET`/`BLR`.
+    - Trong `idroid-shared-tb.c`: thêm `B.cond` (`0x54000000`) vào `idroid_guest_subset`; cập nhật `translated_precache_fixture.S` thêm `yield` ở nhánh `unsupported_conditional` để giữ test negative (`precache_test` + `shared_test` đều pass).
+    - **Đo lại trên phiên iPadOS GPU chạy thật (`ipad-real-benchmark-v2.json`):** mở app Cài đặt (`open_settings_app`) đạt `first_change_ms = 189,2 ms`, `settle_ms = 310,8 ms` (`final_diff = 48,34`); `swipe_left_home` `2318,7 ms` (`final_diff = 30,68`), `swipe_right_home` `1366,5 ms` / `settle 1434,3 ms`. Tài nguyên: `155–156` proc, tổng **PSS = 19.153,6–19.348,3 MiB**, **VRAM = 677 MiB**, `shared_tb.pool = 24,6 MiB` map ở `152–153` proc. Đã tắt sạch (`Session: STOPPED`).
   - Đã chạy lại `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` và `shared_tb_store_test.c` (đều qua); trên workload ARM64 biên dịch thật (`gcc -O2 -static`), số block prehit tăng từ 116 lên 217/217 với kết quả đúng.
 
 - **Lookup trước dịch, chưa export:** hai exec QEMU độc lập chạy cùng fixture

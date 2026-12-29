@@ -13,6 +13,7 @@ _start:
 2:  add x3, x3, #13
     b unsupported_conditional
 unsupported_conditional:
+    yield
     cmp x7, #35
     b.ne fail
     cmp x3, #35
