@@ -25,6 +25,11 @@ were unpaced, so these results measure transport throughput/overhead only.
 They cannot establish native UI latency or guest rendering speedup.
 The earlier lifecycle startup failure did not reproduce after backend edits
 finished; all 33 tests now pass.
+The main viewer on 8080 was reloaded with the new code, preserving ikernel
+PID 272391 and GPU-host PID 272388. It reconnected with C++ encoding and fresh
+frames; `/input` returned HTTP 101 and completed a normal WebSocket close.
+Refresh existing browser tabs to load the new pointer code. The temporary
+8081 test viewer has exited. Browser/physical-touch latency is still unmeasured.
 
 ## Shared JIT pool capacity clarification (2026-12-29)
 
