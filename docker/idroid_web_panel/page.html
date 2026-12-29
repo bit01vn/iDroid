@@ -332,6 +332,14 @@ function endPointer(e, phase, useLast = false) {
 img.addEventListener('pointerup', (e) => endPointer(e, 2));
 img.addEventListener('pointercancel', (e) => endPointer(e, 3));
 img.addEventListener('lostpointercapture', (e) => endPointer(e, 3, true));
+// Focus can disappear without a pointerup or lostpointercapture event.
+function cancelActivePointer() {
+  if (activePointer !== null) endPointer({pointerId: activePointer}, 3, true);
+}
+window.addEventListener('blur', cancelActivePointer);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) cancelActivePointer();
+});
 
 function sendKey(name) { post('/api/key', {name}); }
 function pageSwipe(next) {

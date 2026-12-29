@@ -1,5 +1,15 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Web focus-loss touch cancellation (2026-12-29)
+
+Terra added cancellation of an active pointer when the window loses focus or
+the document becomes hidden. It uses the last contact coordinates and the
+existing ordered HTTP/WebSocket transport; subsequent up/lost-capture events
+do not duplicate the cancel. Deferred controls remain gated by release ACK.
+The Node input regression and eight HTTP tests passed; root reviewed the
+change and reran the Node test. No live focus-loss or physical-touch test was
+performed. Background browser timer throttling remains a limitation.
+
 ## Persistent ordered web pointer transport (2026-12-29)
 
 Terra implemented an optional WebSocket pointer path at `/input`; Luna

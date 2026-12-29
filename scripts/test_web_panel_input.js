@@ -10,12 +10,14 @@ const event = (x, button = 0) => ({pointerId: 7, pointerType: 'mouse', button,
   clientX: x, clientY: 50, preventDefault() {}});
 
 function setup(socketEnabled = false) {
-  const handlers = {}, requests = [], pending = [];
+  const handlers = {}, windowHandlers = {}, documentHandlers = {}, requests = [], pending = [];
   const meta = {style: {}, textContent: ''};
   const img = {addEventListener: (name, cb) => handlers[name] = cb,
     getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}),
     setPointerCapture() {}};
-  const context = {document: {getElementById: id => id === 'screen' ? img : meta},
+  const context = {window: {addEventListener: (name, cb) => windowHandlers[name] = cb},
+    document: {hidden: false, addEventListener: (name, cb) => documentHandlers[name] = cb,
+      getElementById: id => id === 'screen' ? img : meta},
     AbortController, setTimeout: () => 1, clearTimeout() {},
     fetch: (path, options) => {
       if (path !== '/api/touch' && path !== '/api/key')
@@ -36,7 +38,7 @@ function setup(socketEnabled = false) {
     };
   }
   vm.runInNewContext(script, context);
-  return {handlers, requests, pending, meta, context, sockets};
+  return {handlers, windowHandlers, documentHandlers, requests, pending, meta, context, sockets};
 }
 async function finish(env, ok = true) {
   env.pending.shift().resolve({ok, status: ok ? 204 : 500});
@@ -156,6 +158,45 @@ async function finish(env, ok = true) {
   for (let n = 0; n < 3; n++) await finish(fallback);
   assert.deepEqual(fallback.requests.map(r => r.body.phase), [0, 1, 2]);
   assert.equal(fallback.sockets[0].sent.length, 0);
+
+  // Losing focus cancels HTTP contact once, after queued moves and before controls.
+  const lost = setup(), lh = lost.handlers;
+  lost.windowHandlers.blur();
+  lost.documentHandlers.visibilitychange();
+  assert.equal(lost.requests.length, 0);
+  lh.pointerdown(event(10));
+  lh.pointermove(event(70));
+  lost.context.sendKey('home');
+  lost.windowHandlers.blur();
+  lost.context.document.hidden = true;
+  lost.documentHandlers.visibilitychange();
+  lh.pointerup(event(90));
+  lh.lostpointercapture(event(90));
+  for (let n = 0; n < 4; n++) await finish(lost);
+  assert.deepEqual(lost.requests.map(r => r.path === '/api/key' ? 'key' : r.body.phase), [0, 1, 3, 'key']);
+  assert.equal(lost.requests[2].body.x, .7);
+
+  // A hidden page cancels WS contact once and holds commands for cancel ACK.
+  const hidden = setup(true), hh = hidden.handlers, hs = hidden.sockets[0];
+  hs.open();
+  hidden.windowHandlers.blur();
+  assert.equal(hs.sent.length, 0);
+  hh.pointerdown(event(10));
+  hh.pointermove(event(60));
+  hidden.context.sendKey('home');
+  hidden.context.document.hidden = true;
+  hidden.documentHandlers.visibilitychange();
+  hidden.windowHandlers.blur();
+  hh.pointerup(event(90));
+  hh.lostpointercapture(event(90));
+  assert.deepEqual(hs.sent.map(x => x.phase), [0, 1, 3]);
+  assert.equal(hs.sent[2].x, .6);
+  await tick();
+  assert.equal(hidden.requests.length, 0);
+  hs.message({phase: 3, ok: true});
+  await tick();
+  assert.equal(hidden.requests[0].path, '/api/key');
+  await finish(hidden);
 
   // A failed request clears queued input, cancels at the latest position and
   // ignores the old pointer's release, rather than replaying stale moves.
