@@ -1,5 +1,25 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Compiler-tuning candidate rejected for deployment (2026-12-29)
+
+An offline QEMU B added only `-mtune=native` to the clean replay's C/C++ flags,
+retaining x86-64-v3 ISA and the same patched source/configuration. All eight
+checksums in the predeclared NEON TBL/TBX microbenchmark matched. Six paired
+repetitions gave inconsistent case signs; aggregate median case time was
+1.70% slower, and sampled package temperature ranged 36–54 C, exceeding the
+predeclared 5 C rejection threshold. This confounded narrow microbenchmark
+supports no speedup claim. B was not deployed; existing guest/runtime stayed
+unchanged. Method/results: `build/p0-provenance/mtune-ab-method.txt` and
+`mtune-ab-results.json`.
+
+Root verified GPU-host 330825 remains live and maps runtime
+`libreims_vgpu.so` SHA-256 `62f091a7cb38fbe441044d4d1732cb6ba2a9941785489f39eda21049cf5179c4`,
+matching the existing build output byte-for-byte. The artifact's source
+revision is not established by the older setup/failed-build logs. Do not infer
+that recent isolated metal2vulkan patch tests updated this live library.
+An earlier sandbox-only missing-PID conclusion was corrected by host access;
+no new GPU exit was established.
+
 ## Animation publication and thread diagnostics (2026-12-29)
 
 The 40-trial screen's passive collector finished with 1490 connected polls,
