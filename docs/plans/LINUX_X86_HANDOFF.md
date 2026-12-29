@@ -1,5 +1,55 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Boot cache warmer, `shared_tb.pool` scaling & animation/shader findings (2026-12-29)
+
+- **Objective:** Investigate `shared_tb.pool` ~78 MiB behavior, add safe
+  boot-time caching, diagnose `WidgetRenderer_ primitive_color_fragment: status 1`,
+  and measure animation frame pacing and Settings cold launch.
+- **Revision:** `f99ab8d1` (plus handoff update).
+- **Agents:** Hydrogen Medium (Coordinator), Hydrogen Low (`BootCacheWarmer`,
+  `shared_tb.pool`), Helium Low (`metal2vulkan` `RGB84442P` / `gpu-host` profiling).
+- **Root Causes Verified:**
+  1. **`shared_tb.pool` (~75–78 MiB):** No hardcoded 78 MiB cap exists in
+     `tools/linux_x86/shared_tb/store.h` (`SHARED_TB_MAX_RECORDS = 262144` ×
+     `2048` B = `512` MiB max). Enabling `IDROID_SESSION_SHARED_TB=1` grew
+     `/home/bit01/idroid-ipad/cache/shared_tb.pool` from `77,946,880` bytes
+     to `113,876,992` bytes (`109 MiB`), while `idroid_pre_record()` filters out
+     TBs with `tb->size > 256`, `total > 1696` bytes, or `yield`/`svc`.
+     However, `IDROID_SESSION_SHARED_TB=1` slowed cold boot (`SpringBoard`
+     start `15.74s` vs `6.97s`, first frame `66.8s` vs `45.2s`), so it remains
+     opt-in (`disabled` by default).
+  2. **`WidgetRenderer_ primitive_color_fragment: status 1`:** `gpu-host.log`
+     records `Translation-Format ... attachment format 542` (`MTLPixelFormatRGB8_444_2P`)
+     alongside `rt-refused-texture-format-204 6` (`ASTC4x4LDR`). Source
+     inspection of `work/src/metal2vulkan` (`ycbcr_renders`, `write_conversion`,
+     `renders_planes`) and `work/src/reims-vgpu` shows `RGB84442P` is already
+     supported on current `idroid` HEAD; the staged `build/linux-gpu/host/lib/libreims_vgpu.so`
+     (Dec 28) predates or diverges from that source.
+  3. **Animation stutter & Settings launch:** `gpu-host.log` shows high
+     render-pass churn (`98,074` in-pass barriers and `18,795` restarts in
+     40.7s), `30.4%` pipeline cache misses (`1,271.2 ms` reply time), and
+     `7.1 GiB` `rt-downloads-cache-view`. On settled Home swipes, `PanelBridge`
+     recorded `p50=21.69 ms`, `p95=240.90 ms`, `p99=430.32 ms`, `49/61`
+     intervals `>16.6 ms`, `0` dropped frames. `Settings` cold launch had zero
+     `Preferences` shader refusals and improved from `3,824.9 ms` (post-boot
+     contention in P0) to `775.9 ms` (settled with `BootCacheWarmer` + 64 MiB
+     + unpinned `chronod`/widgets).
+- **Implementation:**
+  - `tools/linux_x86/domain/ports/page_cache_advisor.py`,
+    `tools/linux_x86/domain/boot_cache_warmer.py`,
+    `tools/linux_x86/infrastructure/adapters/posix_fadvise_page_cache_advisor.py`,
+    `tools/linux_x86/linux_session.py`,
+    `tests/host/linux_x86/unit/test_boot_cache_warmer.py` (`f99ab8d1`):
+    SOLID `POSIX_FADV_WILLNEED` prewarmer for `dyld_shared_cache_arm64e*`
+    (both `Cryptexes/OS` and `System/Library/Caches`) and `shared_tb.pool`
+    (0 errors/warnings in CodingPlan `audit_solid_and_completeness.py`).
+- **Tests Executed:** `test_boot_cache_warmer.py` (3/3), `test_widget_metrics.py`
+  + `test_idroid_x86_widget_scheduling.py` + `test_translation_cache_cap.py`
+  + `test_session_lifecycle.py` (42/42), `unit/application` (31/31),
+  `unit/domain` (16/16), `test_measure_panel_swipes.py` (16/16),
+  `test_benchmark_linux_x86_ipad.py` (7/7), `test_web_panel_bridge.py` (17/17),
+  `test_web_panel.py` (8/8), `./scripts/idroid-x86 smoke` (PASS).
+
 ## Memory cap (64 MiB TB) & widget scheduling optimization (2026-12-29)
 
 - **Objective:** Reduce per-process QEMU TCG RAM overhead and diagnose/improve
