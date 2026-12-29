@@ -312,6 +312,21 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
                         unit="ms",
                     )
                 )
+            for field, metric in (
+                ("queue_ms", "panel_queue_ms"),
+                ("receive_to_encode_done_ms", "panel_receive_to_encode_done_ms"),
+            ):
+                if field in item:
+                    sample_keys.append((stream_id, generation, sequence, stamp, metric))
+                    samples.append(PerformanceSample(
+                        run=run,
+                        scenario=scenario,
+                        source="web_panel",
+                        monotonic_ns=stamp,
+                        metric=metric,
+                        value=float(item[field]),
+                        unit="ms",
+                    ))
             if ("frame_interval_ms" in item and
                     stamp - int(float(item["frame_interval_ms"]) * 1_000_000) >= self._start_ns):
                 sample_keys.append((stream_id, generation, sequence, stamp, "frame_interval_ms"))
@@ -487,6 +502,9 @@ def main() -> int:
             missing_reason="panel_frame_collector_shutdown_timeout",
         ))
     coverage_payload.update({
+        "window_start_ns": start_ns,
+        "window_end_ns": end_ns,
+        "window_duration_ns": end_ns - start_ns,
         "collector_completed": collector_completed,
         "collector_thread_cpu_ms": panel_collector.cpu_ms if collector_completed else None,
         "collector_thread_cpu_scope": "measurement process frame collector thread; excludes panel server",

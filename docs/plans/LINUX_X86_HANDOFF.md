@@ -1,5 +1,38 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Animation publication and thread diagnostics (2026-12-29)
+
+The 40-trial screen's passive collector finished with 1490 connected polls,
+4161 publication sequences, no internal sequence gaps/resets/request errors
+and pending-encode-drop snapshots 0/0/0. In strict first-two-second motion
+windows, 39/40 trials supplied 1736 publication intervals: p50 19.32 ms,
+p95 111.76 ms, maximum 629.68 ms and 99 intervals above 100 ms. Same windows'
+encode p95 was 7.53 ms, queue p95 0.086 ms and receive p95 5.49 ms. These
+observations motivate investigating upstream of encoding, without proving a
+causal stage or physical display cadence. Collector boundaries were not
+persisted in that artifact; future reports now include them.
+
+A new read-only thread sampler records generation-checked CPU/runnable wait,
+missing threads, batch time brackets and its own cost. Queue and total encode
+stage metrics are retained by the panel collector. Root reran six sampler,
+12 sequence/collector and three window tests successfully. A coordinated 55 s
+diagnostic completed three confirmed swipes; the fourth was rejected before
+dispatch after the panel collector ended. Its third full confirmation window
+is only partially covered by panel metrics, so this is not a four-trial run.
+In the sampled ~1.55 s portions of each first-two-second window, SpringBoard
+and backboardd each consumed roughly 1.4–1.8 s summed thread CPU, with much
+smaller observed runnable wait. CPU includes guest and QEMU, parallel threads
+overlap, and lifecycle gaps are excluded; this is not a latency decomposition.
+Sampler cost was 906.8 ms CPU over 55.04 s, not compared against control.
+Artifacts: `build/performance/p3-prep-thread-frame-diagnostic/` and sibling
+`p3-prep-thread-frame-diagnostic-p2a/`; screen collector is in
+`build/performance/p1b-home-functional-screen-20261229-p2a/`.
+
+Prepared dyld/readahead caches already exist; ordinary QEMU JIT is private and
+does not persist at restart. The dormant ~77 MB shared pool has a 512 MiB
+packed ceiling but remains disabled for this guest. No boot snapshot or shared
+JIT was enabled. Full P3 A/B and native-smoothness acceptance remain open.
+
 ## Clean QEMU replay and canonical host test comparison (2026-12-29)
 
 An isolated QEMU v10.2.0 base plus eight tracked normal patches configured and

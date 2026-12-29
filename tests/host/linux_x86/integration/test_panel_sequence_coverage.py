@@ -68,6 +68,26 @@ class PanelSequenceCoverageTest(unittest.TestCase):
         coverage.observe(source.last_frame_observations)
         self.assertEqual(coverage.report()["observed_frames"], 2)
 
+    def test_frame_metrics_keep_queue_and_end_to_end_stages(self):
+        payload = {"connected": True, "stream_id": "stream-a", "connection_generation": 3,
+                   "dropped_frames": 0, "recent_frames": [frame(
+                       7, 500, recv_ms=3.0, queue_ms=0.5, encode_ms=4.0,
+                       receive_to_encode_done_ms=4.5,
+                   )]}
+        source = WebPanelMetricsSampleSource("http://localhost", start_ns=0, end_ns=1000)
+        with patch("urllib.request.urlopen",
+                   return_value=io.BytesIO(json.dumps(payload).encode("utf-8"))):
+            samples = source.collect_samples("run", "swipe")
+
+        self.assertEqual({sample.metric: sample.value for sample in samples}, {
+            "panel_recv_ms": 3.0,
+            "panel_queue_ms": 0.5,
+            "panel_encode_ms": 4.0,
+            "panel_receive_to_encode_done_ms": 4.5,
+        })
+        self.assertEqual(source.last_drop_identity, ("stream-a", 3))
+        self.assertEqual(source.last_dropped_frames, 0)
+
     def test_counter_reset_starts_unknown_epoch_without_cross_epoch_gap(self):
         coverage = PanelFrameSequenceCoverage()
         coverage.observe(tuple((None, None, sequence, sequence * 10)
