@@ -1,5 +1,17 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Non-Android DisplayOut stub alignment (2026-12-29)
+
+Updated the `#ifndef __ANDROID__` `DisplayOut` stub in
+`gpu/host/display_out.hpp` to match the current `gpu/host/gpu-host.cpp`
+interface (`wait_until_showing` `still_hidden` out-parameter, `defers_color()`,
+three-argument `ShowingFn`, and three-argument `note_presented()`). Added
+`tests/host/linux_x86/display_out_stub_test.cpp`; both the stub test and
+`gpu/host/gpu-host.cpp` syntax check (`-Wall -Wextra -Werror` against
+`build/gpu-patches/reims-vgpu`) pass. `scripts/build-linux-gpu-host.sh`
+requires `IDROID_REIMS_VGPU_DIR` to point at a patched `reims-vgpu` tree
+containing `RgfxSharedEventNames.hpp`. No live GPU-host binary was replaced.
+
 ## Bounded WebSocket pointer move cadence (2026-12-29)
 
 WS pointer moves now send the first position immediately, then retain one

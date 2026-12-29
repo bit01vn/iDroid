@@ -69,14 +69,18 @@ class DisplayOut {
   uint32_t height() const { return 0; }
   int64_t display_period_ns() const { return 0; }
   bool showing() const { return true; }
-  bool wait_until_showing(std::chrono::milliseconds) { return true; }
+  bool wait_until_showing(std::chrono::milliseconds, bool* still_hidden = nullptr) {
+    if (still_hidden) *still_hidden = false;
+    return true;
+  }
   void set_release_callback(DisplayPace::ReleaseFn, void*, DisplayPace::AdmitFn = nullptr) {}
-  using ShowingFn = void (*)(void* ctx, bool showing);
+  bool defers_color() const { return false; }
+  using ShowingFn = void (*)(void* ctx, bool showing, bool defers_color);
   void set_showing_callback(ShowingFn, void*) {}
   bool defer_release(uint64_t, uint64_t, uint64_t) { return false; }
   void begin_unname(uint64_t) {}
   void end_unname(uint64_t) {}
-  void note_presented(uint32_t, uint64_t = 0) {}
+  void note_presented(uint32_t, uint64_t = 0, const DisplayColorState& = {}) {}
   void forget_presented(uint32_t) {}
   void note_drawn(uint32_t) {}
   using Shown = idroid::gpulink::Shown;
