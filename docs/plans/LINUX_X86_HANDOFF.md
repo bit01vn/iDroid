@@ -1,5 +1,12 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Linux x86 responsiveness plan (2026-12-29)
+
+[Plan and acceptance gates in Vietnamese](linux-x86-smoothness.vi.md).
+Planning only. First validate destinations and process identity, then capture
+a fresh touch-to-display window before selecting a bottleneck. Keep runtime
+defaults unchanged. See the [Vietnamese log](LINUX_X86_HANDOFF.vi.md) for checks.
+
 ## Reusable swipe probe and application transitions
 
 - `scripts/measure_panel_swipes.py` accepts two locally supplied reference

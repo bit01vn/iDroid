@@ -1,5 +1,14 @@
 # iDroid Linux `x86_64` — Tiến độ và bàn giao
 
+## Kế hoạch độ mượt Linux x86 (2026-12-29)
+
+- Đã đối chiếu hai handoff với benchmark và giới hạn 4096 mẫu swap.
+  [Kế hoạch và tiêu chí nghiệm thu](linux-x86-smoothness.vi.md).
+- Đã chạy lại 4 test swipe và 3 test benchmark, đều qua ngoài sandbox
+  vì HTTP localhost bị chặn trong sandbox. Chưa đo live hay đổi runtime.
+- Tiếp theo làm P1, kiểm tra đích và vòng đời tiến trình trong benchmark.
+  P2 cần cửa sổ trace mới. Giữ nguyên cache và ASLR.
+
 ## Hiệu chỉnh độ tin cậy benchmark (2026-12-29)
 
 - Các lượt v1–v7 chỉ quan sát JPEG server; không xác nhận app đích hay trang
