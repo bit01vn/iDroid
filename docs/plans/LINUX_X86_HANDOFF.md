@@ -1,5 +1,23 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Lightweight trace comparison (follow-up)
+
+- Separate 64 and 128 MiB GPU sessions used the same QEMU binary with only
+  full-flush trace events enabled. Each produced one parallel-context flush
+  and no capacity-flush event through its 20-swipe test. This does not prove
+  that code translation or cache size has no other effect.
+- Each run reached all 20 expected Home pages, checked against local frame
+  references. For 64 MiB, first-changed JPEG proxy p50/p95 was 555.5/1314.0 ms;
+  179 panel frame intervals in the first second had p50/p95 18.71/145.42 ms.
+  The 128 MiB run measured 337.2/559.7 ms and 602 intervals at 17.73/89.28 ms.
+  Polling ran concurrently with the 0.6 s swipe; the one-second frame window
+  includes 0.4 s afterward. These are server observations, not input-to-glass.
+- Widget readiness differed, so these single sessions cannot attribute the
+  difference to cache size. Idle PSS medians were 18,510 MiB and 20,099 MiB
+  respectively. No cache default was changed. Local measurements, scene
+  references and the exploratory script remain under ignored
+  `build/performance/tcg-reasons/`; they are not firmware-free test fixtures.
+
 ## TCG flush attribution and first untraced gesture run
 
 - `qemu-10.2-tcg-diagnostics.patch` adds opt-in trace events for full flushes

@@ -1,5 +1,22 @@
 # iDroid Linux `x86_64` — Tiến độ và bàn giao
 
+## So sánh trace nhẹ (tiếp theo)
+
+- Hai session GPU 64 và 128 MiB dùng cùng binary QEMU, chỉ bật event full
+  flush. Mỗi session ghi một flush do parallel context và không ghi flush do
+  hết cache trong lượt 20 swipe. Điều này không loại trừ các ảnh hưởng khác
+  của dịch mã hay kích thước cache.
+- Mỗi lượt có 20/20 swipe tới đúng trang Home theo ảnh tham chiếu cục bộ. Với
+  64 MiB, proxy JPEG thay đổi đầu p50/p95 555,5/1314,0 ms; 179 khoảng frame
+  trong giây đầu p50/p95 18,71/145,42 ms. Với 128 MiB, số tương ứng là
+  337,2/559,7 ms và 602 khoảng frame 17,73/89,28 ms. Polling chạy đồng thời
+  với swipe 0,6 s; cửa sổ một giây gồm thêm 0,4 s sau đó. Đây là quan sát
+  server, không phải input-to-glass.
+- Widget sẵn sàng khác nhau nên mỗi cấu hình mới một session không đủ để quy
+  chênh lệch cho cache. PSS idle median lần lượt 18.510 và 20.099 MiB. Không
+  đổi mặc định cache. Số đo, ảnh tham chiếu và script thử nghiệm nằm trong
+  `build/performance/tcg-reasons/` bị git bỏ qua, không phải fixture không firmware.
+
 ## Phân loại flush TCG và lượt vuốt đầu không trace
 
 - `qemu-10.2-tcg-diagnostics.patch` thêm trace chỉ bật khi yêu cầu cho full
