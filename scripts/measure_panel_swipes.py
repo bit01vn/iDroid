@@ -41,7 +41,9 @@ def send_swipe(base, expected, timeout=8):
             raise RuntimeError(f'swipe returned HTTP {response.status}')
 
 
-def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=None, record_intent=None):
+def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=None, record_intent=None, start_page=0):
+    if start_page not in (0, 1):
+        raise ValueError('start_page must be 0 or 1')
     stop = threading.Event()
     frames, errors, results = {}, [], []
     def record(result):
@@ -67,7 +69,7 @@ def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=No
     started_run = time.monotonic_ns()
     try:
         for i in range(count):
-            expected = (i + 1) % 2
+            expected = (i + 1 + start_page) % 2
             try:
                 size, before, identity = fetch_image(base)
                 if size != dimensions or classify(before, references) != 1 - expected:
@@ -85,22 +87,24 @@ def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=No
             action_done, observation_done = threading.Event(), threading.Event()
             failures = []
             confirmation = SceneConfirmation(expected, identity)
-            observation = {'first': None, 'ready': None, 'identity_missing': identity is None}
+            observation = {'first': None, 'ready': None, 'tentative': None,
+                           'terminal_observed_ns': None, 'identity_missing': identity is None}
             action = {'completed_ns': None, 'success': False}
             started = None
             deadline = None
+            cutoff = None
 
             def observe():
                 armed.set()
                 dispatched.wait()
                 try:
                     while not stop_observer.is_set():
-                        remaining = (deadline - time.monotonic_ns()) / 1e9
+                        remaining = (cutoff - time.monotonic_ns()) / 1e9
                         if remaining <= 0:
                             break
                         size, frame, frame_identity = fetch_image(base, timeout=remaining)
                         now = time.monotonic_ns()
-                        if now >= deadline or stop_observer.is_set():
+                        if now >= cutoff or stop_observer.is_set():
                             break
                         observation['identity_missing'] |= frame_identity is None
                         if size != dimensions:
@@ -109,12 +113,25 @@ def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=No
                             elapsed = (now - started) / 1e9
                             if observation['first'] is None and distance(frame, before) > 7:
                                 observation['first'] = elapsed
-                            if confirmation.observe(frame_identity, classify(frame, references), elapsed):
-                                observation['ready'] = elapsed
-                                break
-                        stop_observer.wait(min(.1, max(0, (deadline - time.monotonic_ns()) / 1e9)))
+                            completed = action['completed_ns']
+                            if (action_done.is_set() and action['success'] and completed is not None
+                                    and frame_identity is not None and frame_identity.published_ns > completed):
+                                scene = classify(frame, references)
+                                observation['terminal_observed_ns'] = now
+                                matched = confirmation.observe(frame_identity, scene, elapsed)
+                                if scene == expected and matched:
+                                    if observation['tentative'] is None:
+                                        observation['tentative'] = elapsed
+                                    observation['ready'] = elapsed
+                                else:
+                                    observation['ready'] = None
+                            elif frame_identity is None:
+                                confirmation.observe(None, None, elapsed)
+                                observation['ready'] = None
+                        stop_observer.wait(min(.1, max(0, (cutoff - time.monotonic_ns()) / 1e9)))
                 except Exception as error:
-                    failures.append(str(error))
+                    if time.monotonic_ns() < cutoff and not stop_observer.is_set():
+                        failures.append(str(error))
                 finally:
                     observation_done.set()
 
@@ -130,10 +147,11 @@ def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=No
 
             started = time.monotonic_ns()
             deadline = started + int(trial_budget_s * 1e9)
+            cutoff = deadline - int(min(.1, trial_budget_s * .2) * 1e9)
             observer = threading.Thread(target=observe, daemon=True)
             observer.start()
             if (not armed.wait(max(0, (deadline - time.monotonic_ns()) / 1e9))
-                    or time.monotonic_ns() >= deadline):
+                    or time.monotonic_ns() >= cutoff):
                 stop_observer.set()
                 dispatched.set()
                 record({'iteration': i, 'started_ns': started, 'dispatch_ns': None,
@@ -152,7 +170,7 @@ def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=No
                 stop_observer.set()
                 dispatched.set()
                 raise
-            if time.monotonic_ns() >= deadline:
+            if time.monotonic_ns() >= cutoff:
                 stop_observer.set()
                 dispatched.set()
                 record({'iteration': i, 'started_ns': started, 'dispatch_ns': None,
@@ -178,17 +196,25 @@ def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=No
                 failures.append('swipe worker did not finish; action state uncertain')
             if observer.is_alive():
                 failures.append('observation worker did not stop before deadline')
+            terminal_ns = observation['terminal_observed_ns']
+            terminal_gap = terminal_ns is None or cutoff - terminal_ns > 250_000_000
             ready = (observation['ready'] if action['success'] and action['completed_ns'] is not None
-                     and action['completed_ns'] <= deadline else None)
+                     and action['completed_ns'] <= deadline and not terminal_gap else None)
             outcome = ('confirmed' if ready is not None and not failures and not thread.is_alive()
                        and not observer.is_alive() else 'action_uncertain' if not action['success']
-                       or thread.is_alive() else 'observation_timeout' if ready is None
-                       and time.monotonic_ns() >= deadline else 'observation_failed')
+                       or thread.is_alive() else 'observation_timeout' if observer.is_alive()
+                       else 'terminal_observation_missing' if terminal_gap else
+                       'scene_not_confirmed' if ready is None else 'observation_failed')
             record({'iteration': i, 'started_ns': started, 'dispatch_ns': started,
                             'action_completed_ns': action['completed_ns'], 'action_success': action['success'],
+                            'observation_cutoff_ns': cutoff,
+                            'terminal_observed_ns': terminal_ns,
+                            'terminal_observation_max_gap_s': .25,
+                            'terminal_observation_missing': terminal_gap,
                             'expected_page': expected + 1,
                             'first_changed_server_s': observation['first'],
                             'scene_first_match_server_s': confirmation.first_match,
+                            'scene_tentative_server_s': observation['tentative'],
                             'scene_ready_server_s': ready,
                             'frame_identity_missing': observation['identity_missing'], 'outcome': outcome,
                             'interactive_verified': False, 'errors': list(failures)})
@@ -204,7 +230,7 @@ def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=No
         metric_errors = list(errors)
     if collector.is_alive():
         metric_errors.append('metrics worker did not finish')
-    return {'schema_version': 3, 'swipes': results, 'frames': filtered,
+    return {'schema_version': 4, 'swipes': results, 'frames': filtered,
             'metrics_errors': metric_errors, 'metrics_available': bool(filtered),
             'metrics_coverage': 'unknown; timestamp-deduplicated diagnostic samples only'}
 
@@ -270,8 +296,8 @@ def main():
     with open_journal(journal) as file:
         write = journal_writer(file)
         result = run(args.panel_url.rstrip('/'), references, dimensions, args.count,
-                     record_attempt=lambda attempt: write({'record_type': 'terminal', 'schema_version': 3, 'reference_set': metadata, **attempt}),
-                     record_intent=lambda intent: write({'record_type': 'armed', 'schema_version': 3, 'reference_set': metadata, **intent}))
+                     record_attempt=lambda attempt: write({'record_type': 'terminal', 'schema_version': 4, 'reference_set': metadata, **attempt}),
+                     record_intent=lambda intent: write({'record_type': 'armed', 'schema_version': 4, 'reference_set': metadata, **intent}))
     result['reference_set'] = metadata
     result['trial_journal'] = str(journal)
     args.output.write_text(json.dumps(result, indent=2) + '\n')

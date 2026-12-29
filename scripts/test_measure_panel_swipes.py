@@ -38,7 +38,7 @@ class SwipeTest(unittest.TestCase):
         with patch.object(measure, 'fetch_image', self.frame), \
              patch.object(measure, 'send_swipe', self.swipe), \
              patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('metrics unavailable')):
-            result = measure.run('http://localhost', self.refs, (720, 1096), 2)
+            result = measure.run('http://localhost', self.refs, (720, 1096), 2, trial_budget_s=.6)
         self.assertEqual(self.phases, [1, 0])
         self.assertEqual([r['expected_page'] for r in result['swipes']], [2, 1])
         self.assertTrue(all(r['scene_ready_server_s'] is not None for r in result['swipes']))
@@ -78,7 +78,7 @@ class SwipeTest(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
-            result = measure.run(f'http://127.0.0.1:{server.server_port}', self.refs, (720, 1096), 2)
+            result = measure.run(f'http://127.0.0.1:{server.server_port}', self.refs, (720, 1096), 2, trial_budget_s=.6)
             self.assertEqual(len(result['swipes']), 2)
             self.assertEqual([x['x0'] for x in state['requests']], [.82, .18])
         finally:
@@ -104,8 +104,86 @@ class SwipeTest(unittest.TestCase):
         trial = result['swipes'][0]
         self.assertTrue(trial['action_success'])
         self.assertIsNotNone(trial['scene_ready_server_s'])
-        self.assertLess(trial['dispatch_ns'] + int(trial['scene_ready_server_s'] * 1e9), trial['action_completed_ns'])
-        self.assertEqual(result['schema_version'], 3)
+        self.assertLess(trial['dispatch_ns'] + int(trial['first_changed_server_s'] * 1e9), trial['action_completed_ns'])
+        self.assertGreaterEqual(trial['dispatch_ns'] + int(trial['scene_tentative_server_s'] * 1e9), trial['action_completed_ns'])
+        self.assertEqual(result['schema_version'], 4)
+
+    def test_target_during_post_then_wrong_final_is_rejected(self):
+        seen = threading.Event()
+        def frame(base, timeout=4):
+            result = self.frame(base, timeout)
+            if self.scene == 1:
+                seen.set()
+            return result
+        def swipe(base, expected, timeout=8):
+            self.scene = 1
+            self.assertTrue(seen.wait(.4))
+            time.sleep(.12)
+            self.scene = 0
+        with patch.object(measure, 'fetch_image', frame), \
+             patch.object(measure, 'send_swipe', swipe), \
+             patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+            result = measure.run('http://localhost', self.refs, (720, 1096), 1, trial_budget_s=.7)
+        trial = result['swipes'][0]
+        self.assertIsNotNone(trial['first_changed_server_s'])
+        self.assertIsNone(trial['scene_tentative_server_s'])
+        self.assertIsNone(trial['scene_ready_server_s'])
+        self.assertEqual(trial['outcome'], 'scene_not_confirmed')
+
+    def test_transient_after_action_is_invalidated_by_wrong_final(self):
+        reads = 0
+        def frame(base, timeout=4):
+            nonlocal reads
+            result = self.frame(base, timeout)
+            if self.scene == 1:
+                reads += 1
+                if reads == 3:
+                    self.scene = 0
+            return result
+        with patch.object(measure, 'fetch_image', frame), \
+             patch.object(measure, 'send_swipe', self.swipe), \
+             patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+            result = measure.run('http://localhost', self.refs, (720, 1096), 1, trial_budget_s=.8)
+        trial = result['swipes'][0]
+        self.assertIsNotNone(trial['scene_tentative_server_s'])
+        self.assertIsNone(trial['scene_ready_server_s'])
+        self.assertEqual(trial['outcome'], 'scene_not_confirmed')
+
+    def test_stale_publications_cannot_confirm(self):
+        old = time.monotonic_ns()
+        def frame(base, timeout=4):
+            self.revision += 1
+            identity = measure.parse_identity({'X-Frame-Stream': 'test', 'X-Frame-Revision': str(self.revision),
+                                               'X-Frame-Monotonic-Ns': str(old)})
+            return (720, 1096), self.refs[self.scene], identity
+        with patch.object(measure, 'fetch_image', frame), \
+             patch.object(measure, 'send_swipe', self.swipe), \
+             patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+            result = measure.run('http://localhost', self.refs, (720, 1096), 1, trial_budget_s=.5)
+        self.assertIsNone(result['swipes'][0]['scene_tentative_server_s'])
+        self.assertEqual(result['swipes'][0]['outcome'], 'terminal_observation_missing')
+
+    def test_blocked_terminal_read_cannot_preserve_tentative_confirmation(self):
+        release = threading.Event()
+        reads = 0
+        def frame(base, timeout=4):
+            nonlocal reads
+            reads += 1
+            if reads > 4:
+                release.wait(2)
+            return self.frame(base, timeout)
+        try:
+            with patch.object(measure, 'fetch_image', frame), \
+                 patch.object(measure, 'send_swipe', self.swipe), \
+                 patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+                result = measure.run('http://localhost', self.refs, (720, 1096), 1, trial_budget_s=.8)
+            trial = result['swipes'][0]
+            self.assertIsNotNone(trial['scene_tentative_server_s'])
+            self.assertTrue(trial['terminal_observation_missing'])
+            self.assertIsNone(trial['scene_ready_server_s'])
+            self.assertNotEqual(trial['outcome'], 'confirmed')
+        finally:
+            release.set()
 
     def test_timed_out_input_stops_sequence(self):
         release = threading.Event()
@@ -149,10 +227,21 @@ class SwipeTest(unittest.TestCase):
         finally:
             release.set()
 
+    def test_start_from_second_page_uses_reverse_gesture(self):
+        self.scene = 1
+        with patch.object(measure, 'fetch_image', self.frame), \
+             patch.object(measure, 'send_swipe', self.swipe), \
+             patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+            result = measure.run('http://localhost', self.refs, (720, 1096), 1,
+                                 trial_budget_s=.5, start_page=1)
+        self.assertEqual(self.phases, [0])
+        self.assertEqual(result['swipes'][0]['outcome'], 'confirmed')
+        self.assertEqual(result['swipes'][0]['gesture'], measure.home_swipe(False))
+
     def test_rejects_wrong_initial_scene(self):
         self.scene = 1
         with patch.object(measure, 'fetch_image', self.frame), patch.object(measure, 'send_swipe', self.swipe):
-            result = measure.run('http://localhost', self.refs, (720, 1096), 2)
+            result = measure.run('http://localhost', self.refs, (720, 1096), 2, trial_budget_s=.6)
         self.assertEqual(result['swipes'][0]['outcome'], 'invalid_start')
         self.assertEqual(self.phases, [])
 
@@ -164,7 +253,7 @@ class SwipeTest(unittest.TestCase):
         with patch.object(measure, 'fetch_image', self.frame), \
              patch.object(measure, 'send_swipe', swipe), \
              patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
-            result = measure.run('http://localhost', self.refs, (720, 1096), 2,
+            result = measure.run('http://localhost', self.refs, (720, 1096), 2, trial_budget_s=.6,
                                  record_attempt=lambda trial: records.append(dict(trial)))
         self.assertEqual(len(records), 2)
         self.assertEqual([r['outcome'] for r in records], ['confirmed', 'confirmed'])
@@ -191,7 +280,7 @@ class SwipeTest(unittest.TestCase):
              patch.object(measure, 'send_swipe', self.swipe), \
              patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
             with self.assertRaisesRegex(OSError, 'disk full'):
-                measure.run('http://localhost', self.refs, (720, 1096), 2, record_attempt=fail_record)
+                measure.run('http://localhost', self.refs, (720, 1096), 2, trial_budget_s=.6, record_attempt=fail_record)
         self.assertEqual(self.phases, [1])
 
     def test_failed_input_stops_sequence(self):
@@ -201,7 +290,7 @@ class SwipeTest(unittest.TestCase):
              patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')), \
              patch.object(measure.time, 'sleep', return_value=None):
             with patch.object(measure, 'classify', return_value=0):
-                result = measure.run('http://localhost', self.refs, (720, 1096), 2)
+                result = measure.run('http://localhost', self.refs, (720, 1096), 2, trial_budget_s=.6)
         self.assertEqual(len(result['swipes']), 1)
         self.assertTrue(result['swipes'][0]['errors'])
 

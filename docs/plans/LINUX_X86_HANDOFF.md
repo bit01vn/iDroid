@@ -1,5 +1,25 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P1b schema 4 post-release/end-window verification (2026-12-29)
+
+The probe/benchmark no longer accept a target matched only during the gesture.
+Schema 4 counts target frames published strictly after successful action
+completion and keeps observing until the cutoff, invalidating later wrong or
+unknown scenes. A classified GET must complete within 250 ms of that cutoff;
+a stalled final read cannot retain an earlier tentative success. The eight-
+second budget reserves up to 100 ms for shutdown. Reports separate tentative
+confirmation from terminal observation, preserve raw first-change timing and
+expose the cutoff. These semantics must not be pooled with schema 3 latency.
+Validated start_page selection permits known-page recovery without swapping
+fixture identities. Root reran 16 swipe and five benchmark tests successfully,
+including during-POST/transient-target/stalled-terminal-read counterexamples.
+
+The user reserved the guest for automated testing. A separately journaled
+Home gesture from Settings Battery returned 204 and Home A was visually
+observed after eight seconds; widgets were still loading. No replay was sent.
+Evidence is under `build/performance/p1b-v4-home-20261229/`. New acceptance
+trials wait for readiness and independently checked references.
+
 ## Home confirmation false positive: P3 blocked (2026-12-29)
 
 After reboot reached Home, a diagnostic A→B→A probe initially reported two

@@ -233,13 +233,13 @@ def main():
         resources_idle = collect_process_resources(args.state_dir)
         result = swipe_probe.run(args.panel_url.rstrip('/'), references, dimensions, args.swipes,
                                  record_attempt=lambda attempt: write(
-                                     {'record_type': 'terminal', 'schema_version': 3, 'reference_set': metadata, **attempt}),
+                                     {'record_type': 'terminal', 'schema_version': 4, 'reference_set': metadata, **attempt}),
                                  record_intent=lambda intent: write(
-                                     {'record_type': 'armed', 'schema_version': 3, 'reference_set': metadata, **intent}))
+                                     {'record_type': 'armed', 'schema_version': 4, 'reference_set': metadata, **intent}))
         resources_active = collect_process_resources(args.state_dir)
     swipes = result['swipes']
     report = {
-        'schema_version': 3, 'reference_set': metadata, 'trial_journal': str(journal),
+        'schema_version': 4, 'reference_set': metadata, 'trial_journal': str(journal),
         'open_settings_app': None,
         'settings_unavailable_reason': 'no verified reference or interactivity probe',
         'swipes': swipes, 'swipes_summary': {

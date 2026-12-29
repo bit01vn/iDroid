@@ -61,7 +61,7 @@ class BenchmarkTest(unittest.TestCase):
             self.assertEqual(exit_code.exception.code, 1)
             self.assertEqual(probe.call_args.args[3], 2)
             report = json.loads(output.read_text())
-            self.assertEqual(report['schema_version'], 3)
+            self.assertEqual(report['schema_version'], 4)
             self.assertIsNone(report['open_settings_app'])
             journal = json.loads(Path(report['trial_journal']).read_text())
             self.assertEqual(journal['outcome'], 'invalid_start')
