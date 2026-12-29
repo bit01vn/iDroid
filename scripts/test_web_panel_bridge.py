@@ -138,7 +138,7 @@ class PanelBridgeIntegration(unittest.TestCase):
                 return b"encoded-frame"
 
         bridge.encoder = OneFrameEncoder()
-        with patch.object(time, "monotonic_ns", side_effect=[3_000_000, 8_000_000]):
+        with patch.object(time, "monotonic_ns", side_effect=[3_000_000, 8_000_000, 9_000_000]):
             bridge._encode_loop()
         frame = bridge.metrics_snapshot()["recent_frames"][0]
         self.assertEqual(frame["queue_ms"], 2.0)

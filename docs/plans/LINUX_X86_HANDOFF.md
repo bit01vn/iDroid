@@ -1,5 +1,34 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P1a scene recognition and live Home check (2026-12-29)
+
+Extracted image comparison and frame freshness into `scripts/scene_recognition.py`.
+The swipe probe requires two different frame revisions from one stream, records
+first match and confirmation separately, and marks missing frame identity.
+A legacy server can still be read, but cannot produce a verified confirmation.
+The report records reference hashes, crop, threshold, locale and layout. Frame
+publication timestamp is now taken under the publication lock.
+
+On an isolated NVIDIA session at 128 MiB, two Home swipes and then ten
+automated swipes confirmed their expected pages with no metrics errors.
+A separate 20-swipe check captured one frame per action. Visual review of the
+contact sheet agreed with all classifications, ten per Home page. The boot
+screen was rejected as unknown. Artifacts are ignored in
+`build/performance/p1a-live/`. This validates Home only and does not establish
+input-to-glass latency. Settings, Files and switcher reference sets and
+negative/transition calibration on their scenes remain. A static scene with
+only one published frame cannot be confirmed by repeated reads.
+
+The live runtime used the previous committed panel implementation
+`5966b9e4`, so its publication timestamp precedes acquisition of the
+publication lock. The corrected timestamp was tested offline after staging.
+The guest initially stayed on the boot image before reaching Home. Two early
+swipes were attempted, one before Home had settled. The isolated session
+was stopped. The fixture suites passed for recognition (5), identity (3),
+swipe (4), benchmark (3), bridge (16) and web panel (8). Slow-reader testing
+intentionally disconnects a client and causes a server connection-reset log.
+Pre-existing local changes were present during testing.
+
 ## P1a frame identity checkpoint (2026-12-29)
 
 The web panel now snapshots JPEG bytes, process-unique stream ID, monotonic

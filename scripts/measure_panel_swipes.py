@@ -6,35 +6,22 @@ This observes JPEGs on the host, not browser display or input-to-glass latency.
 """
 import argparse
 import io
+import hashlib
 import json
 from pathlib import Path
 import threading
 import time
 import urllib.request
 
-from PIL import Image, ImageChops, ImageStat
-
-
-def crop_image(image):
-    image = image.convert('RGB')
-    w, h = image.size
-    return image.crop((int(w * .10), int(h * .58), int(w * .90), int(h * .80))).resize((96, 32))
-
-
-def distance(left, right):
-    return sum(ImageStat.Stat(ImageChops.difference(left, right)).mean) / 3
+from PIL import Image
+from scene_recognition import crop_image, distance, classify, parse_identity, SceneConfirmation
 
 
 def fetch_image(base):
     with urllib.request.urlopen(base + '/frame.jpg', timeout=4) as response:
+        identity = parse_identity(response.headers)
         with Image.open(io.BytesIO(response.read())) as image:
-            return image.size, crop_image(image)
-
-
-def classify(frame, references):
-    values = [distance(frame, reference) for reference in references]
-    winner = 0 if values[0] < values[1] else 1
-    return winner if values[winner] < 20 and values[winner] + 6 < values[1 - winner] else None
+            return image.size, crop_image(image), identity
 
 
 def send_swipe(base, expected):
@@ -48,7 +35,7 @@ def send_swipe(base, expected):
 
 
 def run(base, references, dimensions, count):
-    size, before = fetch_image(base)
+    size, before, identity = fetch_image(base)
     if size != dimensions or classify(before, references) != 0:
         raise RuntimeError('guest is not on reference page 1')
     stop = threading.Event()
@@ -73,7 +60,7 @@ def run(base, references, dimensions, count):
         for i in range(count):
             expected = (i + 1) % 2
             try:
-                size, before = fetch_image(base)
+                size, before, identity = fetch_image(base)
                 if size != dimensions or classify(before, references) != 1 - expected:
                     raise RuntimeError(f'unexpected starting scene at swipe {i}')
             except Exception as error:
@@ -91,17 +78,21 @@ def run(base, references, dimensions, count):
             thread = threading.Thread(target=worker, daemon=True)
             thread.start()
             first, ready = None, None
+            confirmation = SceneConfirmation(expected, identity)
+            identity_missing = identity is None
             try:
                 while time.monotonic_ns() - started < 8_000_000_000:
                     if failures and not thread.is_alive():
                         break
-                    size, frame = fetch_image(base)
+                    size, frame, frame_identity = fetch_image(base)
+                    identity_missing = identity_missing or frame_identity is None
                     if size != dimensions:
                         raise RuntimeError('frame dimensions changed')
                     elapsed = (time.monotonic_ns() - started) / 1e9
                     if first is None and distance(frame, before) > 7:
                         first = elapsed
-                    if not thread.is_alive() and classify(frame, references) == expected:
+                    confirmed = confirmation.observe(frame_identity, classify(frame, references), elapsed)
+                    if not thread.is_alive() and confirmed:
                         ready = elapsed
                         break
                     time.sleep(.1)
@@ -112,8 +103,9 @@ def run(base, references, dimensions, count):
             if thread.is_alive():
                 failures.append('swipe worker did not finish')
             results.append({'iteration': i, 'started_ns': started, 'expected_page': expected + 1,
-                            'first_changed_server_s': first, 'scene_ready_server_s': ready,
-                            'errors': failures})
+                            'first_changed_server_s': first, 'scene_first_match_server_s': confirmation.first_match,
+                            'scene_ready_server_s': ready,
+                            'frame_identity_missing': identity_missing, 'errors': failures})
             if thread.is_alive() or failures or ready is None:
                 break
             time.sleep(.7)
@@ -137,6 +129,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--panel-url', default='http://127.0.0.1:8080')
     parser.add_argument('--count', type=int, default=20)
+    parser.add_argument('--reference-locale', default='unknown')
+    parser.add_argument('--reference-layout', default='unknown')
     args = parser.parse_args()
     if not 1 <= args.count <= 100:
         parser.error('count must be between 1 and 100')
@@ -148,6 +142,13 @@ def main():
     if sizes[0] != sizes[1] or min(sizes[0]) < 96 or distance(*references) <= 12:
         parser.error('reference images must have matching dimensions and distinct scenes')
     result = run(args.panel_url.rstrip('/'), references, sizes[0], args.count)
+    result['reference_set'] = {
+        'version': 1, 'dimensions': sizes[0], 'locale': args.reference_locale,
+        'layout': args.reference_layout, 'crop': [0.10, 0.58, 0.90, 0.80],
+        'resize': [96, 32], 'threshold': 20, 'margin': 6,
+        'sha256': [hashlib.sha256(path.read_bytes()).hexdigest()
+                   for path in (args.reference_page1, args.reference_page2)],
+    }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + '\n')
     if len(result['swipes']) != args.count or any(x['scene_ready_server_s'] is None or x['errors'] for x in result['swipes']):

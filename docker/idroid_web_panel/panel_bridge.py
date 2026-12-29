@@ -117,7 +117,7 @@ class PanelBridge:
                     self.frames += 1
                     self.frame_revision += 1
                     self.jpeg = jpg
-                    self.frame_published_ns = done_ns
+                    self.frame_published_ns = time.monotonic_ns()
                     entry: dict[str, float | int] = {
                         "monotonic_ns": done_ns,
                         "frame": self.frames,

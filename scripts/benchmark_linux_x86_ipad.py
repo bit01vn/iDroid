@@ -10,7 +10,8 @@ from pathlib import Path
 import subprocess
 import time
 import urllib.request
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image
+from scene_recognition import frame_diff_rms
 
 
 def api_get_json(base_url: str, path: str) -> dict:
@@ -40,15 +41,6 @@ def api_tap(base_url: str, x: float, y: float) -> None:
     api_post(base_url, "/api/touch", {"phase": 0, "x": x, "y": y})
     time.sleep(0.05)
     api_post(base_url, "/api/touch", {"phase": 2, "x": x, "y": y})
-
-
-def frame_diff_rms(a: Image.Image, b: Image.Image) -> float:
-    # Crop out top status bar (clock) to avoid false diffs from minute ticks.
-    w, h = a.size
-    box = (0, int(h * 0.05), w, h)
-    diff = ImageChops.difference(a.crop(box), b.crop(box))
-    rms = ImageStat.Stat(diff).rms
-    return sum(rms) / len(rms)
 
 
 def measure_transition(base_url: str, action_fn, window_s: float = 4.0) -> dict:

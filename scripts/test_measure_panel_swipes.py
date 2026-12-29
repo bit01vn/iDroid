@@ -16,9 +16,11 @@ class SwipeTest(unittest.TestCase):
         self.refs = [Image.new('RGB', (96, 32), color) for color in ('black', 'white')]
         self.scene = 0
         self.phases = []
+        self.revision = 0
 
     def frame(self, base):
-        return (720, 1096), self.refs[self.scene]
+        self.revision += 1
+        return (720, 1096), self.refs[self.scene], measure.parse_identity({'X-Frame-Stream': 'test', 'X-Frame-Revision': str(self.revision), 'X-Frame-Monotonic-Ns': str(self.revision)})
 
     def swipe(self, base, expected):
         self.phases.append(expected)
@@ -41,7 +43,7 @@ class SwipeTest(unittest.TestCase):
             buffer = io.BytesIO()
             Image.new('RGB', (720, 1096), color).save(buffer, format='JPEG')
             frames.append(buffer.getvalue())
-        state = {'page': 0, 'requests': []}
+        state = {'page': 0, 'requests': [], 'revision': 0}
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
@@ -49,6 +51,11 @@ class SwipeTest(unittest.TestCase):
                 body = (frames[state['page']] if self.path == '/frame.jpg' else
                         json.dumps({'recent_frames': []}).encode())
                 self.send_response(200)
+                if self.path == '/frame.jpg':
+                    state['revision'] += 1
+                    self.send_header('X-Frame-Stream', 'test')
+                    self.send_header('X-Frame-Revision', str(state['revision']))
+                    self.send_header('X-Frame-Monotonic-Ns', str(state['revision']))
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -84,7 +91,7 @@ class SwipeTest(unittest.TestCase):
         with patch.object(measure, 'fetch_image', self.frame), patch.object(measure, 'send_swipe', fail), \
              patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')), \
              patch.object(measure.time, 'sleep', return_value=None):
-            with patch.object(measure, 'classify', side_effect=[0, 0, 1]):
+            with patch.object(measure, 'classify', return_value=0):
                 result = measure.run('http://localhost', self.refs, (720, 1096), 2)
         self.assertEqual(len(result['swipes']), 1)
         self.assertTrue(result['swipes'][0]['errors'])
