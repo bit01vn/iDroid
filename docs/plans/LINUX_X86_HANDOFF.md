@@ -1,5 +1,43 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 4: session-owned daemon lifecycle
+
+Luna implemented an isolated session helper and explicit `--shared-tb-async`
+flag, requiring `--shared-tb-multi`. The exact selected QEMU is probed for
+`idroid-async-tb-v1` and pinned for launch; old binaries are rejected before
+writer startup. Ordinary sessions clear inherited async environment settings.
+Async caches use `<root-parent>/cache/tb_multi/async-v1/shared_core.tb`; each
+launch gets a separate private runtime socket directory. Existing legacy
+caches and running sessions were not changed.
+
+The writer is optional: missing, failed or dead writers leave async requested
+so QEMU drops persistence and uses private translation, without synchronous
+fallback. Readiness checks the fresh log, private socket and peer PID/UID.
+Stop waits for identified scratch producers before stopping the writer through
+a verified pidfd. If producer shutdown cannot be established, writer/state
+metadata are preserved for retry. Startup rollback also preserves ownership
+when cleanup is incomplete. Cleanup only unlinks the recorded socket identity
+and removes an empty matching runtime directory; persistent data survives.
+Pidfd support is checked before spawning this service.
+
+Root independently passed all 42 new and existing firmware-free session
+lifecycle tests after final peer verification was added. Nine focused tests
+exercise real daemon/fake-QEMU launch, old probe refusal, unavailable/dead
+writer, stale async environment, replaced sockets, wrong process generation,
+producer stop ordering and incomplete rollback. Reproduce with:
+
+```sh
+python3 -m unittest tests.host.linux_x86.test_session_async_tb \
+  tests.host.linux_x86.integration.test_session_lifecycle
+```
+
+This is host orchestration coverage, not an iPadOS boot/performance test. To
+build the helper separately use `scripts/build-shared-tb-writer.sh`; experimental
+QEMU remains separately built/selected. No runtime deployment or guest enable
+was performed. The mapping-cache follow-up found and is fixing an additional
+cross-guest-base cache-hit crash; that fix must pass before considering guest
+activation. Async remains OFF by default.
+
 ## Async writer phase 3b: opt-in QEMU integration and translated fork tests
 
 Terra implemented the third experimental QEMU patch; root reviewed it and

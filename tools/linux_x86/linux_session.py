@@ -28,6 +28,15 @@ from tools.linux_x86.infrastructure.adapters.filesystem_vulkan_icd_manifest_cata
 from tools.linux_x86.infrastructure.adapters.posix_fadvise_page_cache_advisor import (
     PosixFadvisePageCacheAdvisor,
 )
+from tools.linux_x86.shared_tb.session_async import (
+    cleanup_owned_runtime,
+    create_runtime_directory,
+    prepare_store_path,
+    probe_qemu,
+    require_pidfd_support,
+    stop_writer,
+    wait_for_writer_ready,
+)
 
 
 def default_translation_cache_mib() -> int:
@@ -137,7 +146,7 @@ class LinuxSession:
             if identity is not None:
                 matched[pid] = identity
         if not matched:
-            return
+            return True
         for pid in matched:
             try:
                 os.kill(pid, signal.SIGTERM)
@@ -146,7 +155,7 @@ class LinuxSession:
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             if not any(self.identity(pid) == ident for pid, ident in matched.items()):
-                return
+                return True
             time.sleep(0.05)
         for pid, ident in matched.items():
             if self.identity(pid) == ident:
@@ -154,12 +163,23 @@ class LinuxSession:
                     os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if not any(self.identity(pid) == ident for pid, ident in matched.items()):
+                return True
+            time.sleep(0.05)
+        return not any(self.identity(pid) == ident for pid, ident in matched.items())
 
     def stop(self, state):
         for name in ("web-panel", "host-audio", "ikernel", "gpu-host", "host-network"):
             self.terminate(state.get(name))
             (self.directory / f"{name}.pid").unlink(missing_ok=True)
-        self._terminate_scratch_processes()
+        producers_stopped = self._terminate_scratch_processes()
+        if isinstance(state.get("shared_tb_async_writer"), dict):
+            if not producers_stopped:
+                raise RuntimeError("scratch guest producers remain alive; async TB writer and session metadata preserved")
+            stop_writer(state["shared_tb_async_writer"], self.identity)
+            (self.directory / "shared-tb-writer.pid").unlink(missing_ok=True)
         (self.directory / "gpu.sock").unlink(missing_ok=True)
         (self.directory / "audio.sock").unlink(missing_ok=True)
         shutil.rmtree(self.directory / "scratch" / ".ikernel-shm", ignore_errors=True)
@@ -181,7 +201,19 @@ class LinuxSession:
         print(f"Panel TCP:      127.0.0.1:{state.get('panel_port', 'unknown')}")
         if state.get("translation_cache_mib") is not None:
             print(f"Translation cache: {state['translation_cache_mib']} MiB per process")
-        if state.get("shared_tb"):
+        if state.get("shared_tb_async_requested"):
+            print("Shared TB:      async requested (cache use unverified; misses stay private)")
+            store_path = state.get("shared_tb_store")
+            if store_path:
+                print(f"Shared TB store: {store_path}")
+                try:
+                    print(f"Shared TB disk occupancy: {Path(store_path).stat().st_size} bytes")
+                except OSError:
+                    print("Shared TB disk occupancy: unavailable")
+            else:
+                print("Shared TB store: unavailable")
+                print("Shared TB disk occupancy: unavailable")
+        elif state.get("shared_tb"):
             print("Shared TB:      enabled")
             store_path = state.get("shared_tb_store")
             if store_path:
@@ -196,6 +228,13 @@ class LinuxSession:
                 print("Shared TB disk occupancy: unavailable")
         else:
             print("Shared TB:      disabled")
+        if state.get("shared_tb_async_requested"):
+            writer = state.get("shared_tb_async_writer", {})
+            if self.alive(writer):
+                print(f"Async TB writer: running (PID {writer['pid']})")
+            else:
+                reason = "writer exited" if writer.get("ready") else writer.get("reason", "not running")
+                print(f"Async TB writer: unavailable ({reason})")
         if self.alive(state.get("web-panel")):
             print(f"Web UI:         http://127.0.0.1:{state.get('web_port', 'unknown')}")
         if self.alive(state.get("host-network")):
@@ -269,7 +308,25 @@ class LinuxSession:
                 environment["QEMU_TB_SIZE"] = str(arguments.translation_cache_mib)
             environment.setdefault("QEMU_TB_SIZE", str(default_translation_cache_mib()))
             state["translation_cache_mib"] = environment["QEMU_TB_SIZE"]
-            if getattr(arguments, "shared_tb", False) or environment.get("IDROID_SESSION_SHARED_TB") == "1":
+            async_requested = bool(getattr(arguments, "shared_tb_async", False))
+            async_writer_child = None
+            if async_requested:
+                translator_value = environment.get("IDROID_QEMU_AARCH64")
+                if not translator_value:
+                    translator_value = str(
+                        Path(os.environ["IDROID_SESSION_REPOSITORY"])
+                        / "build/host-kernel-tools/qemu-shared-build/qemu-aarch64"
+                    )
+                selected_translator = Path(translator_value).resolve()
+                probe_qemu(selected_translator)
+                environment["IDROID_SESSION_TRANSLATOR"] = str(selected_translator)
+                environment["IDROID_QEMU_ASYNC_DIR"] = ""
+            else:
+                for key in ("IDROID_QEMU_ASYNC_TB", "IDROID_QEMU_ASYNC_CORE_STORE",
+                            "IDROID_QEMU_ASYNC_DIR"):
+                    environment.pop(key, None)
+            if not async_requested and (getattr(arguments, "shared_tb", False) or
+                                        environment.get("IDROID_SESSION_SHARED_TB") == "1"):
                 if "IDROID_QEMU_SHARED_TB_STORE" in environment:
                     shared_tb_store = Path(environment["IDROID_QEMU_SHARED_TB_STORE"]).resolve()
                 else:
@@ -288,7 +345,18 @@ class LinuxSession:
                     environment["IDROID_QEMU_AARCH64"] = str(shared_qemu)
                 state["shared_tb"] = True
                 state["shared_tb_store"] = str(shared_tb_store)
-            if getattr(arguments, "shared_tb_multi", False) or environment.get("IDROID_SESSION_SHARED_TB_MULTI") == "1":
+            if async_requested:
+                environment["IDROID_QEMU_ASYNC_TB"] = "1"
+                environment["IDROID_QEMU_ASYNC_CORE_STORE"] = str(root.parent / "cache" / "tb_multi" / "async-v1" / "shared_core.tb")
+                environment["IDROID_QEMU_SHARED_TB_MULTI"] = "1"
+                environment["IDROID_QEMU_PORTABLE_TB"] = "1"
+                environment["IDROID_QEMU_PRECACHE"] = "1"
+                environment["IDROID_QEMU_SHARED_TB_DIR"] = str(root.parent / "cache" / "tb_multi" / "async-v1")
+                state["shared_tb_async_requested"] = True
+                state["shared_tb_multi"] = True
+                state["shared_tb_dir"] = environment["IDROID_QEMU_SHARED_TB_DIR"]
+                state["shared_tb_store"] = environment["IDROID_QEMU_ASYNC_CORE_STORE"]
+            elif getattr(arguments, "shared_tb_multi", False) or environment.get("IDROID_SESSION_SHARED_TB_MULTI") == "1":
                 if "IDROID_QEMU_SHARED_TB_DIR" in environment:
                     shared_tb_dir = Path(environment["IDROID_QEMU_SHARED_TB_DIR"]).resolve()
                 else:
@@ -302,6 +370,7 @@ class LinuxSession:
                 state["shared_tb_multi"] = True
                 state["shared_tb_dir"] = str(shared_tb_dir)
             children = []
+            optional_children = []
             try:
                 panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(
                     Path(os.environ["IDROID_SESSION_REPOSITORY"]) / "docker/web-panel.py")))
@@ -389,6 +458,58 @@ class LinuxSession:
                         ),
                         shared_tb_stores=multi_tb_stores or None,
                     )
+                if async_requested:
+                    writer_record = {"reason": "writer unavailable"}
+                    runtime = None
+                    try:
+                        require_pidfd_support()
+                        store_path = prepare_store_path(root.parent)
+                        runtime = create_runtime_directory(self.directory)
+                        environment["IDROID_QEMU_ASYNC_CORE_STORE"] = str(store_path)
+                        environment["IDROID_QEMU_ASYNC_DIR"] = runtime["directory"]
+                        state["shared_tb_store"] = str(store_path)
+                        writer_path = Path(environment.get(
+                            "IDROID_SESSION_TB_WRITER",
+                            str(Path(os.environ["IDROID_SESSION_REPOSITORY"]) /
+                                "build/host-kernel-tools/shared-tb-writer"),
+                        ))
+                        if not writer_path.is_file() or not os.access(writer_path, os.X_OK):
+                            writer_record = {**runtime, "reason": f"missing executable: {writer_path}"}
+                        else:
+                            async_writer_child, writer_record = self.launch(
+                                [str(writer_path), runtime["directory"], str(store_path)],
+                                "shared-tb-writer",
+                            )
+                            writer_record.update(runtime)
+                            optional_children.append(async_writer_child)
+                            ready, reason = wait_for_writer_ready(
+                                async_writer_child, writer_record,
+                                self.directory / "shared-tb-writer.log", self.identity,
+                            )
+                            if not ready:
+                                writer_record["reason"] = reason
+                                stop_writer(writer_record, self.identity)
+                                async_writer_child.wait(timeout=2)
+                                async_writer_child = None
+                            else:
+                                writer_record["ready"] = True
+                    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                        writer_record = {**(runtime or {}), **writer_record, "reason": str(error)}
+                        if async_writer_child is not None:
+                            try:
+                                stop_writer(writer_record, self.identity)
+                            except RuntimeError as stop_error:
+                                writer_record["reason"] += f"; stop failed: {stop_error}"
+                            try:
+                                async_writer_child.wait(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                pass
+                            async_writer_child = None
+                        elif runtime is not None:
+                            cleanup_owned_runtime(runtime)
+                    state["shared_tb_async_writer"] = writer_record
+                    if not writer_record.get("ready"):
+                        print(f"Async TB writer unavailable: {writer_record.get('reason', 'not running')}")
                 child, state["ikernel"] = self.launch(command, "ikernel", environment)
                 children.append(child)
                 panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(
@@ -420,13 +541,35 @@ class LinuxSession:
                         (self.directory / f"{name}.pid").write_text(str(state[name]["pid"]))
                 for name in ("panel", "web"):
                     (self.directory / f"{name}.port").write_text(str(state[f"{name}_port"]))
-            except BaseException:
-                self.stop(state)
-                for child in children:
-                    child.wait(timeout=3)
-                raise
+                if isinstance(state.get("shared_tb_async_writer"), dict):
+                    writer_pid = state["shared_tb_async_writer"].get("pid")
+                    if isinstance(writer_pid, int) and writer_pid > 1:
+                        (self.directory / "shared-tb-writer.pid").write_text(str(writer_pid))
+            except BaseException as startup_error:
+                self._rollback_start(state, children + optional_children, startup_error)
+                raise startup_error
             self.status(state)
             return 0
+
+    def _rollback_start(self, state, children, startup_error):
+        # Preserve verified ownership if teardown cannot prove all producers stopped.
+        self.record.write_text(json.dumps(state))
+        writer_record = state.get("shared_tb_async_writer")
+        writer_pid = writer_record.get("pid") if isinstance(writer_record, dict) else None
+        if isinstance(writer_pid, int) and writer_pid > 1:
+            (self.directory / "shared-tb-writer.pid").write_text(str(writer_pid))
+        try:
+            self.stop(state)
+        except BaseException as cleanup_error:
+            raise RuntimeError(
+                f"startup failed ({startup_error}); cleanup incomplete ({cleanup_error}); "
+                "verified session metadata was preserved"
+            ) from cleanup_error
+        for child in children:
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def main():
@@ -450,6 +593,8 @@ def main():
                         help="enable experimental shared-TB QEMU binary and portable TB pool")
     parser.add_argument("--shared-tb-multi", action="store_true",
                         help="enable opt-in multi-file TB cache (shared_core.tb + app_<name>.tb)")
+    parser.add_argument("--shared-tb-async", action="store_true",
+                        help="enable experimental core-only asynchronous TB persistence (requires --shared-tb-multi)")
     parser.add_argument("--gpu", action="store_true",
                         help="start Linux gpu-host and pass --gpu SOCKET to ikernel")
     parser.add_argument("--surface-ram", type=int, default=256,
@@ -459,6 +604,8 @@ def main():
         parser.error("--host-location requires a nonzero --web-port")
     if arguments.translation_cache_mib is not None and not 1 <= arguments.translation_cache_mib <= 4294967295:
         parser.error("--translation-cache-mib must be between 1 and 4294967295")
+    if arguments.shared_tb_async and not arguments.shared_tb_multi:
+        parser.error("--shared-tb-async requires --shared-tb-multi")
     if not all(0 <= port <= 65535 for port in (arguments.panel_port, arguments.web_port)):
         parser.error("ports must be between 0 and 65535")
     try:
