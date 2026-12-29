@@ -1,5 +1,16 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P1b pre-dispatch frame filter (2026-12-29)
+
+The swipe probe now excludes identified frames published before its dispatch
+timestamp from response and confirmation measurements. A regression covers
+the timestamp boundary; all five swipe tests passed. On the running guest two
+Home swipes passed with identified frames, observed confirmation at 1.007 s
+and 1.318 s, and no reported metrics errors. This is server observation, not
+input-to-glass or an A/B. P1b remains incomplete: the worker's timeout and
+cancellation, durable outcomes, and observer arming still need the plan's
+coverage. No native-smoothness claim follows from these two trials.
+
 ## Web input event coalescing (2026-12-29)
 
 Live follow-up with the checkout panel and C++ encoder: the Home gesture

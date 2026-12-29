@@ -4,6 +4,7 @@
 import io
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,13 @@ import measure_panel_swipes as measure
 
 
 class SwipeTest(unittest.TestCase):
+    def test_frame_published_before_dispatch_is_not_response(self):
+        identity = measure.parse_identity({'X-Frame-Stream': 'a', 'X-Frame-Revision': '2',
+                                           'X-Frame-Monotonic-Ns': '99'})
+        self.assertTrue(measure.published_before_dispatch(identity, 100))
+        self.assertFalse(measure.published_before_dispatch(identity, 99))
+        self.assertFalse(measure.published_before_dispatch(None, 100))
+
     def setUp(self):
         self.refs = [Image.new('RGB', (96, 32), color) for color in ('black', 'white')]
         self.scene = 0
@@ -20,7 +28,7 @@ class SwipeTest(unittest.TestCase):
 
     def frame(self, base):
         self.revision += 1
-        return (720, 1096), self.refs[self.scene], measure.parse_identity({'X-Frame-Stream': 'test', 'X-Frame-Revision': str(self.revision), 'X-Frame-Monotonic-Ns': str(self.revision)})
+        return (720, 1096), self.refs[self.scene], measure.parse_identity({'X-Frame-Stream': 'test', 'X-Frame-Revision': str(self.revision), 'X-Frame-Monotonic-Ns': str(time.monotonic_ns())})
 
     def swipe(self, base, expected):
         self.phases.append(expected)
@@ -55,7 +63,7 @@ class SwipeTest(unittest.TestCase):
                     state['revision'] += 1
                     self.send_header('X-Frame-Stream', 'test')
                     self.send_header('X-Frame-Revision', str(state['revision']))
-                    self.send_header('X-Frame-Monotonic-Ns', str(state['revision']))
+                    self.send_header('X-Frame-Monotonic-Ns', str(time.monotonic_ns()))
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)

@@ -17,6 +17,10 @@ from PIL import Image
 from scene_recognition import crop_image, distance, classify, parse_identity, SceneConfirmation
 
 
+def published_before_dispatch(identity, dispatch_ns):
+    return identity is not None and identity.published_ns < dispatch_ns
+
+
 def fetch_image(base):
     with urllib.request.urlopen(base + '/frame.jpg', timeout=4) as response:
         identity = parse_identity(response.headers)
@@ -88,6 +92,11 @@ def run(base, references, dimensions, count):
                     identity_missing = identity_missing or frame_identity is None
                     if size != dimensions:
                         raise RuntimeError('frame dimensions changed')
+                    # A newer revision may still have been published before
+                    # dispatch; it cannot establish a response to this input.
+                    if published_before_dispatch(frame_identity, started):
+                        time.sleep(.1)
+                        continue
                     elapsed = (time.monotonic_ns() - started) / 1e9
                     if first is None and distance(frame, before) > 7:
                         first = elapsed
