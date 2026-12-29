@@ -1,5 +1,25 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async persistence prerequisites: index synchronization
+
+Review confirmed synchronous `shared_tb_intern()` calls from TB recording and
+found that find/refresh touched the same index without the intern mutex.
+`shared_tb_find()` now uses that per-store mutex around lookup/refresh, with
+the existing mutex-then-file-lock order and errno preserved on return. A real
+store stress test runs simultaneous publication and lookup, exact duplicates,
+payload validation and error/unlock cases. Terra ran five stress repetitions;
+root independently compiled/reran that test and the existing store test with
+strict warnings and timeouts; both passed. Multi-file tests also passed 5/5.
+
+This is a correctness prerequisite, not an async-writer implementation or
+speedup: lookups can contend, inherited custom locks still need fork proof,
+and store lifetime remains caller-owned. No guest/runtime was changed. A
+background thread cannot safely be inserted without writer/index/fork lifetime
+coordination. The claimed 800–900 MiB/15 s and watchdog causality have not been
+established by these component tests. Current source defaults to 64 MiB on
+larger hosts unless explicitly overridden; the old background-cap boot failure
+still prohibits treating in-place cap resizing as a safe shortcut.
+
 ## Multi-TB runtime switching disabled pending lifetime proof
 
 Review mitigation supersedes the earlier PR_SET_NAME routing checkpoint:

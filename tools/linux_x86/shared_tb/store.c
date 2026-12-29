@@ -283,8 +283,8 @@ static int find_in_index(SharedTbStore *store, uint64_t hash,
     return 1;
 }
 
-int shared_tb_find(SharedTbStore *store, const void *key, size_t key_length,
-                   void *bytes, size_t capacity, size_t *length, off_t *offset) {
+static int shared_tb_find_locked(SharedTbStore *store, const void *key, size_t key_length,
+                                 void *bytes, size_t capacity, size_t *length, off_t *offset) {
     unsigned char record[RECORD_BYTES];
     struct stat st;
     char fd_path[64];
@@ -313,6 +313,18 @@ int shared_tb_find(SharedTbStore *store, const void *key, size_t key_length,
     result = rc;
 done:
     { int saved_errno = errno; flock(lock_fd, LOCK_UN); close(lock_fd); errno = saved_errno; }
+    return result;
+}
+
+int shared_tb_find(SharedTbStore *store, const void *key, size_t key_length,
+                   void *bytes, size_t capacity, size_t *length, off_t *offset) {
+    /* The index and indexed_until are mutated by both intern and cache misses.
+     * Keep the same lock order as intern: process mutex, then file flock. */
+    pthread_mutex_lock(&store->lock);
+    int result = shared_tb_find_locked(store, key, key_length, bytes, capacity, length, offset);
+    int saved_errno = errno;
+    pthread_mutex_unlock(&store->lock);
+    errno = saved_errno;
     return result;
 }
 
