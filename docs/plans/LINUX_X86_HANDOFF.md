@@ -1,5 +1,19 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Home confirmation false positive: P3 blocked (2026-12-29)
+
+After reboot reached Home, a diagnostic A→B→A probe initially reported two
+confirmations (2.636 s and 1.436 s). A later visual check showed the final
+page was B, contradicting the reported reverse destination; the intended
+fresh reference pair also both showed B. The reverse result is therefore a
+functional false positive, not an accepted latency sample. The planned
+20-trial screening was cancelled without further input or threshold changes.
+Original evidence is retained under
+`build/performance/p1b-home-functional-20261229/` and is superseded by this
+correction for acceptance purposes. Early animation matches must not satisfy
+final destination verification. P1b/P3 live gates remain blocked while the
+probe is changed to require post-release evidence and end-window consistency.
+
 ## P2a identified independent frame collection (2026-12-29)
 
 Metrics now expose process stream identity, connection generation and the
