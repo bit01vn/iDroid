@@ -33,6 +33,9 @@ int shared_tb_open_packed_sized(SharedTbStore *store, const char *path, size_t r
 /* Writer-only startup: under exclusive flock, preserve committed prefix and
  * trim only a demonstrably uncommitted tail. Ambiguous corruption fails. */
 int shared_tb_open_packed_recover(SharedTbStore *store, const char *path, size_t record_size);
+/* Existing tagged packed store only. Uses O_RDONLY and LOCK_SH|LOCK_NB;
+ * failure destroys the initialized mutex and leaves fd == -1. */
+int shared_tb_try_open_packed_reader(SharedTbStore *store, const char *path, size_t record_size);
 void shared_tb_close(SharedTbStore *store);
 int shared_tb_intern(SharedTbStore *store, const void *key, size_t key_length,
                      const void *bytes, size_t length,

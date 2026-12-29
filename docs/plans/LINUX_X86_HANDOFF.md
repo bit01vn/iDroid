@@ -1,5 +1,18 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 3a: nonblocking read-only initialization
+
+`shared_tb_try_open_packed_reader` opens an existing tagged cache read only,
+without creating, writing, repairing or truncating it. It uses nonblocking
+shared-file locking and validates private-file ownership, format/size and
+committed index contents; missing/busy stores permit private translation.
+Failed opens leave fd=-1 and destroy their mutex. Root independently compiled
+and ran its strict-warning test successfully; missing/symlink/ambiguous-format,
+writer contention and later append visibility are covered. This removes the
+need to use the writer's exclusive open on the async reader-init path, but
+index reads/page faults can still take time. QEMU integration and fork tests
+are being built separately; no async flag was enabled on the guest.
+
 ## Async writer phase 2b: named daemon and bounded ownership
 
 The native writer daemon has a named 0600 SEQPACKET socket in an owned 0700

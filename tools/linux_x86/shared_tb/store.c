@@ -277,6 +277,84 @@ fail_mutex:
     return -1;
 }
 
+int shared_tb_try_open_packed_reader(SharedTbStore *store, const char *path, size_t record_size) {
+    struct stat st;
+    unsigned char header[PAGE_BYTES];
+    unsigned char record[RECORD_BYTES];
+    unsigned char key[MAX_KEY];
+    if (record_size != SHARED_TB_DEFAULT_PACKED_RECORD_SIZE &&
+        record_size != SHARED_TB_LARGE_PACKED_RECORD_SIZE) {
+        errno = EINVAL;
+        return -1;
+    }
+    memset(store, 0, sizeof *store);
+    store->fd = -1;
+    store->indexed_until = PAGE_BYTES;
+    store->record_size = record_size;
+    store->packed = 1;
+    int mutex_error = pthread_mutex_init(&store->lock, NULL);
+    if (mutex_error) { errno = mutex_error; return -1; }
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) goto fail_mutex;
+    if (flock(fd, LOCK_SH | LOCK_NB) < 0) goto fail_fd;
+    if (fstat(fd, &st) < 0) goto fail_locked;
+    if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) {
+        errno = EPERM; goto fail_locked;
+    }
+    if (st.st_size < PAGE_BYTES ||
+        (st.st_size - PAGE_BYTES) % (off_t)record_size ||
+        (st.st_size - PAGE_BYTES) / (off_t)record_size > MAX_RECORDS) {
+        errno = EINVAL; goto fail_locked;
+    }
+    if (read_all(fd, header, sizeof header, 0) < 0) goto fail_locked;
+    if (memcmp(header, packed_magic, sizeof packed_magic) ||
+        !packed_size_marker_matches(header, record_size)) {
+        errno = EINVAL; goto fail_locked;
+    }
+    for (off_t pos = PAGE_BYTES; pos < st.st_size; pos += (off_t)record_size) {
+        uint32_t n, k;
+        uint64_t hash;
+        if (read_all(fd, record, record_size, pos) < 0) goto fail_locked;
+        memcpy(&n, record, sizeof n);
+        memcpy(&k, record + 4, sizeof k);
+        memcpy(&hash, record + 8, sizeof hash);
+        if (validate_record_header(store, n, k) < 0) goto fail_locked;
+        if (read_all(fd, key, k, pos + HEADER_BYTES) < 0) goto fail_locked;
+        if (hash_bytes(UINT64_C(14695981039346656037), key, k) != hash) {
+            errno = EINVAL; goto fail_locked;
+        }
+        index_insert(store, hash, pos);
+        store->indexed_until = pos + (off_t)record_size;
+    }
+    store->fd = fd;
+    if (flock(fd, LOCK_UN) < 0) {
+        store->fd = -1;
+        goto fail_fd;
+    }
+    return 0;
+
+fail_locked:
+    {
+    int saved_errno = errno;
+    flock(fd, LOCK_UN);
+    errno = saved_errno;
+    }
+fail_fd:
+    {
+    int saved_errno = errno;
+    close(fd);
+    errno = saved_errno;
+    }
+fail_mutex:
+    {
+    int saved_errno = errno;
+    pthread_mutex_destroy(&store->lock);
+    store->fd = -1;
+    errno = saved_errno;
+    }
+    return -1;
+}
+
 void shared_tb_close(SharedTbStore *store) {
     if (store->fd >= 0) close(store->fd);
     store->fd = -1;
