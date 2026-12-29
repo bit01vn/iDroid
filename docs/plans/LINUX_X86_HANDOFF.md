@@ -1,5 +1,23 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Guest loss during acceptance preparation (2026-12-29)
+
+Host-visible checks found original principal guest PID 272391 gone, GPU-host
+272388 and viewer 325284 still alive, and only an orphan QEMU runningboardd
+process among the inspected guest roles. No SpringBoard/backboardd producer
+or panel peer was observed; HTTP status was healthy but `connected:false`.
+Filtered logs contain jetsam and WidgetRenderer pipeline refusals without a
+proven causal exit record. The pre-restart snapshot is
+`build/p0-provenance/stale-frame-diagnostic.txt`. Sandbox STOPPED observations
+alone were not used to reach this conclusion.
+
+The failed session was stopped and restarted normally with the existing Data,
+private TB 128 MiB, shared TB disabled and NVIDIA. New principal PID is 330831,
+GPU-host 330825. No rootfs reset or runtime binary replacement was performed.
+Guest functional acceptance is paused until Home and fresh identified frames
+are verified again. This reliability failure prevents P3 acceptance; it is
+not relabeled as a successful trial or hidden by the restart.
+
 ## Fresh-observation gate and isolated build evidence (2026-12-29)
 
 After a viewer-only reload, one journaled diagnostic Home action completed in
