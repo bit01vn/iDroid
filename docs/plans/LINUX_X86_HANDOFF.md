@@ -1,5 +1,28 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer regression checkpoint: native sanitizer coverage
+
+`test_shared_tb_store.py` now provides a reproducible unittest entry point for
+the six native C suites: store, concurrent publication/lookup, try-find,
+read-only open, crash-tail recovery and asynchronous transport. Each builds
+with strict warnings, runs in temporary storage and has a timeout. Root ran
+all six with AddressSanitizer/UndefinedBehaviorSanitizer successfully, plus
+all 12 real-exec daemon tests. Leak detection was disabled because this
+environment's tracer prevents LeakSanitizer operation; this is not a leak
+check. Socket tests ran outside the restricted sandbox, which denies their
+socket buffer configuration. Reproduce with:
+
+```sh
+ASAN_OPTIONS=detect_leaks=0 IDROID_TEST_SANITIZERS=1 \
+  python3 -m unittest discover -s tests/host/linux_x86 -p test_shared_tb_store.py
+python3 -m unittest discover -s tests/host/linux_x86 -p test_shared_tb_writer_daemon.py
+```
+
+Terra's isolated QEMU candidate builds successfully; real translated fork and
+fallback checks and Luna's session lifecycle integration remain in progress.
+These native component results do not establish QEMU fork safety or a guest
+performance gain. Async remains disabled on the guest.
+
 ## Async writer phase 3a: nonblocking read-only initialization
 
 `shared_tb_try_open_packed_reader` opens an existing tagged cache read only,
