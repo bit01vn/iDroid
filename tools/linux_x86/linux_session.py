@@ -230,6 +230,10 @@ class LinuxSession:
                        "_session-run", str(root), str(scratch), str(arguments.panel_port),
                        arguments.program]
             environment = dict(os.environ)
+            if getattr(arguments, "trace_timeline", False):
+                environment["IDROID_SESSION_TRACE_TIMELINE"] = "1"
+            else:
+                environment.pop("IDROID_SESSION_TRACE_TIMELINE", None)
             if getattr(arguments, "host_location", False):
                 environment["IDROID_SESSION_LOCATION_SOCKET"] = str(self.directory / "location.sock")
                 state["host_location"] = True
@@ -239,6 +243,20 @@ class LinuxSession:
                 environment["QEMU_TB_SIZE"] = str(arguments.translation_cache_mib)
             environment.setdefault("QEMU_TB_SIZE", str(default_translation_cache_mib()))
             state["translation_cache_mib"] = environment["QEMU_TB_SIZE"]
+            if getattr(arguments, "shared_tb", False) or environment.get("IDROID_SESSION_SHARED_TB") == "1":
+                shared_tb_store = self.directory / "shared_tb.pool"
+                shared_tb_store.touch(exist_ok=True)
+                os.chmod(shared_tb_store, 0o700)
+                environment["IDROID_QEMU_PORTABLE_TB"] = "1"
+                environment["IDROID_QEMU_PRECACHE"] = "1"
+                environment["IDROID_QEMU_SHARED_TB_STORE"] = str(shared_tb_store)
+                shared_qemu = (
+                    Path(os.environ["IDROID_SESSION_REPOSITORY"])
+                    / "build/host-kernel-tools/qemu-shared-build/qemu-aarch64"
+                )
+                if shared_qemu.is_file() and "IDROID_QEMU_AARCH64" not in environment:
+                    environment["IDROID_QEMU_AARCH64"] = str(shared_qemu)
+                state["shared_tb"] = True
             children = []
             try:
                 panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(
@@ -355,6 +373,8 @@ def main():
     parser.add_argument("--panel-port", type=int, default=27042)
     parser.add_argument("--web-port", type=int, default=8080)
     parser.add_argument("--program", default="/sbin/launchd")
+    parser.add_argument("--trace-timeline", action="store_true",
+                        help="enable ikernel bounded touch and swap diagnostic logging")
     parser.add_argument("--host-location", action="store_true",
                         help="enable local viewer Linux/manual location controls; sharing starts off")
     parser.add_argument("--no-host-network", action="store_true",
@@ -363,6 +383,8 @@ def main():
                         help="disable Linux PipeWire/ALSA speaker forwarding")
     parser.add_argument("--translation-cache-mib", type=int,
                         help="QEMU translation cache cap per process in MiB; smaller caches may retranslate more")
+    parser.add_argument("--shared-tb", action="store_true",
+                        help="enable experimental shared-TB QEMU binary and portable TB pool")
     parser.add_argument("--gpu", action="store_true",
                         help="start Linux gpu-host and pass --gpu SOCKET to ikernel")
     parser.add_argument("--surface-ram", type=int, default=256,

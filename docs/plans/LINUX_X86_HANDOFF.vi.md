@@ -10,6 +10,8 @@ Thiết kế và tiêu chí nghiệm thu: [qemu-shared-translation-cache.md](qem
   - Mở rộng `tcg/tcg.c` (`idroid_tcg_cacheable`) cho các op thuần thanh ghi/ALU (`mul`, `movcond`, `setcond`, `extract`, `deposit`, `bswap`, `clz`/`ctz`...) và `qemu_ld`/`qemu_st` khi `guest_base` dùng `%gs` (portable, kiểm tra tại `tcg-target.c.inc`).
   - Mở rộng `idroid_guest_subset` lên 128 byte, hỗ trợ thêm `ADR`/`ADRP`, `CSEL`/`CSINC`/`CSINV`/`CSNEG`, `MADD`/`MSUB`/`MUL`, `LDR`/`STR`/`LDP`/`STP`/`LDUR`/`STUR` (int), `LDR` (literal), `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, giữ fallback cho `B.cond`.
   - Tái cấu trúc `idroid_validate_pre_meta` (SRP) và tái sử dụng `__thread GChecksum *tls_sum` qua `g_checksum_reset()` để loại bỏ cấp phát heap khi kiểm tra SHA-256 trên mỗi prehit.
+  - Mở rộng `store.h`/`store.c`: nâng `SHARED_TB_MAX_RECORDS = 32768`, `SHARED_TB_INDEX_SIZE = 65536`; tối ưu `shared_tb_find()` kiểm tra in-memory index và `pread` trực tiếp khi hit (không `flock`/`fstat` ở hot path), thêm test 5.000 records packed store trong `shared_tb_store_test.c` (pass).
+  - Tích hợp cờ opt-in `--shared-tb` / `IDROID_SESSION_SHARED_TB=1` vào `tools/linux_x86/linux_session.py` (tạo `shared_tb.pool` `0700`, bật `IDROID_QEMU_PORTABLE_TB=1`, `IDROID_QEMU_PRECACHE=1`, chọn `qemu-shared-build/qemu-aarch64` nếu có); `test_session_lifecycle.py` pass 27/27.
   - Đã chạy lại `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` và `shared_tb_store_test.c` (đều qua); trên workload ARM64 biên dịch thật (`gcc -O2 -static`), số block prehit tăng từ 116 lên 217/217 với kết quả đúng.
 
 - **Lookup trước dịch, chưa export:** hai exec QEMU độc lập chạy cùng fixture

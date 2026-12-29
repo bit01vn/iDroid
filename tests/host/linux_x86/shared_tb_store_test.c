@@ -58,7 +58,8 @@ int main(int argc, char **argv) {
         assert(shared_tb_intern(&s, key, (size_t)size, "code", 4, &offset, &reused) == 0 && !reused);
     }
     assert(shared_tb_intern(&s, "key", 3, "code", 4, &offset, &reused) == 0 && reused && offset == 4096);
-    assert(shared_tb_intern(&s, "new", 3, "code", 4, &offset, &reused) == -1 && errno == ENOSPC);
+    assert(shared_tb_find(&s, "key-4092", 8, found, sizeof found, &found_size, &offset) == 0 &&
+           found_size == 4 && !memcmp(found, "code", 4));
     shared_tb_close(&s);
     int fd = open(path, O_WRONLY | O_TRUNC); assert(fd >= 0);
     assert(write(fd, "bad", 3) == 3); close(fd);
@@ -74,6 +75,24 @@ int main(int argc, char **argv) {
         assert(page != MAP_FAILED && !memcmp(payload, "body", 4));
         assert(munmap(page, 4096) == 0);
     }
+    /* Verify packed store capacity beyond 4096 records and fast hit lookups. */
+    for (unsigned i = 0; i < 5000; i++) {
+        char key[32];
+        int size = snprintf(key, sizeof key, "pkey-%u", i);
+        assert(size > 0);
+        assert(shared_tb_intern(&s, key, (size_t)size, "body", 4, &offset, &reused) == 0 && !reused);
+    }
+    for (unsigned i = 0; i < 5000; i += 250) {
+        char key[32];
+        int size = snprintf(key, sizeof key, "pkey-%u", i);
+        assert(size > 0);
+        assert(shared_tb_find(&s, key, (size_t)size, found, sizeof found, &found_size, &offset) == 0 &&
+               found_size == 4 && !memcmp(found, "body", 4));
+    }
+    assert(shared_tb_find(&s, "pkey-4999", 9, found, sizeof found, &found_size, &offset) == 0 &&
+           found_size == 4 && !memcmp(found, "body", 4));
+    assert(shared_tb_find(&s, "pkey-missing", 12, found, sizeof found, &found_size, &offset) == -1 &&
+           errno == ENOENT);
     shared_tb_close(&s);
     assert(unlink(path) == 0); assert(rmdir(directory) == 0);
     puts("shared_tb_store: ok");

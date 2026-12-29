@@ -15,7 +15,7 @@
 
 enum { PAGE_BYTES = 4096, RECORD_BYTES = 2 * PAGE_BYTES, HEADER_BYTES = 16,
        MAX_KEY = PAGE_BYTES - HEADER_BYTES, MAX_CODE = PAGE_BYTES,
-       MAX_RECORDS = 4096, INDEX_SIZE = 8192 };
+       MAX_RECORDS = SHARED_TB_MAX_RECORDS, INDEX_SIZE = SHARED_TB_INDEX_SIZE };
 static const unsigned char magic[8] = {'I','D','T','B',3,0,0,0};
 static const unsigned char packed_magic[8] = {'I','D','T','P',1,0,0,0};
 
@@ -53,6 +53,26 @@ static int write_all(int fd, const void *buffer, size_t size, off_t offset) {
     return 0;
 }
 
+static int validate_record_header(const SharedTbStore *store, uint32_t n, uint32_t k) {
+    if (!n || !k || k > MAX_KEY || n > MAX_CODE ||
+        (store->packed && (k > store->record_size - HEADER_BYTES ||
+         n > store->record_size - HEADER_BYTES - k))) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
+}
+
+static int validate_store_size(const SharedTbStore *store, off_t size) {
+    if (size < PAGE_BYTES || (!store->packed && size % PAGE_BYTES) ||
+        (size - PAGE_BYTES) % store->record_size ||
+        (size - PAGE_BYTES) / store->record_size > MAX_RECORDS) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
+}
+
 static int refresh_index(SharedTbStore *store, off_t size) {
     unsigned char header[HEADER_BYTES];
     if (store->indexed_until > size) { errno = EINVAL; return -1; }
@@ -61,9 +81,7 @@ static int refresh_index(SharedTbStore *store, off_t size) {
         if (read_all(store->fd, header, sizeof header, store->indexed_until) < 0) return -1;
         memcpy(&n, header, sizeof n); memcpy(&k, header + 4, sizeof k);
         memcpy(&hash, header + 8, sizeof hash);
-        if (!n || !k || k > MAX_KEY || n > MAX_CODE ||
-            (store->packed && (k > store->record_size - HEADER_BYTES ||
-             n > store->record_size - HEADER_BYTES - k))) { errno = EINVAL; return -1; }
+        if (validate_record_header(store, n, k) < 0) return -1;
         index_insert(store, hash, store->indexed_until);
         store->indexed_until += store->record_size;
     }
@@ -204,41 +222,57 @@ done:
     return result;
 }
 
+static int find_in_index(SharedTbStore *store, uint64_t hash,
+                         const void *key, size_t key_length,
+                         void *bytes, size_t capacity,
+                         size_t *length, off_t *offset,
+                         unsigned char *record) {
+    size_t slot = hash % INDEX_SIZE;
+    for (size_t probed = 0; probed < INDEX_SIZE && store->index[slot].offset; ++probed) {
+        off_t pos = store->index[slot].offset;
+        if (store->index[slot].hash == hash) {
+            uint32_t n, k;
+            if (read_all(store->fd, record, store->record_size, pos) < 0) return -1;
+            memcpy(&n, record, sizeof n);
+            memcpy(&k, record + 4, sizeof k);
+            if (validate_record_header(store, n, k) < 0) return -1;
+            if (k == key_length && !memcmp(record + HEADER_BYTES, key, k)) {
+                if (n > capacity) { errno = ENOSPC; return -1; }
+                memcpy(bytes, record + (store->packed ? HEADER_BYTES + k : PAGE_BYTES), n);
+                *length = n;
+                *offset = pos;
+                return 0;
+            }
+        }
+        slot = (slot + 1) % INDEX_SIZE;
+    }
+    return 1;
+}
+
 int shared_tb_find(SharedTbStore *store, const void *key, size_t key_length,
                    void *bytes, size_t capacity, size_t *length, off_t *offset) {
     unsigned char record[RECORD_BYTES];
     struct stat st;
     char fd_path[64];
     if (!key_length || key_length > MAX_KEY) { errno = EINVAL; return -1; }
-    snprintf(fd_path, sizeof fd_path, "/proc/self/fd/%d", store->fd);
-    int lock_fd = open(fd_path, O_RDWR | O_CLOEXEC);
-    if (lock_fd < 0) return -1;
-    if (flock(lock_fd, LOCK_EX) < 0) { close(lock_fd); return -1; }
-    int result = -1;
-    if (fstat(store->fd, &st) < 0 || st.st_size < PAGE_BYTES ||
-        (st.st_size - PAGE_BYTES) % store->record_size ||
-        (st.st_size - PAGE_BYTES) / store->record_size > MAX_RECORDS ||
-        refresh_index(store, st.st_size) < 0) { errno = EINVAL; goto done; }
     uint64_t hash = hash_bytes(UINT64_C(14695981039346656037), key, key_length);
-    size_t slot = hash % INDEX_SIZE;
-    while (store->index[slot].offset) {
-        off_t pos = store->index[slot].offset;
-        if (store->index[slot].hash == hash) {
-            uint32_t n, k;
-            if (read_all(store->fd, record, store->record_size, pos) < 0) goto done;
-            memcpy(&n, record, sizeof n); memcpy(&k, record + 4, sizeof k);
-            if (!n || !k || k > MAX_KEY || n > MAX_CODE ||
-                (store->packed && (k > store->record_size - HEADER_BYTES ||
-                 n > store->record_size - HEADER_BYTES - k))) { errno = EINVAL; goto done; }
-            if (k == key_length && !memcmp(record + HEADER_BYTES, key, k)) {
-                if (n > capacity) { errno = ENOSPC; goto done; }
-                memcpy(bytes, record + (store->packed ? HEADER_BYTES + k : PAGE_BYTES), n);
-                *length = n; *offset = pos; result = 0; goto done;
-            }
-        }
-        slot = (slot + 1) % INDEX_SIZE;
+    /* Records are immutable once published. On an in-memory index hit, verify
+     * the key directly via pread without taking flock or calling fstat. */
+    int rc = find_in_index(store, hash, key, key_length, bytes, capacity, length, offset, record);
+    if (rc <= 0) return rc;
+    snprintf(fd_path, sizeof fd_path, "/proc/self/fd/%d", store->fd);
+    int lock_fd = open(fd_path, O_RDONLY | O_CLOEXEC);
+    if (lock_fd < 0) return -1;
+    if (flock(lock_fd, LOCK_SH) < 0) { close(lock_fd); return -1; }
+    int result = -1;
+    if (fstat(store->fd, &st) < 0 || validate_store_size(store, st.st_size) < 0) {
+        errno = EINVAL; goto done;
     }
-    errno = ENOENT;
+    if (st.st_size == store->indexed_until) { errno = ENOENT; goto done; }
+    if (refresh_index(store, st.st_size) < 0) goto done;
+    rc = find_in_index(store, hash, key, key_length, bytes, capacity, length, offset, record);
+    if (rc == 1) { errno = ENOENT; goto done; }
+    result = rc;
 done:
     { int saved_errno = errno; flock(lock_fd, LOCK_UN); close(lock_fd); errno = saved_errno; }
     return result;

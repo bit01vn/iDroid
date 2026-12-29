@@ -11,13 +11,17 @@
  * 4096-byte header/key page followed by a 4096-byte code page. Mapping is
  * read-only, not executable.
  * This does not decide whether a TB is portable or safe to execute. */
+enum {
+    SHARED_TB_MAX_RECORDS = 32768,
+    SHARED_TB_INDEX_SIZE = 65536,
+};
 typedef struct { uint64_t hash; off_t offset; } SharedTbIndexEntry;
 typedef struct {
     int fd;
     off_t indexed_until;
     size_t record_size;
     int packed;
-    SharedTbIndexEntry index[8192];
+    SharedTbIndexEntry index[SHARED_TB_INDEX_SIZE];
 } SharedTbStore;
 int shared_tb_open(SharedTbStore *store, const char *path);
 int shared_tb_open_packed(SharedTbStore *store, const char *path);
