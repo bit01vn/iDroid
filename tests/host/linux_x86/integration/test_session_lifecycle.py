@@ -106,6 +106,38 @@ class SessionLifecycleTest(unittest.TestCase):
         self.assertEqual(record["shared_tb_store"], str(pool))
         self.assertTrue(pool.is_file())
 
+    def test_status_reports_shared_tb_disabled(self):
+        self.assertEqual(self.start().returncode, 0)
+        output = self.command("status").stdout
+        self.assertIn("Shared TB:      disabled", output)
+        self.assertNotIn("Shared TB disk occupancy:", output)
+
+    def test_status_reports_shared_tb_disk_occupancy(self):
+        result = self.command("session", "start", "--root", str(self.root),
+                              "--web-port", "0", "--shared-tb")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads((self.state / "session.json").read_text())
+        pool = Path(record["shared_tb_store"])
+        pool.write_bytes(b"1234567")
+
+        output = self.command("status").stdout
+        self.assertIn("Shared TB:      enabled", output)
+        self.assertIn(f"Shared TB store: {pool}", output)
+        self.assertIn("Shared TB disk occupancy: 7 bytes", output)
+        self.assertNotIn("capacity", output.lower())
+        self.assertNotIn("RAM", output)
+
+    def test_status_reports_missing_shared_tb_file_as_unavailable(self):
+        result = self.command("session", "start", "--root", str(self.root),
+                              "--web-port", "0", "--shared-tb")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads((self.state / "session.json").read_text())
+        Path(record["shared_tb_store"]).unlink()
+
+        output = self.command("status").stdout
+        self.assertIn("Shared TB:      enabled", output)
+        self.assertIn("Shared TB disk occupancy: unavailable", output)
+
     def test_frame_trace_is_opt_in_and_forwarded(self):
         arguments = self.directory / "kernel-arguments"
         self.translator.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > "

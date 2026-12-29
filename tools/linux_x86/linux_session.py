@@ -177,6 +177,21 @@ class LinuxSession:
         print(f"Panel TCP:      127.0.0.1:{state.get('panel_port', 'unknown')}")
         if state.get("translation_cache_mib") is not None:
             print(f"Translation cache: {state['translation_cache_mib']} MiB per process")
+        if state.get("shared_tb"):
+            print("Shared TB:      enabled")
+            store_path = state.get("shared_tb_store")
+            if store_path:
+                print(f"Shared TB store: {store_path}")
+                try:
+                    disk_bytes = Path(store_path).stat().st_size
+                    print(f"Shared TB disk occupancy: {disk_bytes} bytes")
+                except OSError:
+                    print("Shared TB disk occupancy: unavailable")
+            else:
+                print("Shared TB store: unavailable")
+                print("Shared TB disk occupancy: unavailable")
+        else:
+            print("Shared TB:      disabled")
         if self.alive(state.get("web-panel")):
             print(f"Web UI:         http://127.0.0.1:{state.get('web_port', 'unknown')}")
         if self.alive(state.get("host-network")):

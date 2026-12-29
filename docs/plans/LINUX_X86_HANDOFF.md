@@ -1,5 +1,23 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Shared JIT pool capacity clarification (2026-12-29)
+
+Host inspection found `/home/bit01/idroid-ipad/cache/shared_tb.pool` at about
+75 MiB with an older modification time. The active session has no shared-TB
+flag and uses private QEMU TBs at 128 MiB per process. The pool is dormant.
+The packed store permits 262144 records of 2048 bytes plus a 4096-byte header,
+so its existing ceiling is already 512 MiB plus header. File occupancy is
+neither this capacity nor resident memory. Do not pad the pool to a target
+length: record validation and meaningful cache contents matter. Raising the
+ceiling to 1 GiB would also require expanding the per-process index and
+measuring startup and PSS costs. The prototype retains unresolved CPU-model
+and unwind coverage; this inspection does not enable it for the current guest.
+Session status now reports shared TB enabled/disabled explicitly and labels
+the backing file size as disk occupancy, with unavailable instead of zero for
+a missing file. The three new status regressions passed. The full lifecycle
+suite had a panel-startup failure while web backend work was in progress;
+rerun it after integration before relying on a full-suite result.
+
 ## P2a fixed measurement window with Luna (2026-12-29)
 
 `gpt-6-luna` reviewed P2a and implemented a fixed end timestamp for all frame
