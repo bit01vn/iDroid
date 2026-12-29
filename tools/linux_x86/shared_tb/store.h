@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#ifndef IDROID_SHARED_TB_STORE_H
+#define IDROID_SHARED_TB_STORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+/* Experimental append-only store. Caller must supply a private trusted
+ * directory and a complete key. Offsets identify records consisting of a
+ * 4096-byte header/key page followed by a 4096-byte code page. Mapping is
+ * read-only, not executable.
+ * This does not decide whether a TB is portable or safe to execute. */
+typedef struct { uint64_t hash; off_t offset; } SharedTbIndexEntry;
+typedef struct {
+    int fd;
+    off_t indexed_until;
+    size_t record_size;
+    int packed;
+    SharedTbIndexEntry index[8192];
+} SharedTbStore;
+int shared_tb_open(SharedTbStore *store, const char *path);
+int shared_tb_open_packed(SharedTbStore *store, const char *path);
+void shared_tb_close(SharedTbStore *store);
+int shared_tb_intern(SharedTbStore *store, const void *key, size_t key_length,
+                     const void *bytes, size_t length,
+                     off_t *offset, int *reused);
+/* Find the first record with an exact key. Callers must validate payload and
+ * compatibility before importing or executing it. */
+int shared_tb_find(SharedTbStore *store, const void *key, size_t key_length,
+                   void *bytes, size_t capacity, size_t *length, off_t *offset);
+void *shared_tb_map(SharedTbStore *store, off_t offset);
+/* Map the containing packed page and return the payload address separately. */
+void *shared_tb_map_packed(SharedTbStore *store, off_t offset, size_t key_length,
+                           const void **payload);
+
+#endif

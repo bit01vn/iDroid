@@ -1,0 +1,1232 @@
+diff --git a/accel/tcg/cpu-exec-common.c b/accel/tcg/cpu-exec-common.c
+index c5c513f..23fe19d 100644
+--- a/accel/tcg/cpu-exec-common.c
++++ b/accel/tcg/cpu-exec-common.c
+@@ -18,6 +18,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_USER_ONLY
++#include "exec/idroid-shared-tb.h"
++#endif
+ #include "exec/log.h"
+ #include "system/tcg.h"
+ #include "qemu/plugin.h"
+@@ -39,6 +42,12 @@ uint32_t curr_cflags(CPUState *cpu)
+ {
+     uint32_t cflags = cpu->tcg_cflags;
+ 
++#ifdef CONFIG_USER_ONLY
++    if (idroid_portable_tb) {
++        cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR;
++    }
++#endif
++
+     /*
+      * Record gdb single-step.  We should be exiting the TB by raising
+      * EXCP_DEBUG, but to simplify other tests, disable chaining too.
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index 7c20d9d..9bb9032 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -18,6 +18,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_USER_ONLY
++#include "exec/idroid-shared-tb.h"
++#endif
+ #include "qemu/qemu-print.h"
+ #include "qapi/error.h"
+ #include "qapi/type-helpers.h"
+@@ -447,7 +450,14 @@ cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit)
+      * If we insist on touching both the RX and the RW pages, we
+      * double the host TLB pressure.
+      */
+-    last_tb = tcg_splitwx_to_rw((void *)(ret & ~TB_EXIT_MASK));
++#ifdef CONFIG_USER_ONLY
++    if (idroid_portable_tb) {
++        last_tb = itb;
++    } else
++#endif
++    {
++        last_tb = tcg_splitwx_to_rw((void *)(ret & ~TB_EXIT_MASK));
++    }
+     *tb_exit = ret & TB_EXIT_MASK;
+ 
+     trace_exec_tb_exit(last_tb, *tb_exit);
+@@ -959,6 +969,12 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
+                 cpu->cflags_next_tb = -1;
+             }
+ 
++#ifdef CONFIG_USER_ONLY
++            if (idroid_portable_tb) {
++                s.cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR;
++            }
++#endif
++
+             if (check_for_breakpoints(cpu, s.pc, &s.cflags)) {
+                 break;
+             }
+@@ -994,7 +1010,11 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
+             }
+ #endif
+             /* See if we can patch the calling TB. */
+-            if (last_tb) {
++            if (last_tb
++#ifdef CONFIG_USER_ONLY
++                && !idroid_portable_tb
++#endif
++            ) {
+                 tb_add_jump(last_tb, tb_exit, tb);
+             }
+ 
+diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
+new file mode 100644
+index 0000000..6b9a736
+--- /dev/null
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -0,0 +1,329 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#include "qemu/osdep.h"
++#include "qemu/target-info.h"
++#include "host/cpuinfo.h"
++#include "exec/page-protection.h"
++#include "user/page-protection.h"
++#include "exec/idroid-shared-tb.h"
++#include "tcg/tcg.h"
++#include "store.h"
++#include <sys/mman.h>
++#include <link.h>
++
++bool idroid_portable_tb;
++__thread bool idroid_tcg_cacheable;
++const char *idroid_shared_store_path;
++static bool idroid_shared_trace;
++bool idroid_precache;
++static bool idroid_identity_ok;
++static unsigned char idroid_binary_hash[32];
++static void __attribute__((constructor)) idroid_shared_config(void)
++{
++    const char *mode = getenv("IDROID_QEMU_PORTABLE_TB");
++    idroid_portable_tb = mode && !strcmp(mode, "1");
++    idroid_shared_store_path = getenv("IDROID_QEMU_SHARED_TB_STORE");
++    const char *trace = getenv("IDROID_QEMU_SHARED_TB_TRACE");
++    idroid_shared_trace = trace && !strcmp(trace, "1");
++    const char *pre = getenv("IDROID_QEMU_PRECACHE");
++    idroid_precache = pre && !strcmp(pre, "1");
++#if !defined(__x86_64__)
++    bool unsupported = true;
++#else
++    bool unsupported = !target_aarch64();
++#endif
++    if (unsupported && (idroid_portable_tb || idroid_shared_store_path)) {
++        fprintf(stderr, "idroid shared TB mode requires x86-64/aarch64 user mode\n");
++        exit(1);
++    }
++}
++static SharedTbStore idroid_store = { .fd = -1 };
++static pthread_once_t idroid_store_once = PTHREAD_ONCE_INIT;
++static void *idroid_pages[4096];
++static unsigned idroid_page_count;
++static void *idroid_external_base;
++static unsigned idroid_external_count;
++static pthread_mutex_t idroid_map_lock = PTHREAD_MUTEX_INITIALIZER;
++struct IdroidMappedPage {
++    off_t page;
++    void *addr;
++};
++static struct IdroidMappedPage idroid_mapped_pages[4096];
++
++static void *idroid_map_store_page_locked(off_t page)
++{
++    for (unsigned i = 0; i < idroid_external_count; i++) {
++        if (idroid_mapped_pages[i].page == page) {
++            return idroid_mapped_pages[i].addr;
++        }
++    }
++    if (idroid_external_count >= 4096) {
++        return NULL;
++    }
++    void *address = (unsigned char *)idroid_external_base + idroid_external_count * 4096u;
++    void *external = mmap(address, 4096, PROT_READ | PROT_EXEC, MAP_SHARED | MAP_FIXED,
++                          idroid_store.fd, page);
++    if (external == MAP_FAILED) {
++        if (mmap(address, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
++            abort();
++        }
++        return NULL;
++    }
++    idroid_mapped_pages[idroid_external_count].page = page;
++    idroid_mapped_pages[idroid_external_count].addr = external;
++    __atomic_store_n(&idroid_external_count, idroid_external_count + 1, __ATOMIC_RELEASE);
++    return external;
++}
++static int idroid_find_build_id(struct dl_phdr_info *info, size_t ignored, void *opaque)
++{
++    (void)ignored;
++    if (info->dlpi_name && info->dlpi_name[0]) return 0;
++    GChecksum *sum = opaque;
++    for (unsigned i = 0; i < info->dlpi_phnum; i++) {
++        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
++        if (ph->p_type != PT_NOTE) continue;
++        bool readable = false;
++        for (unsigned j = 0; j < info->dlpi_phnum; j++) {
++            const ElfW(Phdr) *load = &info->dlpi_phdr[j];
++            if (load->p_type == PT_LOAD && (load->p_flags & PF_R) &&
++                ph->p_vaddr >= load->p_vaddr &&
++                ph->p_vaddr - load->p_vaddr <= load->p_memsz &&
++                ph->p_memsz <= load->p_memsz - (ph->p_vaddr - load->p_vaddr)) {
++                readable = true;
++                break;
++            }
++        }
++        if (!readable || ph->p_vaddr > UINTPTR_MAX - info->dlpi_addr) continue;
++        const unsigned char *base = (const void *)(info->dlpi_addr + ph->p_vaddr);
++        size_t size = ph->p_memsz, pos = 0;
++        while (size - pos >= sizeof(ElfW(Nhdr))) {
++            ElfW(Nhdr) note;
++            memcpy(&note, base + pos, sizeof note); pos += sizeof note;
++            size_t names = ((size_t)note.n_namesz + 3) & ~(size_t)3;
++            size_t descs = ((size_t)note.n_descsz + 3) & ~(size_t)3;
++            if (names > size - pos || descs > size - pos - names) break;
++            if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4 &&
++                !memcmp(base + pos, "GNU\0", 4) && note.n_descsz && note.n_descsz <= 64) {
++                g_checksum_update(sum, base + pos + names, note.n_descsz);
++                return 1;
++            }
++            pos += names + descs;
++        }
++    }
++    return 0;
++}
++static void idroid_store_init(void)
++{
++    const char *path = idroid_shared_store_path;
++    if (path && idroid_portable_tb && getpagesize() == 4096 &&
++        !tcg_splitwx_diff) {
++        int opened = idroid_precache ? shared_tb_open_packed(&idroid_store, path) :
++                                      shared_tb_open(&idroid_store, path);
++        if (opened == 0 && idroid_precache) {
++            struct stat st;
++            GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
++            if (sum && !stat("/proc/self/exe", &st) && dl_iterate_phdr(idroid_find_build_id, sum)) {
++                gsize length = sizeof idroid_binary_hash;
++                g_checksum_update(sum, (const guchar *)&st.st_size, sizeof st.st_size);
++                g_checksum_get_digest(sum, idroid_binary_hash, &length);
++                idroid_identity_ok = length == sizeof idroid_binary_hash;
++            }
++            if (sum) g_checksum_free(sum);
++            if (idroid_identity_ok) {
++                idroid_external_base = mmap(NULL, 4096u * 4096u, PROT_NONE,
++                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++                if (idroid_external_base == MAP_FAILED) {
++                    idroid_external_base = NULL;
++                    idroid_identity_ok = false;
++                }
++            }
++        }
++    }
++}
++/* Reject optional ISA features until the full guest CPU model is keyed. */
++static bool idroid_guest_subset(const void *data, unsigned size)
++{
++    if (!size || size > 64 || (size & 3)) return false;
++    for (unsigned i = 0; i < size; i += 4) {
++        uint32_t op;
++        memcpy(&op, (const unsigned char *)data + i, sizeof op);
++        if ((op & 0x1f000000u) != 0x11000000u && /* ADD/SUB (imm) */
++            (op & 0x1f800000u) != 0x12000000u && /* Logical (imm) */
++            (op & 0x1f800000u) != 0x12800000u && /* MOVN/MOVZ/MOVK */
++            (op & 0x1f800000u) != 0x13000000u && /* Bitfield */
++            (op & 0x1f800000u) != 0x13800000u && /* Extract */
++            (op & 0x0f000000u) != 0x0a000000u && /* Logical (shifted reg) */
++            (op & 0x0f000000u) != 0x0b000000u && /* ADD/SUB (shifted/ext reg) */
++            (op & 0x7c000000u) != 0x14000000u && /* B / BL */
++            op != 0xd503201fu) {                 /* NOP */
++            return false;
++        }
++    }
++    return true;
++}
++struct IdroidPreKey {
++    unsigned char tag[8], binary[32];
++    uint64_t pc, cs;
++    uint32_t flags, cflags, host_features, page_flags;
++    unsigned char guest[64];
++};
++struct IdroidPreMeta {
++    uint32_t code_size, search_size, guest_size, insns;
++    unsigned char checksum[32];
++};
++static bool idroid_pre_key(TCGTBCPUState state, void *guest, struct IdroidPreKey *key)
++{
++    if (!idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
++        !guest || (state.pc & 4095) > 4032) return false;
++    int flags = page_get_flags(state.pc);
++    if ((flags & PAGE_WRITE_ORG) || !(flags & PAGE_READ) || !(flags & PAGE_EXEC)) return false;
++    pthread_once(&idroid_store_once, idroid_store_init);
++    if (idroid_store.fd < 0 || !idroid_identity_ok) return false;
++    memset(key, 0, sizeof *key);
++    memcpy(key->tag, "IDPRE002", 8); memcpy(key->binary, idroid_binary_hash, 32);
++    key->pc = state.pc; key->cs = state.cs_base; key->flags = state.flags;
++    key->cflags = state.cflags; key->host_features = cpuinfo_init();
++    key->page_flags = flags & (PAGE_READ | PAGE_EXEC | PAGE_WRITE_ORG | PAGE_WRITE);
++    memcpy(key->guest, guest, sizeof key->guest);
++    return true;
++}
++static void idroid_pre_checksum(const void *data, size_t size,
++                                const struct IdroidPreMeta *meta, unsigned char out[32])
++{
++    GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
++    gsize length = 32;
++    g_checksum_update(sum, data, size);
++    g_checksum_update(sum, (const guchar *)meta, offsetof(struct IdroidPreMeta, checksum));
++    g_checksum_get_digest(sum, out, &length);
++    g_checksum_free(sum);
++}
++static bool idroid_pre_map_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
++                              void *generated, int *code_size, int *search_size, bool report)
++{
++    struct IdroidPreKey key; struct IdroidPreMeta meta; unsigned char digest[32];
++    unsigned char data[4096]; size_t length; off_t offset;
++    if (!idroid_pre_key(state, guest, &key) ||
++        shared_tb_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset) ||
++        length < sizeof meta) return false;
++    memcpy(&meta, data + length - sizeof meta, sizeof meta);
++    if (!meta.code_size || !meta.search_size || !meta.guest_size || meta.guest_size > 64 ||
++        !meta.insns || meta.insns > TCG_MAX_INSNS || meta.insns != meta.guest_size / 4 ||
++        ((state.cflags & CF_COUNT_MASK) && meta.insns > (state.cflags & CF_COUNT_MASK)) ||
++        meta.code_size > length - sizeof meta ||
++        meta.search_size != length - sizeof meta - meta.code_size ||
++        (uintptr_t)generated + length - sizeof meta > (uintptr_t)tcg_ctx->code_gen_highwater ||
++        !idroid_guest_subset(key.guest, meta.guest_size)) return false;
++    idroid_pre_checksum(data, length - sizeof meta, &meta, digest);
++    if (memcmp(digest, meta.checksum, sizeof digest)) return false;
++    off_t page = offset & ~(off_t)4095;
++    size_t rel = (size_t)(offset - page) + 16 + sizeof key;
++    if (rel + length > 4096) return false;
++    pthread_mutex_lock(&idroid_map_lock);
++    void *external = idroid_map_store_page_locked(page);
++    pthread_mutex_unlock(&idroid_map_lock);
++    if (!external) return false;
++    const void *payload = (const unsigned char *)external + rel;
++    if (memcmp(payload, data, length)) return false;
++    tb->tc.ptr = payload;
++    tb->size = meta.guest_size; tb->icount = meta.insns;
++    tb->jmp_reset_offset[0] = tb->jmp_reset_offset[1] = TB_JMP_OFFSET_INVALID;
++    tb->jmp_insn_offset[0] = tb->jmp_insn_offset[1] = TB_JMP_OFFSET_INVALID;
++    *code_size = meta.code_size; *search_size = meta.search_size;
++    if (report && idroid_shared_trace) fprintf(stderr, "idroid-shared-tb prehit pc=%" PRIx64 "\n", state.pc);
++    return true;
++}
++bool idroid_preload_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
++                       void *generated, int *code_size, int *search_size)
++{
++    return idroid_pre_map_tb(state, tb, guest, generated, code_size, search_size, true);
++}
++bool idroid_external_contains(const void *ptr)
++{
++    uintptr_t address = (uintptr_t)ptr;
++    unsigned count = __atomic_load_n(&idroid_external_count, __ATOMIC_ACQUIRE);
++    uintptr_t base = (uintptr_t)idroid_external_base;
++    return count && address >= base && address - base < (uintptr_t)count * 4096;
++}
++void idroid_note_translate(uint64_t pc)
++{
++    static __thread unsigned logged;
++    if (idroid_shared_trace && idroid_precache && logged++ < 1024)
++        fprintf(stderr, "idroid-shared-tb translate pc=%" PRIx64 "\n", pc);
++}
++void idroid_pre_record(TCGTBCPUState state, TranslationBlock *tb,
++                       void *guest, void *generated, int code_size, int search_size)
++{
++    struct IdroidPreKey key; struct IdroidPreMeta meta = {0};
++    unsigned char data[4096]; off_t offset; int reused;
++    size_t total = code_size + search_size;
++    if (!idroid_tcg_cacheable || !tb->size || tb->size > 64 ||
++        code_size <= 0 || search_size <= 0 || total > sizeof data - sizeof meta ||
++        !idroid_pre_key(state, guest, &key) || !idroid_guest_subset(key.guest, tb->size)) return;
++    meta.code_size = code_size; meta.search_size = search_size;
++    meta.guest_size = tb->size; meta.insns = tb->icount;
++    memcpy(data, generated, total);
++    idroid_pre_checksum(data, total, &meta, meta.checksum);
++    memcpy(data + total, &meta, sizeof meta);
++    if (!shared_tb_intern(&idroid_store, &key, sizeof key, data, total + sizeof meta, &offset, &reused)) {
++        if (idroid_shared_trace) fprintf(stderr, "idroid-shared-tb prepublish\n");
++        int code, search;
++        (void)idroid_pre_map_tb(state, tb, guest, generated, &code, &search, false);
++    }
++}
++void idroid_shared_tb_flush(void)
++{
++    pthread_mutex_lock(&idroid_map_lock);
++    unsigned count = __atomic_load_n(&idroid_external_count, __ATOMIC_RELAXED);
++    if (count && mmap(idroid_external_base, 4096u * 4096u, PROT_NONE,
++                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) abort();
++    __atomic_store_n(&idroid_external_count, 0, __ATOMIC_RELEASE);
++    pthread_mutex_unlock(&idroid_map_lock);
++    for (unsigned i = 0; i < idroid_page_count; i++) {
++        if (mmap(idroid_pages[i], 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
++                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
++            abort();
++        }
++    }
++    idroid_page_count = 0;
++}
++bool idroid_share_tb(TCGTBCPUState state, TranslationBlock *tb,
++                            void *guest_code, void *generated, size_t total)
++{
++    struct { uint64_t pc, cs; uint32_t flags, cflags, size; unsigned char bytes[256]; } key = {0};
++    off_t offset;
++    int reused;
++    if (idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
++        !guest_code || tb->size > sizeof key.bytes || !tb->size ||
++        total > 4096 || ((uintptr_t)generated & 4095) ||
++        ((state.pc & 4095) + tb->size > 4096) ||
++        tb->jmp_reset_offset[0] != TB_JMP_OFFSET_INVALID ||
++        tb->jmp_reset_offset[1] != TB_JMP_OFFSET_INVALID || idroid_page_count == 4096) {
++        return false;
++    }
++    pthread_once(&idroid_store_once, idroid_store_init);
++    if (idroid_store.fd < 0) return false;
++    key.pc = state.pc; key.cs = state.cs_base; key.flags = state.flags;
++    key.cflags = state.cflags; key.size = tb->size;
++    memcpy(key.bytes, guest_code, tb->size);
++    if (shared_tb_intern(&idroid_store, &key, offsetof(typeof(key), bytes) + tb->size,
++                         generated, total, &offset, &reused)) return false;
++    void *probe = mmap(NULL, 4096, PROT_READ | PROT_EXEC,
++                       MAP_SHARED, idroid_store.fd, offset + 4096);
++    if (probe == MAP_FAILED) return false;
++    munmap(probe, 4096);
++    unsigned char saved[4096];
++    memcpy(saved, generated, sizeof saved);
++    void *mapped = mmap(generated, 4096, PROT_READ | PROT_EXEC,
++                        MAP_SHARED | MAP_FIXED, idroid_store.fd, offset + 4096);
++    if (mapped == MAP_FAILED) {
++        mapped = mmap(generated, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
++                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
++        if (mapped == MAP_FAILED) abort();
++        memcpy(mapped, saved, sizeof saved);
++        return false;
++    }
++    idroid_pages[idroid_page_count++] = mapped;
++    if (idroid_shared_trace && idroid_page_count <= 16) {
++        fprintf(stderr, "idroid-shared-tb %s\n", reused ? "hit" : "publish");
++    }
++    return true;
++}
+diff --git a/accel/tcg/meson.build b/accel/tcg/meson.build
+index 002aa8f..5fa9207 100644
+--- a/accel/tcg/meson.build
++++ b/accel/tcg/meson.build
+@@ -23,6 +23,8 @@ user_ss.add_all(tcg_ss)
+ system_ss.add_all(tcg_ss)
+ 
+ user_ss.add(files(
++  'idroid-shared-tb.c',
++  'idroid-shared-store.c',
+   'user-exec.c',
+   'user-exec-stub.c',
+ ))
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+index c3a505e..7e743ff 100644
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -12,7 +12,16 @@
+ #include "qemu/rcu.h"
+ #include "exec/cpu-common.h"
+ 
++#ifndef TB_JMP_CACHE_BITS
++#ifdef CONFIG_USER_ONLY
++/* Bound indirect-dispatch hash misses without enlarging the code cache.
++ * The extra 192 KiB per emulated CPU stays local to user-mode translation.
++ */
++#define TB_JMP_CACHE_BITS 14
++#else
+ #define TB_JMP_CACHE_BITS 12
++#endif
++#endif
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+ 
+ /*
+diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+index cd7c323..6445f73 100644
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -767,6 +767,9 @@ static void tb_remove(TranslationBlock *tb)
+  * Must be called from a context in which no cpus are running,
+  * e.g. start_exclusive() or vm_stop().
+  */
++#ifdef CONFIG_USER_ONLY
++#include "exec/idroid-shared-tb.h"
++#endif
+ void tb_flush__exclusive_or_serial(void)
+ {
+     CPUState *cpu;
+@@ -784,6 +787,9 @@ void tb_flush__exclusive_or_serial(void)
+     qht_reset_size(&tb_ctx.htable, CODE_GEN_HTABLE_SIZE);
+     tb_remove_all();
+ 
++#ifdef CONFIG_USER_ONLY
++    idroid_shared_tb_flush();
++#endif
+     tcg_region_reset_all();
+     /* XXX: flush processor icache at this point if cache flush is expensive */
+     qatomic_inc(&tb_ctx.tb_flush_count);
+@@ -794,6 +800,7 @@ static void do_tb_flush(CPUState *cpu, run_on_cpu_data tb_flush_count)
+ {
+     /* If it is already been done on request of another CPU, just retry. */
+     if (tb_ctx.tb_flush_count == tb_flush_count.host_int) {
++        trace_idroid_capacity_flush();
+         tb_flush__exclusive_or_serial();
+     }
+ }
+@@ -938,6 +945,16 @@ static void do_tb_phys_invalidate(TranslationBlock *tb, bool rm_from_page_list)
+     if (!qht_remove(&tb_ctx.htable, tb, h)) {
+         return;
+     }
++    /* Invalidating individual blocks is distinct from a full cache flush. */
++    if (trace_event_get_state(TRACE_IDROID_INVALIDATION_BATCH)) {
++        static __thread uint64_t count;
++        static __thread unsigned batches;
++        if (batches < 128 && ++count == 1024) {
++            trace_idroid_invalidation_batch(count);
++            count = 0;
++            batches++;
++        }
++    }
+ 
+     /* remove the TB from the page list */
+     if (rm_from_page_list) {
+diff --git a/accel/tcg/trace-events b/accel/tcg/trace-events
+index 0816caf..05a1c67 100644
+--- a/accel/tcg/trace-events
++++ b/accel/tcg/trace-events
+@@ -12,6 +12,9 @@ memory_notdirty_set_dirty(uint64_t vaddr) "0x%" PRIx64
+ 
+ # translate-all.c
+ translate_block(void *tb, uintptr_t pc, const void *tb_code) "tb:%p, pc:0x%"PRIxPTR", tb_code:%p"
++idroid_capacity_flush(void) "reason: translation_cache_exhausted"
++idroid_invalidation_batch(uint64_t blocks) "blocks: %"PRIu64
++idroid_translation_batch(uint64_t attempts, uint64_t elapsed_us) "attempts: %"PRIu64" elapsed_us: %"PRIu64
+ tb_gen_code_buffer_overflow(const char *reason) "reason: %s"
+ 
+ # ldst_atomicity
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index fba4e9d..c4d8b6d 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -40,6 +40,11 @@
+ 
+ TBContext tb_ctx;
+ 
++#ifdef CONFIG_USER_ONLY
++#include "exec/idroid-shared-tb.h"
++#endif
++
++
+ /*
+  * Encode VAL as a signed leb128 sequence at P.
+  * Return P incremented past the encoded value.
+@@ -267,6 +272,9 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+     int gen_code_size, search_size, max_insns;
+     int64_t ti;
+     void *host_pc;
++#ifdef CONFIG_USER_ONLY
++    bool idroid_shared = false;
++#endif
+ 
+     assert_memory_lock();
+     qemu_thread_jit_write();
+@@ -289,8 +297,9 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+     tb = tcg_tb_alloc(tcg_ctx);
+     if (unlikely(!tb)) {
+         /* flush must be done */
++        trace_tb_gen_code_buffer_overflow("tcg_tb_alloc");
+         if (cpu_in_serial_context(cpu)) {
+-            trace_tb_gen_code_buffer_overflow("tcg_tb_alloc");
++            trace_idroid_capacity_flush();
+             tb_flush__exclusive_or_serial();
+             goto buffer_overflow;
+         }
+@@ -321,8 +330,31 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+ 
+  restart_translate:
+     trace_translate_block(tb, s.pc, tb->tc.ptr);
+-
+-    gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
++#ifdef CONFIG_USER_ONLY
++    if (!qemu_loglevel_mask(CPU_LOG_TB_OUT_ASM | CPU_LOG_TB_OP | CPU_LOG_TB_OP_OPT) &&
++        idroid_preload_tb(s, tb, host_pc, gen_code_buf, &gen_code_size, &search_size)) {
++        tcg_ctx->gen_tb = NULL;
++        goto idroid_code_ready;
++    }
++    idroid_tcg_cacheable = true;
++    idroid_note_translate(s.pc);
++#endif
++
++    /* Bound opt-in timing output to the first 128 complete batches per thread. */
++    static __thread uint64_t count, elapsed_us;
++    static __thread unsigned batches;
++    if (trace_event_get_state(TRACE_IDROID_TRANSLATION_BATCH) && batches < 128) {
++        gint64 start = g_get_monotonic_time();
++        gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
++        elapsed_us += g_get_monotonic_time() - start;
++        if (++count == 1024) {
++            trace_idroid_translation_batch(count, elapsed_us);
++            count = elapsed_us = 0;
++            batches++;
++        }
++    } else {
++        gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
++    }
+     if (unlikely(gen_code_size < 0)) {
+         switch (gen_code_size) {
+         case -1:
+@@ -395,13 +427,17 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+         tb_unlock_pages(tb);
+         goto buffer_overflow;
+     }
++#ifdef CONFIG_USER_ONLY
++    idroid_pre_record(s, tb, host_pc, gen_code_buf, gen_code_size, search_size);
++ idroid_code_ready:
++#endif
+     tb->tc.size = gen_code_size;
+ 
+     /*
+      * For CF_PCREL, attribute all executions of the generated code
+      * to its first mapping.
+      */
+-    perf_report_code(s.pc, tb, tcg_splitwx_to_rx(gen_code_buf));
++    perf_report_code(s.pc, tb, tb->tc.ptr);
+ 
+     if (qemu_loglevel_mask(CPU_LOG_TB_OUT_ASM) &&
+         qemu_log_in_addr_range(s.pc)) {
+@@ -476,9 +512,12 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+         }
+     }
+ 
+-    qatomic_set(&tcg_ctx->code_gen_ptr, (void *)
+-        ROUND_UP((uintptr_t)gen_code_buf + gen_code_size + search_size,
+-                 CODE_GEN_ALIGN));
++#ifdef CONFIG_USER_ONLY
++    if (!idroid_external_contains(tb->tc.ptr))
++#endif
++        qatomic_set(&tcg_ctx->code_gen_ptr, (void *)
++            ROUND_UP((uintptr_t)gen_code_buf + gen_code_size + search_size,
++                     CODE_GEN_ALIGN));
+ 
+     /* init jump list */
+     qemu_spin_init(&tb->jmp_lock);
+@@ -501,6 +540,10 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+      * through QHT. Otherwise rewinding happened in the TB might fail to
+      * lookup itself using host PC.
+      */
++#ifdef CONFIG_USER_ONLY
++    idroid_shared = idroid_share_tb(s, tb, host_pc, gen_code_buf,
++                                    gen_code_size + search_size);
++#endif
+     tcg_tb_insert(tb);
+ 
+     /*
+@@ -533,7 +576,10 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+     if (unlikely(existing_tb != tb)) {
+         uintptr_t orig_aligned = (uintptr_t)gen_code_buf;
+ 
+-        orig_aligned -= ROUND_UP(sizeof(*tb), qemu_icache_linesize);
++        orig_aligned = (uintptr_t)tb;
++#ifdef CONFIG_USER_ONLY
++        if (!idroid_shared)
++#endif
+         qatomic_set(&tcg_ctx->code_gen_ptr, (void *)orig_aligned);
+         tcg_tb_remove(tb);
+         return existing_tb;
+diff --git a/include/exec/idroid-shared-tb.h b/include/exec/idroid-shared-tb.h
+new file mode 100644
+index 0000000..332f097
+--- /dev/null
++++ b/include/exec/idroid-shared-tb.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#ifndef IDROID_SHARED_TB_H
++#define IDROID_SHARED_TB_H
++#include "accel/tcg/tb-cpu-state.h"
++#include "exec/translation-block.h"
++extern bool idroid_portable_tb;
++extern bool idroid_precache;
++extern __thread bool idroid_tcg_cacheable;
++bool idroid_external_contains(const void *ptr);
++extern const char *idroid_shared_store_path;
++void idroid_shared_tb_flush(void);
++bool idroid_preload_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
++                       void *generated, int *code_size, int *search_size);
++void idroid_pre_record(TCGTBCPUState state, TranslationBlock *tb, void *guest,
++                       void *generated, int code_size, int search_size);
++void idroid_note_translate(uint64_t pc);
++bool idroid_share_tb(TCGTBCPUState state, TranslationBlock *tb,
++                     void *guest_code, void *generated, size_t total);
++#endif
+diff --git a/linux-user/mmap.c b/linux-user/mmap.c
+index 423c778..745bc65 100644
+--- a/linux-user/mmap.c
++++ b/linux-user/mmap.c
+@@ -1110,7 +1110,9 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+     int prot;
+     void *host_addr;
+ 
+-    if (!guest_range_valid_untagged(old_addr, old_size) ||
++    abi_ulong check_old_size = old_size ? old_size : new_size;
++
++    if (!guest_range_valid_untagged(old_addr, check_old_size) ||
+         ((flags & MREMAP_FIXED) &&
+          !guest_range_valid_untagged(new_addr, new_size)) ||
+         ((flags & MREMAP_MAYMOVE) == 0 &&
+@@ -1125,7 +1127,7 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+         host_addr = mremap(g2h_untagged(old_addr), old_size, new_size,
+                            flags, g2h_untagged(new_addr));
+ 
+-        if (reserved_va && host_addr != MAP_FAILED) {
++        if (reserved_va && host_addr != MAP_FAILED && old_size != 0) {
+             /*
+              * If new and old addresses overlap then the above mremap will
+              * already have failed with EINVAL.
+@@ -1144,7 +1146,7 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+             host_addr = mremap(g2h_untagged(old_addr), old_size, new_size,
+                                flags | MREMAP_FIXED,
+                                g2h_untagged(mmap_start));
+-            if (reserved_va) {
++            if (reserved_va && host_addr != MAP_FAILED && old_size != 0) {
+                 mmap_reserve_or_unmap(old_addr, old_size);
+             }
+         }
+@@ -1186,8 +1188,10 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+     } else {
+         new_addr = h2g(host_addr);
+         prot = page_get_flags(old_addr);
+-        page_set_flags(old_addr, old_addr + old_size - 1, 0, PAGE_VALID);
+-        shm_region_rm_complete(old_addr, old_addr + old_size - 1);
++        if (old_size != 0) {
++            page_set_flags(old_addr, old_addr + old_size - 1, 0, PAGE_VALID);
++            shm_region_rm_complete(old_addr, old_addr + old_size - 1);
++        }
+         page_set_flags(new_addr, new_addr + new_size - 1,
+                        prot | PAGE_VALID, PAGE_VALID);
+         shm_region_rm_complete(new_addr, new_addr + new_size - 1);
+diff --git a/linux-user/qemu.h b/linux-user/qemu.h
+index 85e68ef..062f04c 100644
+--- a/linux-user/qemu.h
++++ b/linux-user/qemu.h
+@@ -164,6 +164,7 @@ struct TaskState {
+     vaddr sys_dispatch;
+     vaddr sys_dispatch_selector;
+     abi_ulong sys_dispatch_len;
++    bool sys_dispatch_inclusive;
+ 
+     /* Start time of task after system boot in clock ticks */
+     uint64_t start_boottime;
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index 2060e56..393e89b 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -3124,6 +3124,69 @@ static void unlock_iovec(struct iovec *vec, abi_ulong target_addr,
+     g_free(vec);
+ }
+ 
++#if defined(TARGET_NR_process_vm_readv) || defined(TARGET_NR_process_vm_writev)
++static abi_long do_process_vm_rw(abi_long pid, abi_ulong lvec_addr, abi_ulong liovcnt,
++                                 abi_ulong rvec_addr, abi_ulong riovcnt, abi_ulong flags,
++                                 bool is_write)
++{
++    struct iovec *lvec = NULL;
++    struct iovec *rvec = NULL;
++    struct target_iovec *target_rvec = NULL;
++    abi_long ret = 0;
++
++    if (flags != 0 || liovcnt > IOV_MAX || riovcnt > IOV_MAX) {
++        return -TARGET_EINVAL;
++    }
++    if (liovcnt == 0 || riovcnt == 0) {
++        return 0;
++    }
++
++    lvec = lock_iovec(is_write ? VERIFY_READ : VERIFY_WRITE, lvec_addr, liovcnt, is_write ? 1 : 0);
++    if (lvec == NULL) {
++        return -host_to_target_errno(errno);
++    }
++
++    rvec = g_try_new0(struct iovec, riovcnt);
++    if (rvec == NULL) {
++        ret = -TARGET_ENOMEM;
++        goto out_unlock_local;
++    }
++
++    target_rvec = lock_user(VERIFY_READ, rvec_addr, riovcnt * sizeof(struct target_iovec), 1);
++    if (target_rvec == NULL) {
++        ret = -TARGET_EFAULT;
++        goto out_free_remote;
++    }
++
++    for (abi_ulong i = 0; i < riovcnt; i++) {
++        abi_ulong base = tswapal(target_rvec[i].iov_base);
++        abi_long len = tswapal(target_rvec[i].iov_len);
++        if (len < 0) {
++            ret = -TARGET_EINVAL;
++            goto out_unlock_remote;
++        }
++        rvec[i].iov_base = (void *)((uintptr_t)base + guest_base);
++        rvec[i].iov_len = (size_t)len;
++    }
++
++    if (is_write) {
++        ret = get_errno(process_vm_writev((pid_t)pid, lvec, (unsigned long)liovcnt,
++                                          rvec, (unsigned long)riovcnt, (unsigned long)flags));
++    } else {
++        ret = get_errno(process_vm_readv((pid_t)pid, lvec, (unsigned long)liovcnt,
++                                         rvec, (unsigned long)riovcnt, (unsigned long)flags));
++    }
++
++out_unlock_remote:
++    unlock_user(target_rvec, rvec_addr, 0);
++out_free_remote:
++    g_free(rvec);
++out_unlock_local:
++    unlock_iovec(lvec, lvec_addr, liovcnt, is_write ? 0 : 1);
++    return ret;
++}
++#endif
++
+ static inline int target_to_host_sock_type(int *type)
+ {
+     int host_type = 0;
+@@ -6350,6 +6413,9 @@ abi_long do_arch_prctl(CPUX86State *env, int code, abi_ulong addr)
+ # define SYSCALL_DISPATCH_FILTER_ALLOW 0
+ # define SYSCALL_DISPATCH_FILTER_BLOCK 1
+ #endif
++#ifndef PR_SYS_DISPATCH_INCLUSIVE_ON
++# define PR_SYS_DISPATCH_INCLUSIVE_ON 2
++#endif
+ #ifndef PR_SME_SET_VL
+ # define PR_SME_SET_VL  63
+ # define PR_SME_GET_VL  64
+@@ -6438,6 +6504,10 @@ static abi_long do_prctl_syscall_user_dispatch(CPUArchState *env,
+         ts->sys_dispatch_len = -1;
+         return 0;
+     case PR_SYS_DISPATCH_ON:
++    case PR_SYS_DISPATCH_INCLUSIVE_ON:
++        if (arg2 == PR_SYS_DISPATCH_INCLUSIVE_ON && (!arg4 || arg3 + arg4 <= arg3)) {
++            return -TARGET_EINVAL;
++        }
+         if (arg3 && arg3 + arg4 <= arg3) {
+             return -TARGET_EINVAL;
+         }
+@@ -6447,6 +6517,7 @@ static abi_long do_prctl_syscall_user_dispatch(CPUArchState *env,
+         ts->sys_dispatch = arg3;
+         ts->sys_dispatch_len = arg4;
+         ts->sys_dispatch_selector = arg5;
++        ts->sys_dispatch_inclusive = arg2 == PR_SYS_DISPATCH_INCLUSIVE_ON;
+         return 0;
+     default:
+         return -TARGET_EINVAL;
+@@ -11590,6 +11661,14 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+             }
+         }
+         return ret;
++#ifdef TARGET_NR_process_vm_readv
++    case TARGET_NR_process_vm_readv:
++        return do_process_vm_rw(arg1, arg2, arg3, arg4, arg5, arg6, false);
++#endif
++#ifdef TARGET_NR_process_vm_writev
++    case TARGET_NR_process_vm_writev:
++        return do_process_vm_rw(arg1, arg2, arg3, arg4, arg5, arg6, true);
++#endif
+ #if defined(TARGET_NR_preadv)
+     case TARGET_NR_preadv:
+         {
+@@ -14137,13 +14216,15 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+ static bool sys_dispatch(CPUState *cpu, TaskState *ts)
+ {
+     abi_ptr pc;
++    bool in_range;
+ 
+     if (likely(ts->sys_dispatch_len == -1)) {
+         return false;
+     }
+ 
+     pc = cpu->cc->get_pc(cpu);
+-    if (likely(pc - ts->sys_dispatch < ts->sys_dispatch_len)) {
++    in_range = pc - ts->sys_dispatch < ts->sys_dispatch_len;
++    if (likely(in_range != ts->sys_dispatch_inclusive)) {
+         return false;
+     }
+     if (unlikely(is_vdso_sigreturn(pc))) {
+diff --git a/linux-user/trace-events b/linux-user/trace-events
+index f33717f..4d46919 100644
+--- a/linux-user/trace-events
++++ b/linux-user/trace-events
+@@ -20,3 +20,5 @@ target_mprotect(uint64_t start, uint64_t len, int flags) "start=0x%"PRIx64 " len
+ target_mmap(uint64_t start, uint64_t len, int pflags, int mflags, int fd, uint64_t offset) "start=0x%"PRIx64 " len=0x%"PRIx64 " prot=0x%x flags=0x%x fd=%d offset=0x%"PRIx64
+ target_mmap_complete(uint64_t retaddr) "retaddr=0x%"PRIx64
+ target_munmap(uint64_t start, uint64_t len) "start=0x%"PRIx64" len=0x%"PRIx64
++
++idroid_parallel_flush(void) "reason: begin_parallel_context"
+diff --git a/linux-user/user-internals.h b/linux-user/user-internals.h
+index 7099349..367b0aa 100644
+--- a/linux-user/user-internals.h
++++ b/linux-user/user-internals.h
+@@ -19,6 +19,7 @@
+ #define LINUX_USER_USER_INTERNALS_H
+ 
+ #include "user/thunk.h"
++#include "trace.h"
+ #include "qemu/log.h"
+ #include "exec/tb-flush.h"
+ #include "exec/translation-block.h"
+@@ -183,6 +184,7 @@ void preexit_cleanup(CPUArchState *env, int code);
+ static inline void begin_parallel_context(CPUState *cs)
+ {
+     if (!tcg_cflags_has(cs, CF_PARALLEL)) {
++        trace_idroid_parallel_flush();
+         tb_flush__exclusive_or_serial();
+         tcg_cflags_set(cs, CF_PARALLEL);
+     }
+diff --git a/target/arm/tcg/cpu64.c b/target/arm/tcg/cpu64.c
+index 6871956..e53b475 100644
+--- a/target/arm/tcg/cpu64.c
++++ b/target/arm/tcg/cpu64.c
+@@ -1376,8 +1376,8 @@ void aarch64_max_tcg_initfn(Object *obj)
+      * For usermode -cpu max we can use a larger and more efficient DCZ
+      * blocksize since we don't have to follow what the hardware does.
+      */
+-    cpu->ctr = 0x80038003; /* 32 byte I and D cacheline size, VIPT icache */
+-    cpu->dcz_blocksize = 7; /*  512 bytes */
++    cpu->ctr = 0x80048004; /* 64 byte I and D cacheline size, VIPT icache */
++    cpu->dcz_blocksize = 4; /* 64 bytes: matches arm64e / Apple Silicon DC ZVA */
+ #endif
+     cpu->gm_blocksize = 6;  /*  256 bytes */
+ 
+diff --git a/target/arm/tcg/vec_helper.c b/target/arm/tcg/vec_helper.c
+index 33a136b..d5b857c 100644
+--- a/target/arm/tcg/vec_helper.c
++++ b/target/arm/tcg/vec_helper.c
+@@ -26,6 +26,10 @@
+ #include "crypto/clmul.h"
+ #include "vec_internal.h"
+ 
++#ifdef __SSSE3__
++#include <tmmintrin.h>
++#endif
++
+ /*
+  * Data for expanding active predicate bits to bytes, for byte elements.
+  *
+@@ -2807,6 +2811,26 @@ void HELPER(simd_tblx)(void *vd, void *vm, CPUARMState *env, uint32_t desc)
+         uint64_t d[2];
+     } result;
+ 
++#ifdef __SSSE3__
++    if (table_len == 16) {
++        const void *table = aa64_vfp_qreg(env, rn);
++        __m128i index = _mm_loadu_si128((const __m128i *)vm);
++        __m128i values = _mm_loadu_si128((const __m128i *)table);
++        __m128i valid = _mm_cmpeq_epi8(
++            _mm_and_si128(index, _mm_set1_epi8(0xf0)), _mm_setzero_si128());
++        __m128i selected = _mm_and_si128(_mm_shuffle_epi8(values, index), valid);
++
++        /* Load every aliased input before writing the destination. */
++        if (is_tbx) {
++            __m128i previous = _mm_loadu_si128((const __m128i *)vd);
++            selected = _mm_or_si128(selected, _mm_andnot_si128(valid, previous));
++        }
++        _mm_storeu_si128((__m128i *)vd, selected);
++        clear_tail(vd, oprsz, simd_maxsz(desc));
++        return;
++    }
++#endif
++
+     /*
+      * We must construct the final result in a temp, lest the output
+      * overlaps the input table.  For TBL, begin with zero; for TBX,
+diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
+index ee27266..4a6dcfe 100644
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -1938,6 +1938,9 @@ static const TCGOutOpMovcond outop_movcond = {
+ 
+ static void tcg_out_branch(TCGContext *s, int call, const tcg_insn_unit *dest)
+ {
++#ifdef CONFIG_USER_ONLY
++    idroid_tcg_cacheable = false;
++#endif
+     intptr_t disp = tcg_pcrel_diff(s, dest) - 5;
+ 
+     if (disp == (int32_t)disp) {
+@@ -2627,16 +2630,6 @@ static const TCGOutOpQemuLdSt2 outop_qemu_st2 = {
+     .out = tgen_qemu_st2,
+ };
+ 
+-static void tcg_out_exit_tb(TCGContext *s, uintptr_t a0)
+-{
+-    /* Reuse the zeroing that exists for goto_ptr.  */
+-    if (a0 == 0) {
+-        tcg_out_jmp(s, tcg_code_gen_epilogue);
+-    } else {
+-        tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_EAX, a0);
+-        tcg_out_jmp(s, tb_ret_addr);
+-    }
+-}
+ 
+ static void tcg_out_goto_tb(TCGContext *s, int which)
+ {
+@@ -4765,6 +4758,19 @@ static const int tcg_target_callee_save_regs[] = {
+       + TCG_TARGET_STACK_ALIGN - 1) \
+      & ~(TCG_TARGET_STACK_ALIGN - 1))
+ 
++static void idroid_out_tb_epilogue(TCGContext *s)
++{
++    int i;
++    tcg_out_addi(s, TCG_REG_CALL_STACK, FRAME_SIZE - PUSH_SIZE);
++    if (have_avx2) {
++        tcg_out_vex_opc(s, OPC_VZEROUPPER, 0, 0, 0, 0);
++    }
++    for (i = ARRAY_SIZE(tcg_target_callee_save_regs) - 1; i >= 0; i--) {
++        tcg_out_pop(s, tcg_target_callee_save_regs[i]);
++    }
++    tcg_out_opc(s, OPC_RET, 0, 0, 0);
++}
++
+ /* Generate global QEMU prologue and epilogue code */
+ static void tcg_target_qemu_prologue(TCGContext *s)
+ {
+@@ -4822,15 +4828,24 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+     /* TB epilogue */
+     tb_ret_addr = tcg_splitwx_to_rx(s->code_ptr);
+ 
+-    tcg_out_addi(s, TCG_REG_CALL_STACK, stack_addend);
++    idroid_out_tb_epilogue(s);
++}
+ 
+-    if (have_avx2) {
+-        tcg_out_vex_opc(s, OPC_VZEROUPPER, 0, 0, 0, 0);
++static void tcg_out_exit_tb(TCGContext *s, uintptr_t a0)
++{
++#ifdef CONFIG_USER_ONLY
++    if (idroid_portable_tb) {
++        tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_EAX, a0);
++        idroid_out_tb_epilogue(s);
++        return;
+     }
+-    for (i = ARRAY_SIZE(tcg_target_callee_save_regs) - 1; i >= 0; i--) {
+-        tcg_out_pop(s, tcg_target_callee_save_regs[i]);
++#endif
++    if (a0 == 0) {
++        tcg_out_jmp(s, tcg_code_gen_epilogue);
++    } else {
++        tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_EAX, a0);
++        tcg_out_jmp(s, tb_ret_addr);
+     }
+-    tcg_out_opc(s, OPC_RET, 0, 0, 0);
+ }
+ 
+ static void tcg_out_tb_start(TCGContext *s)
+diff --git a/tcg/region.c b/tcg/region.c
+index 2181267..9c778d2 100644
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -23,6 +23,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_USER_ONLY
++#include "exec/idroid-shared-tb.h"
++#endif
+ #include "qemu/units.h"
+ #include "qemu/madvise.h"
+ #include "qemu/mprotect.h"
+@@ -91,6 +94,9 @@ bool in_code_gen_buffer(const void *p)
+      * end of an array (so long as you don't dereference it), allow
+      * a pointer to the byte past the end of the code gen buffer.
+      */
++#ifdef CONFIG_USER_ONLY
++    if (idroid_external_contains(p)) return true;
++#endif
+     return (size_t)(p - region.start_aligned) <= region.total_size;
+ }
+ 
+@@ -182,8 +188,8 @@ static void tcg_region_trees_init(void)
+     size_t i;
+ 
+     tree_size = ROUND_UP(sizeof(struct tcg_region_tree), qemu_dcache_linesize);
+-    region_trees = qemu_memalign(qemu_dcache_linesize, region.n * tree_size);
+-    for (i = 0; i < region.n; i++) {
++    region_trees = qemu_memalign(qemu_dcache_linesize, (region.n + 1) * tree_size);
++    for (i = 0; i < region.n + 1; i++) {
+         struct tcg_region_tree *rt = region_trees + i * tree_size;
+ 
+         qemu_mutex_init(&rt->lock);
+@@ -194,6 +200,9 @@ static void tcg_region_trees_init(void)
+ static struct tcg_region_tree *tc_ptr_to_region_tree(const void *p)
+ {
+     size_t region_idx;
++#ifdef CONFIG_USER_ONLY
++    if (idroid_external_contains(p)) return region_trees + region.n * tree_size;
++#endif
+ 
+     /*
+      * Like tcg_splitwx_to_rw, with no assert.  The pc may come from
+@@ -265,7 +274,7 @@ static void tcg_region_tree_lock_all(void)
+ {
+     size_t i;
+ 
+-    for (i = 0; i < region.n; i++) {
++    for (i = 0; i < region.n + 1; i++) {
+         struct tcg_region_tree *rt = region_trees + i * tree_size;
+ 
+         qemu_mutex_lock(&rt->lock);
+@@ -276,7 +285,7 @@ static void tcg_region_tree_unlock_all(void)
+ {
+     size_t i;
+ 
+-    for (i = 0; i < region.n; i++) {
++    for (i = 0; i < region.n + 1; i++) {
+         struct tcg_region_tree *rt = region_trees + i * tree_size;
+ 
+         qemu_mutex_unlock(&rt->lock);
+@@ -288,7 +297,7 @@ void tcg_tb_foreach(GTraverseFunc func, gpointer user_data)
+     size_t i;
+ 
+     tcg_region_tree_lock_all();
+-    for (i = 0; i < region.n; i++) {
++    for (i = 0; i < region.n + 1; i++) {
+         struct tcg_region_tree *rt = region_trees + i * tree_size;
+ 
+         q_tree_foreach(rt->tree, func, user_data);
+@@ -302,7 +311,7 @@ size_t tcg_nb_tbs(void)
+     size_t i;
+ 
+     tcg_region_tree_lock_all();
+-    for (i = 0; i < region.n; i++) {
++    for (i = 0; i < region.n + 1; i++) {
+         struct tcg_region_tree *rt = region_trees + i * tree_size;
+ 
+         nb_tbs += q_tree_nnodes(rt->tree);
+@@ -316,7 +325,7 @@ static void tcg_region_tree_reset_all(void)
+     size_t i;
+ 
+     tcg_region_tree_lock_all();
+-    for (i = 0; i < region.n; i++) {
++    for (i = 0; i < region.n + 1; i++) {
+         struct tcg_region_tree *rt = region_trees + i * tree_size;
+ 
+         /* Increment the refcount first so that destroy acts as a reset */
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+index ab7b409..1a400a0 100644
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -23,6 +23,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_USER_ONLY
++#include "exec/idroid-shared-tb.h"
++#endif
+ #include "tcg/tcg.h"
+ #include "tcg/tcg-temp-internal.h"
+ #include "tcg/tcg-op-common.h"
+@@ -3213,6 +3216,11 @@ void tcg_gen_exit_tb(const TranslationBlock *tb, unsigned idx)
+      * the translator_loop.
+      */
+     uintptr_t val = (uintptr_t)tcg_splitwx_to_rx((void *)tb) + idx;
++#ifdef CONFIG_USER_ONLY
++    if (idroid_portable_tb) {
++        val = idx;
++    }
++#endif
+ 
+     if (tb == NULL) {
+         tcg_debug_assert(idx == 0);
+diff --git a/tcg/tcg.c b/tcg/tcg.c
+index fbf09f5..18290f5 100644
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -23,6 +23,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_USER_ONLY
++#include "exec/idroid-shared-tb.h"
++#endif
+ 
+ /* Define to jump the ELF file used to communicate with GDB.  */
+ #undef DEBUG_JIT
+@@ -1869,6 +1872,11 @@ void tcg_init(size_t tb_size, int splitwx, unsigned max_threads)
+ TranslationBlock *tcg_tb_alloc(TCGContext *s)
+ {
+     uintptr_t align = qemu_icache_linesize;
++#ifdef CONFIG_USER_ONLY
++    if (idroid_shared_store_path && idroid_portable_tb && !idroid_precache) {
++        align = 4096;
++    }
++#endif
+     TranslationBlock *tb;
+     void *next;
+ 
+@@ -2377,6 +2385,9 @@ TCGv_vaddr tcg_constant_vaddr(uintptr_t val)
+ 
+ TCGv_ptr tcg_constant_ptr_int(intptr_t val)
+ {
++#ifdef CONFIG_USER_ONLY
++    if (val) idroid_tcg_cacheable = false;
++#endif
+     return temp_tcgv_ptr(tcg_constant_internal(TCG_TYPE_PTR, val));
+ }
+ 
+@@ -6943,7 +6954,37 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
+     s->carry_live = false;
+     QTAILQ_FOREACH(op, &s->ops, link) {
+         TCGOpcode opc = op->opc;
+-
++#ifdef CONFIG_USER_ONLY
++        if (idroid_tcg_cacheable) {
++            switch (opc) {
++            case INDEX_op_ld8u: case INDEX_op_ld8s: case INDEX_op_ld16u:
++            case INDEX_op_ld16s: case INDEX_op_ld32u: case INDEX_op_ld32s:
++            case INDEX_op_ld: case INDEX_op_st8: case INDEX_op_st16:
++            case INDEX_op_st32: case INDEX_op_st:
++                if (arg_temp(op->args[1]) != tcgv_ptr_temp(tcg_env))
++                    idroid_tcg_cacheable = false;
++                break;
++            case INDEX_op_discard: case INDEX_op_set_label: case INDEX_op_br:
++            case INDEX_op_brcond: case INDEX_op_mov: case INDEX_op_add:
++            case INDEX_op_sub: case INDEX_op_and: case INDEX_op_or:
++            case INDEX_op_xor: case INDEX_op_shl: case INDEX_op_shr:
++            case INDEX_op_sar: case INDEX_op_insn_start: case INDEX_op_exit_tb:
++                break;
++            default:
++                idroid_tcg_cacheable = false;
++            }
++            if (idroid_tcg_cacheable) {
++                const TCGOpDef *def = &tcg_op_defs[opc];
++                for (unsigned j = 0; j < def->nb_oargs + def->nb_iargs; j++) {
++                    TCGTemp *temp = arg_temp(op->args[j]);
++                    if ((temp->kind == TEMP_GLOBAL && temp->mem_base != tcgv_ptr_temp(tcg_env)) ||
++                        (temp->kind == TEMP_FIXED && temp != tcgv_ptr_temp(tcg_env))) {
++                        idroid_tcg_cacheable = false;
++                    }
++                }
++            }
++        }
++#endif
+         switch (opc) {
+         case INDEX_op_extrl_i64_i32:
+             assert(TCG_TARGET_REG_BITS == 64);
+@@ -7044,6 +7085,9 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
+         return i;
+     }
+     i = tcg_out_pool_finalize(s);
++#ifdef CONFIG_USER_ONLY
++    if (s->data_gen_ptr) idroid_tcg_cacheable = false;
++#endif
+     if (i < 0) {
+         return i;
+     }

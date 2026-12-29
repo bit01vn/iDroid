@@ -1,5 +1,87 @@
 # iDroid Linux `x86_64` — Tiến độ và bàn giao
 
+## Prototype trang mã dịch dùng chung giữa tiến trình QEMU
+
+Thiết kế và tiêu chí nghiệm thu: [qemu-shared-translation-cache.md](qemu-shared-translation-cache.md).
+
+- **Lookup trước dịch đã export & tối ưu ánh xạ trang (2026-12-29):**
+  - Đã export patch đầy đủ ra `tools/linux_x86/patches/qemu-10.2-shared-tb-experimental.patch`.
+  - Bổ sung `idroid_map_lock` (thread-safe) và cache ánh xạ theo trang `idroid_mapped_pages` trong `idroid-shared-tb.c` để nhiều TB trên cùng một trang 4 KiB của store dùng chung một `mmap` / VMA, đồng thời kiểm tra biên trang trước khi đọc payload.
+  - Mở rộng `idroid_guest_subset` cho các opcode A64 số nguyên, logic (imm & shifted reg), bitfield, extract và `ADD`/`SUB` (imm & reg), giữ fallback cho nhánh có điều kiện.
+  - Đã chạy lại `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` và `shared_tb_store_test.c` — tất cả đều qua.
+
+- **Lookup trước dịch, chưa export:** hai exec QEMU độc lập chạy cùng fixture
+  ARM64: lần đầu dịch 13 block và ghi 11 record; lần hai dịch 2 và có 11
+  prehit, cả hai in READY. Counter đặt ngay trước `setjmp_gen_code`. Subset
+  giới hạn opcode A64 số nguyên cơ bản và IR không helper, địa chỉ host, guest
+  memory hay constant pool; key gồm cửa sổ mã, trạng thái, feature host và
+  SHA-256 binary. Cần test kết quả, corruption và đo tổng RAM/thời gian.
+
+- **Prototype opt-in:** patch và builder riêng đã export; build độc lập cùng
+  runner qua. Hai QEMU độc lập đã thực thi fixture ARM64 sau khi
+  mỗi bên tự dịch, sau đó ánh xạ code+search giống hệt từ store bằng RX
+  `MAP_SHARED` ở địa chỉ cục bộ ban đầu. Mỗi process có 13 mapping `r-xs`;
+  hai trang mẫu cùng inode/offset báo `Shared_Dirty=4 KiB`, `Pss=2 KiB` mỗi
+  process. Chưa chứng minh tránh dịch. Dữ liệu và hash ở
+  `build/performance/shared-tb/review.json` bị ignore. Fixture SMC/fork và bốn
+  luồng, fallback store lỗi, default/tắt, và bảy flush khi sibling vẫn chạy
+  đều qua. Chưa kiểm chứng đầy đủ an toàn hoặc tác dụng iPad; không bật mặc định.
+  Probe 256 TB một lượt sau index: private PSS 6.279 KiB và cold 3,962 ms,
+  prototype 8.439 KiB và 6,909 ms; đây là mẫu tổng hợp nhỏ. Bộ translation
+  vẫn exit 1 vì hai biến thể shared-clone và private-files vốn đã lỗi;
+  indirect dispatch và các test còn lại qua. Bản store quét tuyến tính trước
+  đó làm indirect dispatch timeout; index hiện đã khắc phục trong lượt này.
+
+- Lịch sử: đã bắt đầu store thử nghiệm tại `tools/linux_x86/shared_tb/`: lưu record
+  bất biến theo trang với key và bytes do caller cung cấp, đồng bộ bằng flock
+  trên open-file description riêng cho từng thao tác. Test host tổng hợp qua
+  tám fork và một exec độc lập. Lúc đó chưa nối QEMU hoặc map thực thi.
+- Lịch sử: trong checkout QEMU thử nghiệm dưới `build/`, một prototype no-chain trả chỉ
+  exit index và dùng epilogue inline đã biên dịch. Probe ARM64 tổng hợp 1.000 TB
+  chạy qua trước khi nối RX shared. Binary session iPad không thay đổi.
+
+- Chưa triển khai hoặc bật shared executable TB trong sản phẩm. QEMU gốc
+  `tcg_gen_exit_tb` nhúng địa
+  chỉ `TranslationBlock`; `cpu_tb_exec` diễn giải giá trị trả về là con trỏ
+  metadata. Backend x86 còn nhúng đích helper/epilogue và sửa trực tiếp nhánh
+  `goto_tb`; metadata chứa danh sách nhảy, lock và địa chỉ riêng tiến trình.
+  `tb_flush__exclusive_or_serial` reset vùng cấp phát trong từng tiến trình;
+  invalidation và bảo vệ trang guest cũng hiện cục bộ. MAP_SHARED hay sealed
+  memfd đơn lẻ không giải quyết các điều kiện này.
+- Việc tiếp theo là tra cache trước khi dịch, thay vì chỉ chia sẻ trang sau
+  khi đã dịch cục bộ. Cần chứng minh tính tương thích địa chỉ và trạng thái
+  dịch, xử lý metadata/unwind, invalidation và vòng đời; đồng thời giảm chi
+  phí căn trang từng TB. Đề xuất snapshot qua `fork` trước đây là phương án
+  lịch sử, không phải cơ chế prototype hiện tại.
+
+## Đo nhanh session đang chạy
+
+- Trên session GPU NVIDIA, cache 128 MiB, chạy bốn swipe bằng
+  `scripts/measure_panel_swipes.py` với hai ảnh tham chiếu Home cục bộ; cả bốn
+  tới đúng trang, thu 222 frame và không lỗi metrics. Thời gian ảnh JPEG server
+  thay đổi đầu lần lượt 1308,0 / 557,3 / 232,6 / 333,7 ms; thời gian xác nhận
+  trang đích 2721,4 / 1338,0 / 673,5 / 1101,5 ms. Session không bị restart.
+- Đây là mẫu nhỏ trên một session, không phải phép đo input-to-glass hay A/B;
+  chưa xác định được nguyên nhân độ trễ hoặc tác động của cache. Kết quả nằm
+  trong `build/performance/current-swipes.json` bị ignore. Sandbox không thấy
+  session hoặc socket host; phép đo được chạy ngoài sandbox.
+- Timeline đang bật ghi bốn touch-down từ source đến kết quả xếp hàng HID là
+  1,343 / 0,132 / 0,245 / 0,119 ms, đều `queued=1`. Timeline swap đã hết hạn
+  mức 4096 mẫu từ trước lượt đo, nên không thể ghép touch với present mới hoặc
+  kết luận nguyên nhân phần trễ còn lại. Cần đo lại trong cửa sổ có swap và
+  touch cùng đồng hồ; không thay cấu hình cache dựa trên mẫu này.
+- Lượt tiếp theo có bốn swipe đúng trang, 177 frame, không lỗi metrics; JPEG
+  thay đổi đầu 549,8 / 442,3 / 229,5 / 334,5 ms, xác nhận trang 658,9 /
+  1211,9 / 667,7 / 1210,8 ms. Trong toàn cửa sổ 6,685 s (gồm cả nghỉ), delta
+  CPU của luồng chính SpringBoard là 4,84 s, schedstat runnable wait 0,003 s;
+  hai luồng backboardd dùng 2,60 và 1,53 s CPU. Mẫu chỉ gồm luồng còn sống ở
+  cả hai đầu và không phân định phần việc trong từng swipe. Cần lấy stack hoặc
+  profile luồng chính và tương quan touch → swap → panel trong một cửa sổ mới
+  trước khi chọn tối ưu; chưa triển khai thay đổi hiệu năng từ phép đo này.
+- `perf record -e cpu-clock:u` gắn vào SpringBoard bị host từ chối: cấu hình
+  `perf_event_paranoid=4` và tiến trình thiếu quyền perf tương ứng. Không thay
+  sysctl hoặc quyền hệ thống; chưa có profile phân biệt mã QEMU và mã dịch.
+
 ## Probe swipe tái sử dụng và chuyển ứng dụng
 
 - `scripts/measure_panel_swipes.py` nhận hai ảnh tham chiếu cục bộ, đường dẫn
