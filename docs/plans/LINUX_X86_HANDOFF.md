@@ -2,6 +2,14 @@
 
 ## P0 host inventory checkpoint (2026-12-29)
 
+The same session subsequently reached the Vietnamese Home screen: visual
+inspection confirmed Home and the panel reported 136 frames. The earlier
+single boot-logo frame was an incomplete observation during a slow boot, not
+evidence of a stuck boot. A two-swipe follow-up did not run because the saved
+page1/page2 reference images failed the current distinct-scene validation;
+refresh and calibrate the reference set before using it. This confirms Home
+was displayed, not interactive stability or completion of P0.
+
 Follow-up: the panel eventually published one 1488×2266 frame. Visual
 inspection showed the Apple boot logo, not Home; repeated status reads still
 reported one frame. The guest logged repeated `asd` aborts and jetsam events,
