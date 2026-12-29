@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "proc.h"
+#include "widget_shedding_policy.h"
 
 #include "battery.h"
 #include "bluetooth.h"
@@ -2818,12 +2819,17 @@ void shed_under_pressure() {
   if (is_mac) levels.interactive_pct = levels.severe_pct;
   int early_appex = 0;
   int live_procs = 0;
+  const bool allow_early_appex =
+      idroid::kernel::WidgetSheddingPolicy::allow_early_appex_shed(uptime_ns, pct);
   {
     shm::Hold h(g->lock);
     for (const auto& p : g->procs) {
       if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1) continue;
       ++live_procs;
-      if (pct >= levels.ondemand_pct && pct < 35 && is_early_shed_appex(p.path)) ++early_appex;
+      if (allow_early_appex && pct >= levels.ondemand_pct && pct < 35 &&
+          is_early_shed_appex(p.path)) {
+        ++early_appex;
+      }
     }
   }
   SwapPressurePolicy sp = past_boot_grace
@@ -2868,6 +2874,8 @@ void shed_under_pressure() {
       const bool held = __atomic_load_n(&p.hold.held, __ATOMIC_ACQUIRE) != 0;
       const int64_t sample_now = std::max(now, p.held_since_ns);
       if (sp.keep_suspended_helpers >= 0 &&
+          (idroid::kernel::WidgetSheddingPolicy::allow_widget_renderer_shed(uptime_ns, pct) ||
+           !idroid::kernel::WidgetSheddingPolicy::is_widget_renderer_path(p.path)) &&
           is_sheddable_suspended_helper_app(p.path, held, p.held_since_ns, sample_now, 0)) {
         susp_helpers[nhelpers].pid = p.pid;
         susp_helpers[nhelpers].host = p.host_pid;

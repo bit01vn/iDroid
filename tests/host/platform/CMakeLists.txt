@@ -50,3 +50,5 @@ add_platform_host_test(direct_guest_memory_access_adapter_test
 
 add_platform_host_test(platform_seam_container_test
   integration/composition/platform_seam_container_test.cpp)
+add_platform_host_test(widget_shedding_policy_test
+  widget_shedding_policy_test.cpp)

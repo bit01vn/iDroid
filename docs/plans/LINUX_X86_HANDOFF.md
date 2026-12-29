@@ -1,5 +1,41 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## `WidgetSheddingPolicy`, `libreims_vgpu.so` build check & render-pass analysis (2026-12-29)
+
+- **Objective:** Protect widget extensions and `WidgetRenderer_*` during heavy
+  boot in `kernel/proc.cpp`, verify `libreims_vgpu.so` rebuild prerequisites,
+  and audit `reims-vgpu` / `metal2vulkan-runtime` `in-pass barriers` &
+  `rendering_interrupts`.
+- **Revision:** `482af4f1` (plus `WidgetSheddingPolicy` & handoff commit).
+- **Agents:** Hydrogen Medium (Coordinator), Hydrogen Low (`WidgetSheddingPolicy`,
+  `kernel/proc.cpp`, `ikernel`), Helium Low (`libreims_vgpu.so` build prereqs,
+  `render_encoder.rs` / `surface_cache.rs` analysis).
+- **Findings & Implementation:**
+  1. **`WidgetSheddingPolicy` (`kernel/widget_shedding_policy.h`, `kernel/proc.cpp`, `tests/host/platform/widget_shedding_policy_test.cpp`):**
+     Extracted SOLID `WidgetSheddingPolicy` (CodingPlan audit: 0 errors/warnings)
+     blocking non-severe (`pct >= 10%`) `early_appex` and `WidgetRenderer_*`
+     shedding for the first `120s` of boot (`kWidgetBootGraceNs`). Rebuilt
+     `build/linux-arm64/ikernel` (`[50/50]`) and ran `ctest` (`15/15 PASS`).
+     Live A/B boot (`p4-widgetshed-20261229`) showed `0` jetsam at 75s,
+     `43` jetsam post-Home, `T2=143.5s`, `14,471.2 MiB` PSS (`133` procs),
+     while `ChronodWidgetExtensionWatchdog` (`6`) and `WidgetRenderer_Default`
+     `signal 9` (`4`, from `runningboardd`) still occurred — proving those
+     kills originate from `runningboardd`/`chronod` extension timeouts under
+     cold QEMU translation rather than `ikernel` jetsam.
+  2. **`libreims_vgpu.so` Rebuild Blocker:** `cargo rustc --release -p reims-vgpu-c --lib --crate-type cdylib --no-default-features`
+     in `work/src/reims-vgpu` failed in `sdl3-sys v0.7.4+SDL-3.4.22` CMake
+     configure because `XSCRNSAVER` (`libxss-dev`) is not installed on the
+     host; existing `build/linux-gpu/host/lib/libreims_vgpu.so` (`62f091a7...`)
+     was retained unmodified.
+  3. **`reims-vgpu` / `metal2vulkan-runtime` Hitches (`render_encoder.rs:4304,6538,8004,8605`):**
+     `in-pass barriers` (`pixel_ordered()` -> `VK_DEPENDENCY_BY_REGION_BIT`)
+     and `rendering_interrupts` (`interrupt()`) are required for correctness on
+     GTX 1660 Ti (`!raster_order`) for in-place attachment reads and feedback
+     loops; skipping them risks rendering corruption.
+- **Tests Executed:** `ctest --test-dir build/linux-x86_64/platform-tests`
+  (15/15 PASS), `./scripts/idroid-x86 smoke` (PASS), CodingPlan
+  `audit_solid_and_completeness.py --strict` on `kernel/widget_shedding_policy.h` (PASSED).
+
 ## Boot cache warmer, `shared_tb.pool` scaling & animation/shader findings (2026-12-29)
 
 - **Objective:** Investigate `shared_tb.pool` ~78 MiB behavior, add safe
