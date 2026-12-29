@@ -4,27 +4,28 @@ Subject: [PATCH] accel/tcg: wire opt-in multi-file TB cache, image-normalized ke
 Layer on top of qemu-10.2-shared-tb-experimental.patch:
 - Opt-in via IDROID_QEMU_SHARED_TB_MULTI=1 and IDROID_QEMU_SHARED_TB_DIR=<dir>.
 - Opens 4096-byte packed records (shared_tb_open_packed_sized) to lift the 1656B payload cap.
-- Routes system/dyld binaries to shared_core.tb and app binaries (via IDROID_GUEST_EXE) to app_<name>.tb.
+- Routes system/dyld binaries to shared_core.tb and app binaries (via IDROID_GUEST_EXE or exec_path) to app_<name>.tb.
 - Normalizes guest PC to (image_id, image_offset) in idroid_pre_key() for ASLR-safe cross-process hits.
 - Provides per-process idroid_helper_table for position-independent cached TBs.
 
 Signed-off-by: iDroid Contributors <dev@idroid.run>
 ---
- accel/tcg/translate-all.c | 113 +++++++++++++++++++++++++++++++++++++-
- 1 file changed, 111 insertions(+), 2 deletions(-)
-
-diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
---- a/accel/tcg/translate-all.c
-+++ b/accel/tcg/translate-all.c
-@@ -112,6 +112,96 @@ static uint64_t idroid_exe_base;
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -20,11 +20,119 @@
+ static bool idroid_identity_ok;
+ static uint64_t idroid_exe_base;
+ static unsigned char idroid_binary_hash[32];
 +static bool idroid_shared_tb_multi;
 +static const char *idroid_shared_tb_dir;
++extern char *exec_path;
 +
 +/* Per-process helper jump table for position-independent cached TBs. */
 +#define IDROID_HELPER_TABLE_MAX 256
 +static void *idroid_helper_table[IDROID_HELPER_TABLE_MAX];
 +static unsigned idroid_helper_count;
 +
++__attribute__((used))
 +static int idroid_register_helper(void *fn)
 +{
 +    for (unsigned i = 0; i < idroid_helper_count; i++) {
@@ -39,6 +40,7 @@ diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
 +    return (int)(idroid_helper_count++);
 +}
 +
++__attribute__((used))
 +static void *idroid_resolve_helper(unsigned idx)
 +{
 +    return idx < idroid_helper_count ? idroid_helper_table[idx] : NULL;
@@ -77,14 +79,13 @@ diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
 +
 +static const char *idroid_select_multi_store_path(char *buf, size_t cap, const char *fallback)
 +{
-+    const char *dir = getenv("IDROID_QEMU_SHARED_TB_DIR");
-+    const char *multi = getenv("IDROID_QEMU_SHARED_TB_MULTI");
-+    if (!multi || strcmp(multi, "1") != 0 || !dir || !*dir) {
++    if (!idroid_shared_tb_multi || !idroid_shared_tb_dir || !*idroid_shared_tb_dir) {
 +        return fallback;
 +    }
-+    idroid_shared_tb_multi = true;
-+    idroid_shared_tb_dir = dir;
 +    const char *guest_exe = getenv("IDROID_GUEST_EXE");
++    if (!guest_exe || !*guest_exe) {
++        guest_exe = exec_path;
++    }
 +    if (guest_exe && *guest_exe) {
 +        const char *app = strstr(guest_exe, ".app/");
 +        if (app) {
@@ -97,12 +98,12 @@ diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
 +                char name[128];
 +                memcpy(name, slash, len);
 +                name[len] = '\0';
-+                snprintf(buf, cap, "%s/app_%s.tb", dir, name);
++                snprintf(buf, cap, "%s/app_%s.tb", idroid_shared_tb_dir, name);
 +                return buf;
 +            }
 +        }
 +    }
-+    snprintf(buf, cap, "%s/shared_core.tb", dir);
++    snprintf(buf, cap, "%s/shared_core.tb", idroid_shared_tb_dir);
 +    return buf;
 +}
 +
@@ -113,24 +114,39 @@ diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
 +    }
 +    return shared_tb_open_packed(store, path);
 +}
- static void idroid_page_hash_reset(void)
++
+ static void __attribute__((constructor)) idroid_shared_config(void)
  {
-     memset(idroid_page_hash, 0xff, sizeof idroid_page_hash);
-@@ -256,10 +346,12 @@ static int idroid_find_build_id(struct dl_phdr_info *info, size_t size, void *da
+     const char *mode = getenv("IDROID_QEMU_PORTABLE_TB");
+     idroid_portable_tb = mode && !strcmp(mode, "1");
+     idroid_shared_store_path = getenv("IDROID_QEMU_SHARED_TB_STORE");
++    const char *multi = getenv("IDROID_QEMU_SHARED_TB_MULTI");
++    const char *dir = getenv("IDROID_QEMU_SHARED_TB_DIR");
++    if (multi && !strcmp(multi, "1") && dir && *dir) {
++        idroid_shared_tb_multi = true;
++        idroid_shared_tb_dir = dir;
++        if (!idroid_shared_store_path) {
++            idroid_shared_store_path = dir;
++        }
++    }
+     const char *trace = getenv("IDROID_QEMU_SHARED_TB_TRACE");
+     idroid_shared_trace = trace && !strcmp(trace, "1");
+     const char *pre = getenv("IDROID_QEMU_PRECACHE");
+@@ -163,10 +271,11 @@
+ }
  static void idroid_store_init(void)
  {
-     const char *path = idroid_shared_store_path;
--    if (path && idroid_portable_tb && getpagesize() == 4096 &&
+-    const char *path = idroid_shared_store_path;
 +    char multi_path[512];
-+    path = idroid_select_multi_store_path(multi_path, sizeof multi_path, path);
-+    if (path && idroid_portable_tb && getpagesize() == 4096 &&
++    const char *path = idroid_select_multi_store_path(multi_path, sizeof multi_path, idroid_shared_store_path);
+     if (path && idroid_portable_tb && getpagesize() == 4096 &&
          !tcg_splitwx_diff) {
 -        int opened = idroid_precache ? shared_tb_open_packed(&idroid_store, path) :
 +        int opened = idroid_precache ? idroid_open_multi_store(&idroid_store, path) :
                                        shared_tb_open(&idroid_store, path);
          if (opened == 0 && idroid_precache) {
              struct stat st;
-@@ -312,6 +404,13 @@ static bool idroid_pre_key(TCGTBCPUState state, void *guest, struct IdroidPreKey
+@@ -224,6 +333,13 @@
      memset(key, 0, sizeof *key);
      memcpy(key->tag, "IDPRE002", 8); memcpy(key->binary, idroid_binary_hash, 32);
      key->pc = state.pc; key->cs = state.cs_base; key->flags = state.flags;
