@@ -1,5 +1,24 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P0 host inventory checkpoint (2026-12-29)
+
+At `e0d40556` the host initially had no running iDroid session and the
+worktree was clean. The eight P0 Python suites passed 42 tests with host
+localhost access. Started an iPad session using the existing Data and NVIDIA:
+the process command line selects private QEMU TBs at 128 MiB and the NVIDIA
+ICD. The session lives in `/tmp/idroid-x86-session`.
+
+The running QEMU and ikernel were selected from `build/`, not the staged
+runtime: their SHA-256 hashes were respectively `d1f5c87df37f9cf55062c7453cb665dcc836a9235ba2cc249c591d4a6ad196ba`
+and `73b67bd6628c904ddb62a8549e2177e24fa2dd238b52772c5d856f68511ef360`;
+the staged hashes were `c5f0ddfa3894f2f5b9ef5ec41a239541ed7246ab5f525902fbdd2e27d3064912`
+and `d4933236b75f7ef27dbc22286e473b333213e9d8adb7ae449d683f96f3edeb65`.
+Reconcile and reproduce those binaries before using this as a control. The
+panel connected but had no frame at this checkpoint; the guest log included
+repeated `asd` aborts and GPU host logged refused camera compute pipelines.
+These observations do not establish the cause of the missing frame. P0 and
+guest interaction acceptance remain open; no P1 latency result was obtained.
+
 ## Metal2vulkan patch port and NVIDIA regression (2026-12-29)
 
 The restricted dual-source input-attachment patch was reapplied after all
