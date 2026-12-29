@@ -27,6 +27,7 @@ fi
 
 patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-experimental.patch"
 multi_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch"
+async_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-async.patch"
 store_source="$root/tools/linux_x86/shared_tb/store.c"
 store_header="$root/tools/linux_x86/shared_tb/store.h"
 workspace_root="${IDROID_QEMU_BUILD_ROOT:-$root/build/host-kernel-tools}"
@@ -38,16 +39,41 @@ mkdir "$workspace/source"
 git -C "$repository" archive --format=tar "$base" > "$workspace/qemu-base.tar"
 tar -xf "$workspace/qemu-base.tar" -C "$workspace/source"
 
+# Optional pre-existing local subprojects, pinned by the archived wrap files.
+# Export tracked objects only; apply this QEMU revision's own Meson overlays.
+if [ -n "${IDROID_QEMU_SUBPROJECT_CACHE:-}" ]; then
+  for name in keycodemapdb berkeley-softfloat-3 berkeley-testfloat-3; do
+    cached="$IDROID_QEMU_SUBPROJECT_CACHE/$name"
+    revision=$(sed -n 's/^revision = //p' "$workspace/source/subprojects/$name.wrap")
+    [ -n "$revision" ] && [ "$(git -C "$cached" rev-parse HEAD)" = "$revision" ] &&
+      git -C "$cached" diff --quiet && git -C "$cached" diff --cached --quiet || {
+        echo "unavailable, dirty, or mismatched pinned subproject: $name" >&2; exit 1;
+      }
+    mkdir "$workspace/source/subprojects/$name"
+    git -C "$cached" archive --format=tar "$revision" > "$workspace/$name.tar"
+    tar -xf "$workspace/$name.tar" -C "$workspace/source/subprojects/$name"
+    overlay="$workspace/source/subprojects/packagefiles/$name"
+    if [ -d "$overlay" ]; then cp -a "$overlay/." "$workspace/source/subprojects/$name/"; fi
+  done
+fi
+
 patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$patch_file"
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$patch_file"
 patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$multi_patch_file"
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$multi_patch_file"
+patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$async_patch_file"
+patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$async_patch_file"
+cp "$root/tools/linux_x86/shared_tb/async_writer.c" "$workspace/source/accel/tcg/idroid-async-writer.c"
+cp "$root/tools/linux_x86/shared_tb/async_writer.h" "$workspace/source/accel/tcg/async_writer.h"
 cp "$store_source" "$workspace/source/accel/tcg/idroid-shared-store.c"
 cp "$store_header" "$workspace/source/accel/tcg/store.h"
 
 base_tree=$(git -C "$repository" rev-parse "$base^{tree}")
 patch_sha=$(sha256sum "$patch_file" | cut -d ' ' -f 1)
 multi_patch_sha=$(sha256sum "$multi_patch_file" | cut -d ' ' -f 1)
+async_patch_sha=$(sha256sum "$async_patch_file" | cut -d ' ' -f 1)
+async_source_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.c" | cut -d ' ' -f 1)
+async_header_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.h" | cut -d ' ' -f 1)
 store_sha=$(sha256sum "$store_source" | cut -d ' ' -f 1)
 header_sha=$(sha256sum "$store_header" | cut -d ' ' -f 1)
 cat > "$workspace/manifest.txt" <<EOF
@@ -57,9 +83,14 @@ patch_1=qemu-10.2-shared-tb-experimental.patch
 patch_1_sha256=$patch_sha
 patch_2=qemu-10.2-shared-tb-multi.patch
 patch_2_sha256=$multi_patch_sha
+patch_3=qemu-10.2-shared-tb-async.patch
+patch_3_sha256=$async_patch_sha
+async_source_sha256=$async_source_sha
+async_header_sha256=$async_header_sha
 store_source_sha256=$store_sha
 store_header_sha256=$header_sha
 source_origin=git archive of pinned commit; dirty working tree ignored
+subproject_cache=${IDROID_QEMU_SUBPROJECT_CACHE:-none}; each revision validated against archived wrap
 EOF
 
 if [ "$prepare_only" -eq 1 ]; then
@@ -72,5 +103,5 @@ cd "$workspace/build"
 ../source/configure --target-list=aarch64-linux-user --disable-system --disable-docs \
   --disable-tools --disable-guest-agent --disable-werror --disable-rust \
   --disable-slirp --disable-capstone --disable-plugins --disable-download --extra-cflags=-O2
-ninja -j 6 qemu-aarch64
+ninja -j "${IDROID_QEMU_BUILD_JOBS:-2}" qemu-aarch64
 printf 'Experimental binary: %s/build/qemu-aarch64\nManifest: %s/manifest.txt\n' "$workspace" "$workspace"

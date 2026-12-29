@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -69,6 +70,18 @@ class SharedQemuPrepareTest(unittest.TestCase):
             self.assertIn(f"base_commit={PINNED}\n", manifest)
             self.assertIn(f"base_tree={tree}\n", manifest)
             self.assertIn("source_origin=git archive of pinned commit", manifest)
+            for source_path, copied_path, manifest_key in (
+                ('tools/linux_x86/shared_tb/async_writer.c', 'accel/tcg/idroid-async-writer.c', 'async_source_sha256'),
+                ('tools/linux_x86/shared_tb/async_writer.h', 'accel/tcg/async_writer.h', 'async_header_sha256'),
+            ):
+                original = (ROOT / source_path).read_bytes()
+                self.assertEqual((source / copied_path).read_bytes(), original)
+                self.assertIn(f'{manifest_key}={hashlib.sha256(original).hexdigest()}\n', manifest)
+            patch = (ROOT / 'tools/linux_x86/patches/qemu-10.2-shared-tb-async.patch').read_bytes()
+            self.assertIn(f'patch_3_sha256={hashlib.sha256(patch).hexdigest()}\n', manifest)
+            self.assertIn('patch_3=qemu-10.2-shared-tb-async.patch\n', manifest)
+            prepared = (source / 'accel/tcg/idroid-shared-tb.c').read_text()
+            self.assertIn('idroid_async_requested = async && !strcmp(async, "1")', prepared)
         after = run_git(repository, "status", "--porcelain=v1", "--untracked-files=all")
         self.assertEqual(after, before)
 

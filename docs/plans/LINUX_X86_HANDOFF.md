@@ -1,5 +1,49 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 3b: opt-in QEMU integration and translated fork tests
+
+Terra implemented the third experimental QEMU patch; root reviewed it and
+independently passed all seven real-QEMU async tests and the existing precache
+fixture suite against the final candidate. Builder preparation tests pass 2/2.
+The separate writer receives copied records with one nonblocking send; failed,
+full or missing writer connections never fall back to synchronous intern,
+including when precache is off. Read-only initialization contention can disable
+reads for that process while still allowing enqueue to a healthy writer.
+
+Linux user-mode fork hooks coordinate initialization, map caches and the reader
+store after QEMU's exclusive/mmap barrier. The parent releases locks; the child
+resets its process-private mutex copies using QEMU's Linux-specific pattern,
+clears normalized lookup caches and closes its producer FD without shutdown.
+The child retains read mappings and cannot publish again until exec reconnects.
+No QEMU writer thread, live store replacement or PR_SET_NAME routing is added.
+
+Tests exercise nested fork with concurrent guest threads/signals, SMC, parent
+publication with zero child submissions, warm reader reopen, busy reader with
+healthy enqueue, queue saturation, writer absence, writer death during fork and
+invalid precache configuration. Failure-case strace checks found no QEMU
+pwrite64/ftruncate calls. Test startup and subprocess cleanup have deadlines.
+Run using a separately built binary:
+
+```sh
+IDROID_ASYNC_QEMU=/absolute/path/to/isolated/qemu-aarch64 \
+  python3 tests/host/linux_x86/test_qemu_shared_async.py
+python3 scripts/test-qemu-precache-experimental.py /absolute/path/to/isolated/qemu-aarch64
+```
+
+Candidate SHA256 is
+`3f4c0b364460833379075cd7a4e5e6e722f1f25b302b36f545190de2c1bae7fd`;
+async patch SHA256 is
+`c6d303811736be5d73e0ace3623171c5640f9279207fc28479995cc8b8413297`.
+The pinned clean build used verified local subprojects, two jobs and a 4 GiB
+scope, followed by an isolated counter-only rebuild. Binary and diagnostics
+are disposable under `/tmp/idroid-qemu-async-build3`, not deployed runtime.
+
+These synthetic results do not prove every fork interleaving or resolve the
+existing persistent image identity/inode reuse, mapping invalidation and full
+CPU-feature key gaps. Session integration is still being tested. Shared-multi
+remains experimental and async is OFF by default; no guest activation or
+animation/cold-launch speedup is claimed.
+
 ## Async writer regression checkpoint: native sanitizer coverage
 
 `test_shared_tb_store.py` now provides a reproducible unittest entry point for

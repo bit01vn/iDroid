@@ -1,0 +1,301 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Opt-in core-only asynchronous TB publication; depends on experimental and multi patches.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -7,6 +7,7 @@
+ #include "exec/idroid-shared-tb.h"
+ #include "tcg/tcg.h"
+ #include "store.h"
++#include "async_writer.h"
+ #include <sys/mman.h>
+ #include <sys/syscall.h>
+ #include <link.h>
+@@ -20,6 +21,8 @@
+ static bool idroid_identity_ok;
+ static uint64_t idroid_exe_base;
+ static unsigned char idroid_binary_hash[32];
++static bool idroid_async_requested;
++static int idroid_async_fd = -1;
+ static bool idroid_shared_tb_multi;
+ static const char *idroid_shared_tb_dir;
+ extern char *exec_path;
+@@ -192,6 +195,12 @@
+             idroid_shared_store_path = dir;
+         }
+     }
++    const char *async = getenv("IDROID_QEMU_ASYNC_TB");
++    idroid_async_requested = async && !strcmp(async, "1");
++    if (idroid_async_requested) {
++        /* A requested but unavailable writer is still async mode. */
++        idroid_shared_store_path = getenv("IDROID_QEMU_ASYNC_CORE_STORE");
++    }
+     const char *trace = getenv("IDROID_QEMU_SHARED_TB_TRACE");
+     idroid_shared_trace = trace && !strcmp(trace, "1");
+     const char *pre = getenv("IDROID_QEMU_PRECACHE");
+@@ -217,6 +226,9 @@
+     (void)name;
+ }
+ static pthread_once_t idroid_store_once = PTHREAD_ONCE_INIT;
++static pthread_mutex_t idroid_init_gate = PTHREAD_MUTEX_INITIALIZER;
++static bool idroid_init_done;
++static bool idroid_fork_store_locked;
+ static void *idroid_pages[4096];
+ static unsigned idroid_page_count;
+ static void *idroid_external_base;
+@@ -233,6 +245,7 @@
+ static uint64_t idroid_stat_prehit;
+ static uint64_t idroid_stat_prepublish;
+ static uint64_t idroid_stat_translate;
++static uint64_t idroid_async_sent, idroid_async_dropped, idroid_async_full;
+ 
+ void idroid_shared_summary(void)
+ {
+@@ -246,6 +259,13 @@
+     unsigned long long prehit = __atomic_load_n(&idroid_stat_prehit, __ATOMIC_RELAXED);
+     unsigned long long prepublish = __atomic_load_n(&idroid_stat_prepublish, __ATOMIC_RELAXED);
+     unsigned long long translate = __atomic_load_n(&idroid_stat_translate, __ATOMIC_RELAXED);
++    if (idroid_async_requested) {
++        fprintf(stderr, "idroid-async-tb pid=%ld sent=%llu dropped=%llu full=%llu\n",
++                (long)getpid(),
++                (unsigned long long)__atomic_load_n(&idroid_async_sent, __ATOMIC_RELAXED),
++                (unsigned long long)__atomic_load_n(&idroid_async_dropped, __ATOMIC_RELAXED),
++                (unsigned long long)__atomic_load_n(&idroid_async_full, __ATOMIC_RELAXED));
++    }
+     if (prehit || prepublish || translate) {
+         fprintf(stderr, "idroid-shared-tb summary prehit=%llu prepublish=%llu translate=%llu\n",
+                 prehit, prepublish, translate);
+@@ -340,12 +360,20 @@
+ static void idroid_store_init(void)
+ {
+     char multi_path[512];
+-    const char *path = idroid_select_multi_store_path(multi_path, sizeof multi_path, idroid_shared_store_path);
++    const char *path = idroid_async_requested ? idroid_shared_store_path :
++        idroid_select_multi_store_path(multi_path, sizeof multi_path, idroid_shared_store_path);
++    if (idroid_async_requested) {
++        const char *socket_dir = getenv("IDROID_QEMU_ASYNC_DIR");
++        if (!idroid_shared_tb_multi || !idroid_precache || !socket_dir || !*socket_dir) return;
++        idroid_async_fd = tb_async_connect(socket_dir);
++    }
+     if (path && idroid_portable_tb && getpagesize() == 4096 &&
+         !tcg_splitwx_diff) {
+-        int opened = idroid_precache ? idroid_open_multi_store(&idroid_store, path) :
+-                                      shared_tb_open(&idroid_store, path);
+-        if (opened == 0 && idroid_precache) {
++        int opened = idroid_async_requested ?
++            shared_tb_try_open_packed_reader(&idroid_store, path, SHARED_TB_LARGE_PACKED_RECORD_SIZE) :
++            idroid_precache ? idroid_open_multi_store(&idroid_store, path) :
++                              shared_tb_open(&idroid_store, path);
++        if (idroid_precache && (opened == 0 || (idroid_async_requested && idroid_async_fd >= 0))) {
+             struct stat st;
+             GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
+             if (sum && !stat("/proc/self/exe", &st) && dl_iterate_phdr(idroid_find_build_id, sum)) {
+@@ -355,7 +383,7 @@
+                 idroid_identity_ok = length == sizeof idroid_binary_hash;
+             }
+             if (sum) g_checksum_free(sum);
+-            if (idroid_identity_ok) {
++            if (idroid_identity_ok && opened == 0) {
+                 idroid_page_hash_reset();
+                 idroid_external_base = mmap(NULL, IDROID_MAX_MAPPED_PAGES * 4096u, PROT_NONE,
+                                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+@@ -367,6 +395,53 @@
+         }
+     }
+ }
++static void idroid_ensure_store(void)
++{
++    if (!__atomic_load_n(&idroid_init_done, __ATOMIC_ACQUIRE)) {
++        pthread_mutex_lock(&idroid_init_gate);
++        if (!idroid_init_done) {
++            pthread_once(&idroid_store_once, idroid_store_init);
++            __atomic_store_n(&idroid_init_done, true, __ATOMIC_RELEASE);
++        }
++        pthread_mutex_unlock(&idroid_init_gate);
++    }
++}
++
++/* Linux user-mode fork only: fork_start owns mmap lock before these locks. */
++void idroid_async_fork_start(void)
++{
++    if (!idroid_async_requested) return;
++    pthread_mutex_lock(&idroid_init_gate);
++    pthread_mutex_lock(&idroid_map_cache_lock);
++    pthread_mutex_lock(&idroid_map_lock);
++    idroid_fork_store_locked = __atomic_load_n(&idroid_init_done, __ATOMIC_ACQUIRE) && idroid_store.fd >= 0;
++    if (idroid_fork_store_locked) pthread_mutex_lock(&idroid_store.lock);
++}
++void idroid_async_fork_end(bool child)
++{
++    if (!idroid_async_requested) return;
++    if (child) {
++        /* Match QEMU mmap_fork_end's Linux child-side mutex reset. */
++        if (idroid_fork_store_locked) pthread_mutex_init(&idroid_store.lock, NULL);
++        pthread_mutex_init(&idroid_map_lock, NULL);
++        pthread_mutex_init(&idroid_map_cache_lock, NULL);
++        pthread_mutex_init(&idroid_init_gate, NULL);
++        idroid_map_cache_count = 0;
++        memset(idroid_anon_pages, 0, sizeof idroid_anon_pages);
++        idroid_anon_cursor = 0;
++        if (idroid_async_fd >= 0) close(idroid_async_fd);
++        idroid_async_fd = -1;
++        __atomic_store_n(&idroid_async_sent, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_async_dropped, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_async_full, 0, __ATOMIC_RELAXED);
++    } else {
++        if (idroid_fork_store_locked) pthread_mutex_unlock(&idroid_store.lock);
++        pthread_mutex_unlock(&idroid_map_lock);
++        pthread_mutex_unlock(&idroid_map_cache_lock);
++        pthread_mutex_unlock(&idroid_init_gate);
++    }
++}
++
+ /* Reject optional ISA features until the full guest CPU model is keyed. */
+ static bool idroid_guest_subset(const void *data, unsigned size)
+ {
+@@ -396,8 +471,9 @@
+         !guest || (state.pc & 4095) > 4096 - 256) return false;
+     int flags = page_get_flags(state.pc);
+     if ((flags & PAGE_WRITE_ORG) || !(flags & PAGE_READ) || !(flags & PAGE_EXEC)) return false;
+-    pthread_once(&idroid_store_once, idroid_store_init);
+-    if (idroid_store.fd < 0 || !idroid_identity_ok) return false;
++    idroid_ensure_store();
++    if (!idroid_identity_ok || (idroid_store.fd < 0 &&
++        (!idroid_async_requested || idroid_async_fd < 0))) return false;
+     memset(key, 0, sizeof *key);
+     memcpy(key->tag, "IDPRE002", 8); memcpy(key->binary, idroid_binary_hash, 32);
+     key->pc = state.pc; key->cs = state.cs_base; key->flags = state.flags;
+@@ -446,27 +522,37 @@
+     }
+     return true;
+ }
++static int idroid_find(SharedTbStore *store, const void *key, size_t key_length,
++                       void *data, size_t capacity, size_t *length, off_t *offset)
++{
++    return idroid_async_requested ? shared_tb_try_find(store, key, key_length, data, capacity, length, offset) :
++                                    shared_tb_find(store, key, key_length, data, capacity, length, offset);
++}
+ static bool idroid_pre_map_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
+                               void *generated, int *code_size, int *search_size, bool report)
+ {
+     struct IdroidPreKey key; struct IdroidPreMeta meta; unsigned char digest[32];
+     unsigned char data[4096]; size_t length; off_t offset;
+     if (!idroid_pre_key(state, guest, &key)) return false;
++    /* The reader may have failed its nonblocking initial open. The writer can
++     * still accept records, but its absent store mutex must never be touched. */
++    if (idroid_async_requested && idroid_store.fd < 0) return false;
+     key.exe_base = idroid_exe_base;
+     SharedTbStore *find_store = (idroid_app_store.fd >= 0) ? &idroid_app_store : &idroid_store;
+-    if (shared_tb_find(find_store, &key, sizeof key, data, sizeof data, &length, &offset)) {
++    if (idroid_find(find_store, &key, sizeof key, data, sizeof data, &length, &offset)) {
++        if (idroid_async_requested && errno != ENOENT) return false;
+         bool hit_core = false;
+         if (find_store == &idroid_app_store && idroid_store.fd >= 0) {
+-            if (!shared_tb_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset)) {
++            if (!idroid_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset)) {
+                 hit_core = true;
+             }
+         }
+         if (!hit_core) {
+             if (!idroid_exe_base) return false;
+             key.exe_base = 0;
+-            if (shared_tb_find(find_store, &key, sizeof key, data, sizeof data, &length, &offset)) {
++            if (idroid_find(find_store, &key, sizeof key, data, sizeof data, &length, &offset)) {
+                 if (!(find_store == &idroid_app_store && idroid_store.fd >= 0 &&
+-                      !shared_tb_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset))) {
++                      !idroid_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset))) {
+                     return false;
+                 }
+             }
+@@ -545,6 +631,16 @@
+     memcpy(data, generated, total);
+     idroid_pre_checksum(data, total, &meta, meta.checksum);
+     memcpy(data + total, &meta, sizeof meta);
++    if (idroid_async_requested) {
++        int submitted = idroid_async_fd < 0 ? -1 :
++            tb_async_submit(idroid_async_fd, 0, &key, sizeof key, data, total + sizeof meta);
++        if (idroid_shared_trace) {
++            __atomic_add_fetch(submitted == 0 ? &idroid_async_sent : &idroid_async_dropped, 1, __ATOMIC_RELAXED);
++            if (submitted < 0 && idroid_async_fd >= 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
++                __atomic_add_fetch(&idroid_async_full, 1, __ATOMIC_RELAXED);
++        }
++        return; /* Keep generated code private; no synchronous retry or remap. */
++    }
+     SharedTbStore *rec_store = (idroid_app_store.fd >= 0) ? &idroid_app_store : &idroid_store;
+     if (!shared_tb_intern(rec_store, &key, sizeof key, data, total + sizeof meta, &offset, &reused)) {
+         __atomic_add_fetch(&idroid_stat_prepublish, 1, __ATOMIC_RELAXED);
+@@ -578,7 +674,7 @@
+     struct { uint64_t pc, cs; uint32_t flags, cflags, size; unsigned char bytes[256]; } key = {0};
+     off_t offset;
+     int reused;
+-    if (idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
++    if (idroid_async_requested || idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
+         !guest_code || tb->size > sizeof key.bytes || !tb->size ||
+         total > 4096 || ((uintptr_t)generated & 4095) ||
+         ((state.pc & 4095) + tb->size > 4096) ||
+@@ -586,7 +682,7 @@
+         tb->jmp_reset_offset[1] != TB_JMP_OFFSET_INVALID || idroid_page_count == 4096) {
+         return false;
+     }
+-    pthread_once(&idroid_store_once, idroid_store_init);
++    idroid_ensure_store();
+     if (idroid_store.fd < 0) return false;
+     key.pc = state.pc; key.cs = state.cs_base; key.flags = state.flags;
+     key.cflags = state.cflags; key.size = tb->size;
+--- a/accel/tcg/meson.build
++++ b/accel/tcg/meson.build
+@@ -25,6 +25,7 @@
+ user_ss.add(files(
+   'idroid-shared-tb.c',
+   'idroid-shared-store.c',
++  'idroid-async-writer.c',
+   'user-exec.c',
+   'user-exec-stub.c',
+ ))
+--- a/include/exec/idroid-shared-tb.h
++++ b/include/exec/idroid-shared-tb.h
+@@ -10,6 +10,8 @@
+ bool idroid_external_contains(const void *ptr);
+ extern const char *idroid_shared_store_path;
+ void idroid_shared_tb_flush(void);
++void idroid_async_fork_start(void);
++void idroid_async_fork_end(bool child);
+ bool idroid_preload_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
+                        void *generated, int *code_size, int *search_size);
+ bool idroid_is_precache_candidate(TCGTBCPUState state, const void *guest);
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "exec/idroid-shared-tb.h"
+ #include "qemu/help-texts.h"
+ #include "qemu/units.h"
+ #include "qemu/accel.h"
+@@ -146,6 +147,7 @@
+ {
+     start_exclusive();
+     mmap_fork_start();
++    idroid_async_fork_start();
+     cpu_list_lock();
+     qemu_plugin_user_prefork_lock();
+     gdbserver_fork_start();
+@@ -158,6 +160,7 @@
+ 
+     fd_trans_postfork();
+     qemu_plugin_user_postfork(child);
++    idroid_async_fork_end(child);
+     mmap_fork_end(child);
+     if (child) {
+         CPUState *cpu, *next_cpu;
+@@ -697,6 +700,10 @@
+     unsigned long max_reserved_va;
+     bool preserve_argv0;
+ 
++    if (argc == 2 && !strcmp(argv[1], "-idroid-async-tb-probe")) {
++        puts("idroid-async-tb-v1");
++        return 0;
++    }
+     error_init(argv[0]);
+     module_call_init(MODULE_INIT_TRACE);
+     qemu_init_cpu_list();
