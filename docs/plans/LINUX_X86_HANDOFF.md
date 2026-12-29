@@ -1,5 +1,16 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P1a frame identity checkpoint (2026-12-29)
+
+The web panel now snapshots JPEG bytes, process-unique stream ID, monotonic
+revision and publication timestamp together and returns them in HTTP headers.
+Revision continues across panel reconnects, while a new bridge gets a new stream
+ID. Existing JPEG clients remain compatible. The HTTP integration test covers
+no frame, repeated reads, identical successive images and reconnect. One new
+test, 16 bridge tests and 8 HTTP tests passed with localhost access. The process
+was not run against a live guest. Scene classifier extraction, reference fixtures,
+atomicity stress and slow-client testing remain before the full P1a gate.
+
 ## P0 inventory in restricted workspace (2026-12-29)
 
 P0 remains blocked: the sandbox cannot identify the host session, its executable,

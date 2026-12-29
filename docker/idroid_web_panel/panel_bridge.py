@@ -6,6 +6,7 @@ import socket
 import struct
 import threading
 import time
+import uuid
 from .frame_encoder import FrameEncoder
 
 LOGGER = logging.getLogger(__name__)
@@ -49,6 +50,8 @@ class PanelBridge:
         self.height = 0
         self.frames = 0
         self.frame_revision = 0
+        self.stream_id = uuid.uuid4().hex
+        self.frame_published_ns = 0
         self.jpeg: bytes | None = None
         self.stopped = threading.Event()
         self.encoder = encoder if encoder is not None else FrameEncoder()
@@ -114,6 +117,7 @@ class PanelBridge:
                     self.frames += 1
                     self.frame_revision += 1
                     self.jpeg = jpg
+                    self.frame_published_ns = done_ns
                     entry: dict[str, float | int] = {
                         "monotonic_ns": done_ns,
                         "frame": self.frames,

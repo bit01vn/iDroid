@@ -154,11 +154,17 @@ def make_handler(bridge: PanelBridge, location=None, network=None):
             elif self.path == "/frame.jpg":
                 with bridge.lock:
                     jpg = bridge.jpeg
+                    stream_id = bridge.stream_id
+                    revision = bridge.frame_revision
+                    published_ns = bridge.frame_published_ns
                 if not jpg:
                     self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "no frame yet")
                     return
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/jpeg")
+                self.send_header("X-Frame-Stream", stream_id)
+                self.send_header("X-Frame-Revision", str(revision))
+                self.send_header("X-Frame-Monotonic-Ns", str(published_ns))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(jpg)))
                 self.end_headers()
