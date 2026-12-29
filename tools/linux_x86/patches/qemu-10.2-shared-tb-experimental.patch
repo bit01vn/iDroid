@@ -83,10 +83,10 @@ index 7c20d9d..9bb9032 100644
  
 diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
 new file mode 100644
-index 0000000..f7645ad
+index 0000000..ccfff03
 --- /dev/null
 +++ b/accel/tcg/idroid-shared-tb.c
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,381 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "qemu/osdep.h"
 +#include "qemu/target-info.h"
@@ -272,6 +272,9 @@ index 0000000..f7645ad
 +            (op & 0x0f000000u) != 0x0a000000u && /* Logical (shifted reg) */
 +            (op & 0x0f000000u) != 0x0b000000u && /* ADD/SUB (shifted/ext reg) */
 +            (op & 0x3f000000u) != 0x39000000u && /* LDR/STR (unsigned imm, int) */
++            (op & 0x3f200c00u) != 0x38000000u && /* LDUR/STUR (unscaled imm, int) */
++            (op & 0x3f200c00u) != 0x38200800u && /* LDR/STR (reg offset, int) */
++            (op & 0xbf000000u) != 0x18000000u && /* LDR (literal, int) */
 +            (op & 0x3e000000u) != 0x28000000u && /* LDP/STP (int) */
 +            (op & 0x7e000000u) != 0x34000000u && /* CBZ / CBNZ */
 +            (op & 0x7e000000u) != 0x36000000u && /* TBZ / TBNZ */
@@ -311,12 +314,33 @@ index 0000000..f7645ad
 +static void idroid_pre_checksum(const void *data, size_t size,
 +                                const struct IdroidPreMeta *meta, unsigned char out[32])
 +{
-+    GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
++    static __thread GChecksum *tls_sum;
++    if (!tls_sum) {
++        tls_sum = g_checksum_new(G_CHECKSUM_SHA256);
++    } else {
++        g_checksum_reset(tls_sum);
++    }
 +    gsize length = 32;
-+    g_checksum_update(sum, data, size);
-+    g_checksum_update(sum, (const guchar *)meta, offsetof(struct IdroidPreMeta, checksum));
-+    g_checksum_get_digest(sum, out, &length);
-+    g_checksum_free(sum);
++    g_checksum_update(tls_sum, data, size);
++    g_checksum_update(tls_sum, (const guchar *)meta, offsetof(struct IdroidPreMeta, checksum));
++    g_checksum_get_digest(tls_sum, out, &length);
++}
++
++static bool idroid_validate_pre_meta(const struct IdroidPreMeta *meta,
++                                     const struct IdroidPreKey *key,
++                                     TCGTBCPUState state,
++                                     void *generated, size_t length)
++{
++    if (!meta->code_size || !meta->search_size || !meta->guest_size || meta->guest_size > 128 ||
++        !meta->insns || meta->insns > TCG_MAX_INSNS || meta->insns != meta->guest_size / 4 ||
++        ((state.cflags & CF_COUNT_MASK) && meta->insns > (state.cflags & CF_COUNT_MASK)) ||
++        meta->code_size > length - sizeof *meta ||
++        meta->search_size != length - sizeof *meta - meta->code_size ||
++        (uintptr_t)generated + length - sizeof *meta > (uintptr_t)tcg_ctx->code_gen_highwater ||
++        !idroid_guest_subset(key->guest, meta->guest_size)) {
++        return false;
++    }
++    return true;
 +}
 +static bool idroid_pre_map_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
 +                              void *generated, int *code_size, int *search_size, bool report)
@@ -327,13 +351,7 @@ index 0000000..f7645ad
 +        shared_tb_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset) ||
 +        length < sizeof meta) return false;
 +    memcpy(&meta, data + length - sizeof meta, sizeof meta);
-+    if (!meta.code_size || !meta.search_size || !meta.guest_size || meta.guest_size > 128 ||
-+        !meta.insns || meta.insns > TCG_MAX_INSNS || meta.insns != meta.guest_size / 4 ||
-+        ((state.cflags & CF_COUNT_MASK) && meta.insns > (state.cflags & CF_COUNT_MASK)) ||
-+        meta.code_size > length - sizeof meta ||
-+        meta.search_size != length - sizeof meta - meta.code_size ||
-+        (uintptr_t)generated + length - sizeof meta > (uintptr_t)tcg_ctx->code_gen_highwater ||
-+        !idroid_guest_subset(key.guest, meta.guest_size)) return false;
++    if (!idroid_validate_pre_meta(&meta, &key, state, generated, length)) return false;
 +    idroid_pre_checksum(data, length - sizeof meta, &meta, digest);
 +    if (memcmp(digest, meta.checksum, sizeof digest)) return false;
 +    off_t page = offset & ~(off_t)4095;

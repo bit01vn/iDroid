@@ -8,7 +8,8 @@ Thiết kế và tiêu chí nghiệm thu: [qemu-shared-translation-cache.md](qem
   - Đã export patch đầy đủ ra `tools/linux_x86/patches/qemu-10.2-shared-tb-experimental.patch`.
   - Bổ sung `idroid_map_lock` (thread-safe) và bảng băm ánh xạ trang O(1) (`idroid_page_hash` / `idroid_mapped_pages`) trong `idroid-shared-tb.c` để nhiều TB trên cùng một trang 4 KiB của store dùng chung một `mmap` / VMA, đồng thời kiểm tra biên trang trước khi đọc payload.
   - Mở rộng `tcg/tcg.c` (`idroid_tcg_cacheable`) cho các op thuần thanh ghi/ALU (`mul`, `movcond`, `setcond`, `extract`, `deposit`, `bswap`, `clz`/`ctz`...) và `qemu_ld`/`qemu_st` khi `guest_base` dùng `%gs` (portable, kiểm tra tại `tcg-target.c.inc`).
-  - Mở rộng `idroid_guest_subset` lên 128 byte, hỗ trợ thêm `ADR`/`ADRP`, `CSEL`/`CSINC`/`CSINV`/`CSNEG`, `MADD`/`MSUB`/`MUL`, `LDR`/`STR`/`LDP`/`STP` (int), `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, giữ fallback cho `B.cond`.
+  - Mở rộng `idroid_guest_subset` lên 128 byte, hỗ trợ thêm `ADR`/`ADRP`, `CSEL`/`CSINC`/`CSINV`/`CSNEG`, `MADD`/`MSUB`/`MUL`, `LDR`/`STR`/`LDP`/`STP`/`LDUR`/`STUR` (int), `LDR` (literal), `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, giữ fallback cho `B.cond`.
+  - Tái cấu trúc `idroid_validate_pre_meta` (SRP) và tái sử dụng `__thread GChecksum *tls_sum` qua `g_checksum_reset()` để loại bỏ cấp phát heap khi kiểm tra SHA-256 trên mỗi prehit.
   - Đã chạy lại `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` và `shared_tb_store_test.c` (đều qua); trên workload ARM64 biên dịch thật (`gcc -O2 -static`), số block prehit tăng từ 116 lên 217/217 với kết quả đúng.
 
 - **Lookup trước dịch, chưa export:** hai exec QEMU độc lập chạy cùng fixture
