@@ -2,6 +2,18 @@
 
 ## P0 host inventory checkpoint (2026-12-29)
 
+Follow-up panel selection: on native Linux the launcher previously selected a
+stale staged web panel even while using binaries from `build/`. That panel
+lacked frame-identity headers. The native launcher now defaults to the checkout
+panel; `/mnt/` still uses the staged copy. An explicit panel override remains
+available. A regression test confirms native selection despite a stale staged
+panel. Lifecycle tests passed 29/29 before the additional targeted test, which
+also passed; panel HTTP and bridge suites passed 8/8 and 16/16. In the previous
+guest session manual swipes visibly reached both Home pages, but the automated
+two-frame confirmation failed because the old panel lacked identity headers.
+The session was restarted to verify the updated panel; guest boot and the live
+two-frame test must be checked after Home is ready.
+
 The same session subsequently reached the Vietnamese Home screen: visual
 inspection confirmed Home and the panel reported 136 frames. The earlier
 single boot-logo frame was an incomplete observation during a slow boot, not

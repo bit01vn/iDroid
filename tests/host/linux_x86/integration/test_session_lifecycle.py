@@ -69,6 +69,21 @@ class SessionLifecycleTest(unittest.TestCase):
     def start(self):
         return self.command("session", "start", "--root", str(self.root), "--web-port", "0")
 
+    def test_native_session_uses_checkout_panel_instead_of_stale_runtime(self):
+        if str(REPOSITORY).startswith("/mnt/"):
+            self.skipTest("mounted repositories intentionally use staged panel")
+        staged = self.directory / "runtime" / "bin"
+        (staged / "idroid_web_panel").mkdir(parents=True)
+        (staged / "idroid_web_panel" / "__init__.py").write_text("")
+        (staged / "web-panel.py").write_text("raise SystemExit(37)\n")
+        self.environment.pop("IDROID_SESSION_PANEL", None)
+        result = self.command("session", "start", "--root", str(self.root),
+                              "--web-port", "8089", "--no-host-network")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pid = int((self.state / "web-panel.pid").read_text())
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        self.assertIn(os.fsencode(REPOSITORY / "docker/web-panel.py"), command)
+
     def test_shared_tb_defaults_to_root_sibling_cache_and_persists(self):
         self.environment.pop("IDROID_QEMU_SHARED_TB_STORE", None)
         result = self.command("session", "start", "--root", str(self.root),

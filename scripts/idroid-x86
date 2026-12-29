@@ -145,9 +145,13 @@ cmd_smoke() {
 }
 
 cmd_session_lifecycle() {
-  if [ -f "$RUNTIME_DIR/bin/idroid_web_panel/__init__.py" ]; then
-    export IDROID_SESSION_PANEL="$RUNTIME_DIR/bin/web-panel.py"
-  fi
+  case "$ROOT" in
+    /mnt/*)
+      if [ -f "$RUNTIME_DIR/bin/idroid_web_panel/__init__.py" ]; then
+        export IDROID_SESSION_PANEL="$RUNTIME_DIR/bin/web-panel.py"
+      fi
+      ;;
+  esac
   export IDROID_SESSION_TRANSLATOR="$TRANSLATOR"
   export IDROID_SESSION_IKERNEL="$IKERNEL"
   export IDROID_SESSION_HELPER="$HELPER"
