@@ -1,5 +1,20 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Completed schema 4 Home functional screen (2026-12-29)
+
+The background run completed after the earlier credit interruption. Its report
+contains 40 confirmed terminal attempts (20 A→B and 20 B→A), 40 durable armed
+records and 20 inspection records; process exit was zero. Terra reviewed all
+20 saved inspection JPEGs: ten A and ten B destinations agree with the expected
+labels. Guest principal 330831 remained alive. Artifacts are under
+`build/performance/p1b-home-functional-screen-20261229/`.
+
+This closes that Home functional screen, not physical input/display latency,
+app interactivity, matched A/B or P3 acceptance. The earlier transient false
+positive and guest-loss evidence remain separate failures; they are not erased
+by this successful run. Passive coverage/animation analysis and isolated QEMU
+build verification are being reviewed before selecting the next experiment.
+
 ## Automated screening interrupted by workspace credits (2026-12-29)
 
 Terra and Luna stopped with workspace-out-of-credits errors during the
