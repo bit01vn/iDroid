@@ -1,5 +1,17 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P2a publication sequence evidence with Luna (2026-12-29)
+
+The collector now emits `coverage.json` alongside the existing summaries. It
+tracks overlapping publication sequences, internal unobserved ranges, apparent
+counter resets, failed polls and missing sequence/timestamp evidence. Global
+coverage remains unknown because the metrics endpoint lacks stream identity
+and window boundary coverage is not established. Gaps do not prove guest frame
+drops. Missing HTTP metrics samples remain in samples.jsonl, including failures
+without sequence keys. Eight focused coverage and three window tests passed,
+including the root integration rerun. No live measurement was performed for
+this change. Independent frame collection and stream identity remain P2a work.
+
 ## Web focus-loss touch cancellation (2026-12-29)
 
 Terra added cancellation of an active pointer when the window loses focus or
