@@ -2,6 +2,7 @@
 #ifndef IDROID_SHARED_TB_STORE_H
 #define IDROID_SHARED_TB_STORE_H
 
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -14,6 +15,8 @@
 enum {
     SHARED_TB_MAX_RECORDS = 262144,
     SHARED_TB_INDEX_SIZE = 524288,
+    SHARED_TB_DEFAULT_PACKED_RECORD_SIZE = 2048,
+    SHARED_TB_LARGE_PACKED_RECORD_SIZE = 4096,
 };
 typedef struct { uint64_t hash; off_t offset; } SharedTbIndexEntry;
 typedef struct {
@@ -21,10 +24,12 @@ typedef struct {
     off_t indexed_until;
     size_t record_size;
     int packed;
+    pthread_mutex_t lock;
     SharedTbIndexEntry index[SHARED_TB_INDEX_SIZE];
 } SharedTbStore;
 int shared_tb_open(SharedTbStore *store, const char *path);
 int shared_tb_open_packed(SharedTbStore *store, const char *path);
+int shared_tb_open_packed_sized(SharedTbStore *store, const char *path, size_t record_size);
 void shared_tb_close(SharedTbStore *store);
 int shared_tb_intern(SharedTbStore *store, const void *key, size_t key_length,
                      const void *bytes, size_t length,

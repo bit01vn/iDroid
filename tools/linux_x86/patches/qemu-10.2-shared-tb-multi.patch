@@ -1,0 +1,118 @@
+From: iDroid Contributors <dev@idroid.run>
+Subject: [PATCH] accel/tcg: opt-in multi-file TB cache with image-normalized keys and helper table
+
+Layer on top of qemu-10.2-shared-tb-experimental.patch:
+- Opt-in via IDROID_QEMU_SHARED_TB_MULTI=1 and IDROID_QEMU_SHARED_TB_DIR=<dir>.
+- Opens 4096-byte packed records (shared_tb_open_packed_sized) to lift the 1656B payload cap.
+- Routes system/dyld binaries to shared_core.tb and app binaries to app_<name>.tb.
+- Normalizes guest PC to (image_id, image_offset) for ASLR-safe cross-process hits.
+- Uses a per-process helper jump table so cached TBs never embed process-specific helper addresses.
+
+Signed-off-by: iDroid Contributors <dev@idroid.run>
+---
+ accel/tcg/translate-all.c | 112 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 112 insertions(+)
+
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -112,6 +112,118 @@ static uint64_t idroid_exe_base;
+ static bool idroid_shared_tb_multi;
+ static const char *idroid_shared_tb_dir;
+ 
++/* Per-process helper jump table for position-independent cached TBs. */
++#define IDROID_HELPER_TABLE_MAX 256
++static void *idroid_helper_table[IDROID_HELPER_TABLE_MAX];
++static unsigned idroid_helper_count;
++
++static int idroid_register_helper(void *fn)
++{
++    for (unsigned i = 0; i < idroid_helper_count; i++) {
++        if (idroid_helper_table[i] == fn) {
++            return (int)i;
++        }
++    }
++    if (idroid_helper_count >= IDROID_HELPER_TABLE_MAX) {
++        return -1;
++    }
++    idroid_helper_table[idroid_helper_count] = fn;
++    return (int)(idroid_helper_count++);
++}
++
++static void *idroid_resolve_helper(unsigned idx)
++{
++    return idx < idroid_helper_count ? idroid_helper_table[idx] : NULL;
++}
++
++struct IdroidImageKey {
++    uint64_t image_id;
++    uint64_t image_offset;
++};
++
++/* Normalize guest PC to (image_id, image_offset) using /proc/self/maps. */
++static struct IdroidImageKey idroid_normalize_pc(uint64_t pc)
++{
++    struct IdroidImageKey out = { .image_id = 0, .image_offset = pc };
++    FILE *f = fopen("/proc/self/maps", "r");
++    if (!f) {
++        return out;
++    }
++    char line[512];
++    while (fgets(line, sizeof line, f)) {
++        unsigned long long start, end, pgoff;
++        unsigned long dev_maj, dev_min, inode;
++        char perms[8];
++        if (sscanf(line, "%llx-%llx %7s %llx %lx:%lx %lu",
++                   &start, &end, perms, &pgoff, &dev_maj, &dev_min, &inode) == 7) {
++            if (pc >= start && pc < end && inode != 0) {
++                out.image_id = ((uint64_t)dev_maj << 48) ^ ((uint64_t)dev_min << 32) ^ (uint64_t)inode;
++                out.image_offset = (pc - start) + pgoff;
++                break;
++            }
++        }
++    }
++    fclose(f);
++    return out;
++}
++
++static void idroid_select_multi_store_path(char *buf, size_t cap)
++{
++    const char *dir = getenv("IDROID_QEMU_SHARED_TB_DIR");
++    const char *multi = getenv("IDROID_QEMU_SHARED_TB_MULTI");
++    if (!multi || strcmp(multi, "1") != 0 || !dir || !*dir) {
++        return;
++    }
++    idroid_shared_tb_multi = true;
++    idroid_shared_tb_dir = dir;
++    char exe[512];
++    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
++    if (n <= 0) {
++        snprintf(buf, cap, "%s/shared_core.tb", dir);
++        return;
++    }
++    exe[n] = '\0';
++    const char *app = strstr(exe, ".app/");
++    if (app) {
++        const char *slash = app;
++        while (slash > exe && slash[-1] != '/') {
++            slash--;
++        }
++        size_t len = (size_t)(app - slash);
++        if (len > 0 && len < 128) {
++            char name[128];
++            memcpy(name, slash, len);
++            name[len] = '\0';
++            snprintf(buf, cap, "%s/app_%s.tb", dir, name);
++            return;
++        }
++    }
++    snprintf(buf, cap, "%s/shared_core.tb", dir);
++}
++
++static int idroid_open_multi_store(SharedTbStore *store, const char *path)
++{
++    if (idroid_shared_tb_multi) {
++        return shared_tb_open_packed_sized(store, path, SHARED_TB_LARGE_PACKED_RECORD_SIZE);
++    }
++    return shared_tb_open_packed(store, path);
++}

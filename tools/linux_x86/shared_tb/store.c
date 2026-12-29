@@ -88,14 +88,20 @@ static int refresh_index(SharedTbStore *store, off_t size) {
     return 0;
 }
 
-static int open_store(SharedTbStore *store, const char *path, int packed) {
+static int open_store(SharedTbStore *store, const char *path, int packed, size_t packed_record_size) {
     struct stat st;
     unsigned char header[PAGE_BYTES] = {0};
+    if (packed && packed_record_size != SHARED_TB_DEFAULT_PACKED_RECORD_SIZE &&
+        packed_record_size != SHARED_TB_LARGE_PACKED_RECORD_SIZE) {
+        errno = EINVAL;
+        return -1;
+    }
     memset(store, 0, sizeof *store);
     store->fd = -1;
     store->indexed_until = PAGE_BYTES;
-    store->record_size = packed ? 2048 : RECORD_BYTES;
+    store->record_size = packed ? packed_record_size : RECORD_BYTES;
     store->packed = packed;
+    pthread_mutex_init(&store->lock, NULL);
     const unsigned char *expected_magic = packed ? packed_magic : magic;
     int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
@@ -133,16 +139,21 @@ fail:
 }
 
 int shared_tb_open(SharedTbStore *store, const char *path) {
-    return open_store(store, path, 0);
+    return open_store(store, path, 0, 0);
 }
 
 int shared_tb_open_packed(SharedTbStore *store, const char *path) {
-    return open_store(store, path, 1);
+    return open_store(store, path, 1, SHARED_TB_DEFAULT_PACKED_RECORD_SIZE);
+}
+
+int shared_tb_open_packed_sized(SharedTbStore *store, const char *path, size_t record_size) {
+    return open_store(store, path, 1, record_size);
 }
 
 void shared_tb_close(SharedTbStore *store) {
     if (store->fd >= 0) close(store->fd);
     store->fd = -1;
+    pthread_mutex_destroy(&store->lock);
 }
 
 int shared_tb_intern(SharedTbStore *store, const void *key, size_t key_length,
@@ -155,13 +166,13 @@ int shared_tb_intern(SharedTbStore *store, const void *key, size_t key_length,
          length > store->record_size - HEADER_BYTES - key_length))) {
         errno = EINVAL; return -1;
     }
-    /* Reopen the same inode to get a distinct open-file description per call.
-     * flock on a shared description does not serialize threads or fork peers. */
+    /* Serialize threads in-process before taking cross-process flock. */
+    pthread_mutex_lock(&store->lock);
     char fd_path[64];
     snprintf(fd_path, sizeof fd_path, "/proc/self/fd/%d", store->fd);
     int lock_fd = open(fd_path, O_RDWR | O_CLOEXEC);
-    if (lock_fd < 0) return -1;
-    if (flock(lock_fd, LOCK_EX) < 0) { close(lock_fd); return -1; }
+    if (lock_fd < 0) { pthread_mutex_unlock(&store->lock); return -1; }
+    if (flock(lock_fd, LOCK_EX) < 0) { close(lock_fd); pthread_mutex_unlock(&store->lock); return -1; }
     int result = -1;
     if (fstat(store->fd, &st) < 0 || st.st_size < PAGE_BYTES ||
         (st.st_size - PAGE_BYTES) % store->record_size ||
@@ -217,6 +228,7 @@ done:
     int saved_errno = errno;
     flock(lock_fd, LOCK_UN);
     close(lock_fd);
+    pthread_mutex_unlock(&store->lock);
     errno = saved_errno;
     }
     return result;

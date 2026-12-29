@@ -288,6 +288,19 @@ class LinuxSession:
                     environment["IDROID_QEMU_AARCH64"] = str(shared_qemu)
                 state["shared_tb"] = True
                 state["shared_tb_store"] = str(shared_tb_store)
+            if getattr(arguments, "shared_tb_multi", False) or environment.get("IDROID_SESSION_SHARED_TB_MULTI") == "1":
+                if "IDROID_QEMU_SHARED_TB_DIR" in environment:
+                    shared_tb_dir = Path(environment["IDROID_QEMU_SHARED_TB_DIR"]).resolve()
+                else:
+                    shared_tb_dir = (root.parent / "cache" / "tb_multi").resolve()
+                shared_tb_dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(shared_tb_dir, 0o700)
+                environment["IDROID_QEMU_PORTABLE_TB"] = "1"
+                environment["IDROID_QEMU_PRECACHE"] = "1"
+                environment["IDROID_QEMU_SHARED_TB_MULTI"] = "1"
+                environment["IDROID_QEMU_SHARED_TB_DIR"] = str(shared_tb_dir)
+                state["shared_tb_multi"] = True
+                state["shared_tb_dir"] = str(shared_tb_dir)
             children = []
             try:
                 panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(
@@ -361,11 +374,20 @@ class LinuxSession:
                     children.append(audio_child)
                 if getattr(arguments, "root", None):
                     shared_tb_store_value = environment.get("QEMU_SHARED_TB_STORE")
+                    multi_tb_stores: list[Path] = []
+                    if environment.get("IDROID_QEMU_SHARED_TB_MULTI") == "1" and environment.get("IDROID_QEMU_SHARED_TB_DIR"):
+                        tb_dir = Path(environment["IDROID_QEMU_SHARED_TB_DIR"])
+                        if tb_dir.is_dir():
+                            core_tb = tb_dir / "shared_core.tb"
+                            if core_tb.is_file():
+                                multi_tb_stores.append(core_tb)
+                            multi_tb_stores.extend(sorted(tb_dir.glob("app_*.tb")))
                     BootCacheWarmer(PosixFadvisePageCacheAdvisor()).warm(
                         root=Path(arguments.root),
                         shared_tb_store=(
                             Path(shared_tb_store_value) if shared_tb_store_value else None
                         ),
+                        shared_tb_stores=multi_tb_stores or None,
                     )
                 child, state["ikernel"] = self.launch(command, "ikernel", environment)
                 children.append(child)
@@ -424,6 +446,8 @@ def main():
                         help="QEMU translation cache cap per process in MiB; smaller caches may retranslate more")
     parser.add_argument("--shared-tb", action="store_true",
                         help="enable experimental shared-TB QEMU binary and portable TB pool")
+    parser.add_argument("--shared-tb-multi", action="store_true",
+                        help="enable opt-in multi-file TB cache (shared_core.tb + app_<name>.tb)")
     parser.add_argument("--gpu", action="store_true",
                         help="start Linux gpu-host and pass --gpu SOCKET to ikernel")
     parser.add_argument("--surface-ram", type=int, default=256,

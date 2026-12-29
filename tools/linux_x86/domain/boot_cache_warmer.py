@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Domain service for warming the host OS page cache before guest boot."""
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from tools.linux_x86.domain.ports.page_cache_advisor import PageCacheAdvisor
@@ -26,8 +27,9 @@ class BootCacheWarmer:
         self,
         root: Path,
         shared_tb_store: Path | None = None,
+        shared_tb_stores: Sequence[Path] | None = None,
     ) -> list[tuple[Path, int]]:
-        """Warm dyld shared cache files, widget binaries, and optional shared TB pool."""
+        """Warm dyld shared cache files, widget binaries, and optional shared TB pools."""
         candidates: list[Path] = []
         for rel_dir in _DYLD_CACHE_DIRS:
             dyld_dir = root / rel_dir
@@ -37,6 +39,10 @@ class BootCacheWarmer:
             candidates.append(root / rel_bin)
         if shared_tb_store is not None:
             candidates.append(shared_tb_store)
+        if shared_tb_stores is not None:
+            for store in shared_tb_stores:
+                if store not in candidates:
+                    candidates.append(store)
 
         warmed: list[tuple[Path, int]] = []
         for candidate in candidates:
