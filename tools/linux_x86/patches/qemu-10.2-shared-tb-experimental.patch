@@ -83,10 +83,10 @@ index 7c20d9d..9bb9032 100644
  
 diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
 new file mode 100644
-index 0000000..8592850
+index 0000000..50902b0
 --- /dev/null
 +++ b/accel/tcg/idroid-shared-tb.c
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,332 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "qemu/osdep.h"
 +#include "qemu/target-info.h"
@@ -231,7 +231,7 @@ index 0000000..8592850
 +/* Reject optional ISA features until the full guest CPU model is keyed. */
 +static bool idroid_guest_subset(const void *data, unsigned size)
 +{
-+    if (!size || size > 64 || (size & 3)) return false;
++    if (!size || size > 128 || (size & 3)) return false;
 +    for (unsigned i = 0; i < size; i += 4) {
 +        uint32_t op;
 +        memcpy(&op, (const unsigned char *)data + i, sizeof op);
@@ -241,6 +241,8 @@ index 0000000..8592850
 +            (op & 0x1f800000u) != 0x12800000u && /* MOVN/MOVZ/MOVK */
 +            (op & 0x1f800000u) != 0x13000000u && /* Bitfield */
 +            (op & 0x1f800000u) != 0x13800000u && /* Extract */
++            (op & 0x1fe00000u) != 0x1a800000u && /* CSEL/CSINC/CSINV/CSNEG */
++            (op & 0x1f000000u) != 0x1b000000u && /* Data-processing (3 source) */
 +            (op & 0x0f000000u) != 0x0a000000u && /* Logical (shifted reg) */
 +            (op & 0x0f000000u) != 0x0b000000u && /* ADD/SUB (shifted/ext reg) */
 +            (op & 0x7c000000u) != 0x14000000u && /* B / BL */
@@ -254,7 +256,7 @@ index 0000000..8592850
 +    unsigned char tag[8], binary[32];
 +    uint64_t pc, cs;
 +    uint32_t flags, cflags, host_features, page_flags;
-+    unsigned char guest[64];
++    unsigned char guest[128];
 +};
 +struct IdroidPreMeta {
 +    uint32_t code_size, search_size, guest_size, insns;
@@ -263,7 +265,7 @@ index 0000000..8592850
 +static bool idroid_pre_key(TCGTBCPUState state, void *guest, struct IdroidPreKey *key)
 +{
 +    if (!idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
-+        !guest || (state.pc & 4095) > 4032) return false;
++        !guest || (state.pc & 4095) > 4096 - 128) return false;
 +    int flags = page_get_flags(state.pc);
 +    if ((flags & PAGE_WRITE_ORG) || !(flags & PAGE_READ) || !(flags & PAGE_EXEC)) return false;
 +    pthread_once(&idroid_store_once, idroid_store_init);
@@ -295,7 +297,7 @@ index 0000000..8592850
 +        shared_tb_find(&idroid_store, &key, sizeof key, data, sizeof data, &length, &offset) ||
 +        length < sizeof meta) return false;
 +    memcpy(&meta, data + length - sizeof meta, sizeof meta);
-+    if (!meta.code_size || !meta.search_size || !meta.guest_size || meta.guest_size > 64 ||
++    if (!meta.code_size || !meta.search_size || !meta.guest_size || meta.guest_size > 128 ||
 +        !meta.insns || meta.insns > TCG_MAX_INSNS || meta.insns != meta.guest_size / 4 ||
 +        ((state.cflags & CF_COUNT_MASK) && meta.insns > (state.cflags & CF_COUNT_MASK)) ||
 +        meta.code_size > length - sizeof meta ||
@@ -345,7 +347,7 @@ index 0000000..8592850
 +    struct IdroidPreKey key; struct IdroidPreMeta meta = {0};
 +    unsigned char data[4096]; off_t offset; int reused;
 +    size_t total = code_size + search_size;
-+    if (!idroid_tcg_cacheable || !tb->size || tb->size > 64 ||
++    if (!idroid_tcg_cacheable || !tb->size || tb->size > 128 ||
 +        code_size <= 0 || search_size <= 0 || total > sizeof data - sizeof meta ||
 +        !idroid_pre_key(state, guest, &key) || !idroid_guest_subset(key.guest, tb->size)) return;
 +    meta.code_size = code_size; meta.search_size = search_size;
