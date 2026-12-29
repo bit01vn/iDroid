@@ -1,5 +1,17 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P3 protocol preparation, execution gated (2026-12-29)
+
+The [P3 Home protocol](linux-x86-p3-protocol.md) predeclares manifests,
+readiness, outcomes, cohort separation, AB/BA boot pairing, sample counts and
+rollback rules for server-observed Home trials. This advances protocol design
+only. P0 build/control provenance, Home fixture/live P1b acceptance and complete
+P2a evidence still gate P3 execution. Settings/Files/switcher interactivity and
+P2b presentation acceptance remain separate open gates. A protocol document
+does not establish near-native behavior. The isolated kernel build and 14
+platform checks passed; its hash differs from the current runtime artifact,
+so provenance comparison is still open. The live guest was not replaced.
+
 ## P1b durable Home benchmark integration (2026-12-29)
 
 Terra unified the Home gesture descriptor and reference loading between the
