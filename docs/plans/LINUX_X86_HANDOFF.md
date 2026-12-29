@@ -1,5 +1,21 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Reusable swipe probe and application transitions
+
+- `scripts/measure_panel_swipes.py` accepts two locally supplied reference
+  images, an output JSON path and a panel URL. It validates the starting scene,
+  checks each destination, and records failures and missing metrics. Its JPEG
+  polling is a server-side proxy, not input-to-glass; its fixed crop and
+  thresholds must be checked for the chosen scenes. Socket timeouts are per
+  operation, so the eight-second scene window is not a hard total deadline.
+  Run `python3 scripts/test_measure_panel_swipes.py` for synthetic and local
+  HTTP checks. Two live swipes reached their expected pages with 111 frame
+  samples and no metrics errors; reference images stay ignored.
+- On a 128 MiB GPU session, images confirmed Home → Settings General → Home →
+  Files Recents → Home → Settings General. The reopened Preferences process had
+  a new PID, so it was not established to be a warm launch. No precise launch
+  latency or app-switcher gesture was measured. The session was stopped.
+
 ## Lightweight trace comparison (follow-up)
 
 - Separate 64 and 128 MiB GPU sessions used the same QEMU binary with only

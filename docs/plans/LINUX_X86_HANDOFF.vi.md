@@ -1,5 +1,20 @@
 # iDroid Linux `x86_64` — Tiến độ và bàn giao
 
+## Probe swipe tái sử dụng và chuyển ứng dụng
+
+- `scripts/measure_panel_swipes.py` nhận hai ảnh tham chiếu cục bộ, đường dẫn
+  JSON kết quả và URL panel. Nó xác nhận cảnh đầu và từng trang đích, ghi lỗi
+  và metrics thiếu. Polling JPEG chỉ là proxy server, không phải input-to-glass;
+  crop và ngưỡng cố định cần kiểm tra với cảnh đã chọn. Timeout socket tính cho
+  từng thao tác nên cửa sổ tám giây không phải giới hạn tổng tuyệt đối. Chạy
+  `python3 scripts/test_measure_panel_swipes.py` để kiểm tra ảnh tổng hợp và
+  HTTP cục bộ. Hai swipe live đều đúng trang, thu 111 frame, không lỗi metrics;
+  ảnh tham chiếu nằm trong thư mục ignored.
+- Session GPU 128 MiB đã xác nhận bằng ảnh chuỗi Home → Settings General → Home
+  → Files Recents → Home → Settings General. Preferences lần mở lại có PID mới,
+  nên chưa xác nhận warm launch. Chưa đo chính xác latency mở app hoặc gesture
+  app-switcher. Session đã dừng.
+
 ## So sánh trace nhẹ (tiếp theo)
 
 - Hai session GPU 64 và 128 MiB dùng cùng binary QEMU, chỉ bật event full
