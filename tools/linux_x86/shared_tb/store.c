@@ -168,6 +168,29 @@ int shared_tb_intern(SharedTbStore *store, const void *key, size_t key_length,
     }
     /* Serialize threads in-process before taking cross-process flock. */
     pthread_mutex_lock(&store->lock);
+    uint64_t hash = hash_bytes(UINT64_C(14695981039346656037), key, key_length);
+    /* Fast-path: immutable published records in our local index need no flock. */
+    size_t fast_slot = hash % INDEX_SIZE;
+    for (size_t probed = 0; probed < INDEX_SIZE && store->index[fast_slot].offset; ++probed) {
+        off_t pos = store->index[fast_slot].offset;
+        if (store->index[fast_slot].hash == hash) {
+            uint32_t n, k;
+            if (read_all(store->fd, record, store->record_size, pos) == 0) {
+                memcpy(&n, record, sizeof n);
+                memcpy(&k, record + 4, sizeof k);
+                if (validate_record_header(store, n, k) == 0 &&
+                    n == length && k == key_length &&
+                    !memcmp(record + HEADER_BYTES, key, key_length) &&
+                    !memcmp(record + (store->packed ? HEADER_BYTES + k : PAGE_BYTES), bytes, length)) {
+                    *offset = pos;
+                    *reused = 1;
+                    pthread_mutex_unlock(&store->lock);
+                    return 0;
+                }
+            }
+        }
+        fast_slot = (fast_slot + 1) % INDEX_SIZE;
+    }
     char fd_path[64];
     snprintf(fd_path, sizeof fd_path, "/proc/self/fd/%d", store->fd);
     int lock_fd = open(fd_path, O_RDWR | O_CLOEXEC);
@@ -180,7 +203,6 @@ int shared_tb_intern(SharedTbStore *store, const void *key, size_t key_length,
         errno = EINVAL; goto done;
     }
     if (refresh_index(store, st.st_size) < 0) goto done;
-    uint64_t hash = hash_bytes(UINT64_C(14695981039346656037), key, key_length);
     size_t slot = hash % INDEX_SIZE;
     while (store->index[slot].offset) {
         off_t pos = store->index[slot].offset;

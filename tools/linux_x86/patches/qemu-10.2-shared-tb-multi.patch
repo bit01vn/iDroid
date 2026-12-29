@@ -1,18 +1,18 @@
 From: iDroid Contributors <dev@idroid.run>
-Subject: [PATCH] accel/tcg: wire opt-in multi-file TB cache, image-normalized keys, and helper table
+Subject: [PATCH] accel/tcg: wire opt-in multi-file TB cache, cached map normalization, and helper table
 
 Layer on top of qemu-10.2-shared-tb-experimental.patch:
 - Opt-in via IDROID_QEMU_SHARED_TB_MULTI=1 and IDROID_QEMU_SHARED_TB_DIR=<dir>.
 - Opens 4096-byte packed records (shared_tb_open_packed_sized) to lift the 1656B payload cap.
 - Routes system/dyld binaries to shared_core.tb and app binaries (via IDROID_GUEST_EXE or exec_path) to app_<name>.tb.
-- Normalizes guest PC to (image_id, image_offset) in idroid_pre_key() for ASLR-safe cross-process hits.
+- Normalizes guest PC to (image_id, image_offset) using an in-process binary-searched /proc/self/maps cache.
 - Provides per-process idroid_helper_table for position-independent cached TBs.
 
 Signed-off-by: iDroid Contributors <dev@idroid.run>
 ---
 --- a/accel/tcg/idroid-shared-tb.c
 +++ b/accel/tcg/idroid-shared-tb.c
-@@ -20,11 +20,119 @@
+@@ -20,11 +20,178 @@
  static bool idroid_identity_ok;
  static uint64_t idroid_exe_base;
  static unsigned char idroid_binary_hash[32];
@@ -51,14 +51,28 @@ Signed-off-by: iDroid Contributors <dev@idroid.run>
 +    uint64_t image_offset;
 +};
 +
-+/* Normalize guest PC to (image_id, image_offset) using /proc/self/maps. */
-+static struct IdroidImageKey idroid_normalize_pc(uint64_t pc)
++struct IdroidMapEntry {
++    uint64_t start;
++    uint64_t end;
++    uint64_t pgoff;
++    uint64_t image_id;
++};
++
++#define IDROID_MAP_CACHE_MAX 2048
++#define IDROID_ANON_PAGE_CACHE_MAX 256
++static pthread_mutex_t idroid_map_cache_lock = PTHREAD_MUTEX_INITIALIZER;
++static struct IdroidMapEntry idroid_map_cache[IDROID_MAP_CACHE_MAX];
++static size_t idroid_map_cache_count;
++static uint64_t idroid_anon_pages[IDROID_ANON_PAGE_CACHE_MAX];
++static unsigned idroid_anon_cursor;
++
++static void idroid_refresh_map_cache_locked(void)
 +{
-+    struct IdroidImageKey out = { .image_id = 0, .image_offset = pc };
 +    FILE *f = fopen("/proc/self/maps", "r");
 +    if (!f) {
-+        return out;
++        return;
 +    }
++    idroid_map_cache_count = 0;
 +    char line[512];
 +    while (fgets(line, sizeof line, f)) {
 +        unsigned long long start, end, pgoff;
@@ -66,14 +80,59 @@ Signed-off-by: iDroid Contributors <dev@idroid.run>
 +        char perms[8];
 +        if (sscanf(line, "%llx-%llx %7s %llx %lx:%lx %lu",
 +                   &start, &end, perms, &pgoff, &dev_maj, &dev_min, &inode) == 7) {
-+            if (pc >= start && pc < end && inode != 0) {
-+                out.image_id = ((uint64_t)dev_maj << 48) ^ ((uint64_t)dev_min << 32) ^ (uint64_t)inode;
-+                out.image_offset = (pc - start) + pgoff;
-+                break;
++            if (inode != 0 && idroid_map_cache_count < IDROID_MAP_CACHE_MAX) {
++                struct IdroidMapEntry *e = &idroid_map_cache[idroid_map_cache_count++];
++                e->start = start;
++                e->end = end;
++                e->pgoff = pgoff;
++                e->image_id = ((uint64_t)dev_maj << 48) ^ ((uint64_t)dev_min << 32) ^ (uint64_t)inode;
 +            }
 +        }
 +    }
 +    fclose(f);
++}
++
++static bool idroid_lookup_cached_map_locked(uint64_t pc, struct IdroidImageKey *out)
++{
++    size_t lo = 0, hi = idroid_map_cache_count;
++    while (lo < hi) {
++        size_t mid = lo + (hi - lo) / 2;
++        const struct IdroidMapEntry *e = &idroid_map_cache[mid];
++        if (pc < e->start) {
++            hi = mid;
++        } else if (pc >= e->end) {
++            lo = mid + 1;
++        } else {
++            out->image_id = e->image_id;
++            out->image_offset = (pc - e->start) + e->pgoff;
++            return true;
++        }
++    }
++    return false;
++}
++
++/* Normalize guest PC to (image_id, image_offset) using cached /proc/self/maps. */
++static struct IdroidImageKey idroid_normalize_pc(uint64_t pc)
++{
++    struct IdroidImageKey out = { .image_id = 0, .image_offset = pc };
++    uint64_t page = pc & ~(uint64_t)4095;
++    pthread_mutex_lock(&idroid_map_cache_lock);
++    if (idroid_lookup_cached_map_locked(pc, &out)) {
++        pthread_mutex_unlock(&idroid_map_cache_lock);
++        return out;
++    }
++    for (unsigned i = 0; i < IDROID_ANON_PAGE_CACHE_MAX; i++) {
++        if (idroid_anon_pages[i] == page) {
++            pthread_mutex_unlock(&idroid_map_cache_lock);
++            return out;
++        }
++    }
++    idroid_refresh_map_cache_locked();
++    if (!idroid_lookup_cached_map_locked(pc, &out)) {
++        idroid_anon_pages[idroid_anon_cursor] = page;
++        idroid_anon_cursor = (idroid_anon_cursor + 1) % IDROID_ANON_PAGE_CACHE_MAX;
++    }
++    pthread_mutex_unlock(&idroid_map_cache_lock);
 +    return out;
 +}
 +
@@ -132,7 +191,7 @@ Signed-off-by: iDroid Contributors <dev@idroid.run>
      const char *trace = getenv("IDROID_QEMU_SHARED_TB_TRACE");
      idroid_shared_trace = trace && !strcmp(trace, "1");
      const char *pre = getenv("IDROID_QEMU_PRECACHE");
-@@ -163,10 +271,11 @@
+@@ -163,10 +330,11 @@
  }
  static void idroid_store_init(void)
  {
@@ -146,7 +205,7 @@ Signed-off-by: iDroid Contributors <dev@idroid.run>
                                        shared_tb_open(&idroid_store, path);
          if (opened == 0 && idroid_precache) {
              struct stat st;
-@@ -224,6 +333,13 @@
+@@ -224,6 +392,13 @@
      memset(key, 0, sizeof *key);
      memcpy(key->tag, "IDPRE002", 8); memcpy(key->binary, idroid_binary_hash, 32);
      key->pc = state.pc; key->cs = state.cs_base; key->flags = state.flags;
