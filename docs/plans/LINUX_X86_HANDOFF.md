@@ -1,5 +1,17 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Read-only control manifest capture (2026-12-29)
+
+`scripts/capture_linux_x86_control.py` captures verified process generations,
+argv/executable/payload hashes, mapped GPU-library inode/hash, git diff hashes,
+host metadata/ASLR and separately time-bounded panel/status observations. PID
+reuse fails capture; unavailable evidence is explicit. Python source hashes
+are labeled on-disk only and do not prove what the process loaded. It does not
+inspect firmware or guest Data. Five focused tests passed and root reran them.
+A host smoke before the final metadata-only corrections is saved at
+`build/performance/p3-control-manifest-smoke/manifest.json`. This tool supports
+freezing a control; a smoke manifest is not a matched A/B acceptance result.
+
 ## Compiler-tuning candidate rejected for deployment (2026-12-29)
 
 An offline QEMU B added only `-mtune=native` to the clean replay's C/C++ flags,
