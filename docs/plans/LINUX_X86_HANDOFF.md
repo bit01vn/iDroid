@@ -1,5 +1,19 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Automated screening interrupted by workspace credits (2026-12-29)
+
+Terra and Luna stopped with workspace-out-of-credits errors during the
+coordinated 40-attempt Home functional screen and passive collection. Root's
+artifact check found 33 terminal records, all labeled confirmed by schema 4,
+in `build/performance/p1b-home-functional-screen-20261229/trials.jsonl`.
+This is an in-progress checkpoint, not 40/40 completion or independent visual
+acceptance. Underlying tool processes may still finish; inspect their final
+reports before any further input. Saved inspection JPEGs require review.
+No P3 acceptance or animation improvement is claimed. A 15-line uncommitted
+change to `scripts/measure_linux_x86.py` remains from Luna and needs review.
+Clean QEMU configure succeeded but compilation remains paused to avoid
+perturbing the screen. Restore workspace credits before resuming subagents.
+
 ## P1b schema 4 post-release/end-window verification (2026-12-29)
 
 The probe/benchmark no longer accept a target matched only during the gesture.
