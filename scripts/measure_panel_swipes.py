@@ -8,6 +8,7 @@ import argparse
 import io
 import hashlib
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -28,22 +29,26 @@ def fetch_image(base, timeout=4):
             return image.size, crop_image(image), identity
 
 
-def send_swipe(base, expected, timeout=8):
-    payload = {'x0': .82 if expected else .18, 'y0': .81,
+def home_swipe(expected):
+    return {'x0': .82 if expected else .18, 'y0': .81,
                'x1': .18 if expected else .82, 'y1': .81, 'duration': .6}
-    request = urllib.request.Request(base + '/api/swipe', data=json.dumps(payload).encode(),
+
+def send_swipe(base, expected, timeout=8):
+    request = urllib.request.Request(base + '/api/swipe', data=json.dumps(home_swipe(expected)).encode(),
                                      headers={'Content-Type': 'application/json'})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         if response.status != 204:
             raise RuntimeError(f'swipe returned HTTP {response.status}')
 
 
-def run(base, references, dimensions, count, trial_budget_s=8):
-    size, before, identity = fetch_image(base)
-    if size != dimensions or classify(before, references) != 0:
-        raise RuntimeError('guest is not on reference page 1')
+def run(base, references, dimensions, count, trial_budget_s=8, record_attempt=None, record_intent=None):
     stop = threading.Event()
     frames, errors, results = {}, [], []
+    def record(result):
+        result['gesture'] = home_swipe(result['expected_page'] == 2)
+        results.append(result)
+        if record_attempt is not None:
+            record_attempt(result)
     lock = threading.Lock()
     def collect():
         while not stop.is_set():
@@ -68,9 +73,10 @@ def run(base, references, dimensions, count, trial_budget_s=8):
                 if size != dimensions or classify(before, references) != 1 - expected:
                     raise RuntimeError(f'unexpected starting scene at swipe {i}')
             except Exception as error:
-                results.append({'iteration': i, 'started_ns': time.monotonic_ns(),
+                record({'iteration': i, 'started_ns': time.monotonic_ns(),
                                 'expected_page': expected + 1, 'first_changed_server_s': None,
-                                'scene_ready_server_s': None, 'errors': [str(error)]})
+                                'scene_ready_server_s': None, 'outcome': 'invalid_start',
+                                'interactive_verified': False, 'errors': [str(error)]})
                 break
             # The observer is armed before input dispatch. Both workers share one
             # deadline; a timed-out worker makes the action state uncertain, so
@@ -130,11 +136,30 @@ def run(base, references, dimensions, count, trial_budget_s=8):
                     or time.monotonic_ns() >= deadline):
                 stop_observer.set()
                 dispatched.set()
-                results.append({'iteration': i, 'started_ns': started, 'dispatch_ns': None,
+                record({'iteration': i, 'started_ns': started, 'dispatch_ns': None,
                                 'action_completed_ns': None, 'action_success': False,
                                 'expected_page': expected + 1, 'first_changed_server_s': None,
                                 'scene_first_match_server_s': None, 'scene_ready_server_s': None,
+                                'outcome': 'observer_not_armed', 'interactive_verified': False,
                                 'errors': ['observer failed to arm before deadline']})
+                break
+            try:
+                if record_intent is not None:
+                    record_intent({'iteration': i, 'expected_page': expected + 1,
+                                   'gesture': home_swipe(expected),
+                                   'armed_ns': time.monotonic_ns()})
+            except Exception:
+                stop_observer.set()
+                dispatched.set()
+                raise
+            if time.monotonic_ns() >= deadline:
+                stop_observer.set()
+                dispatched.set()
+                record({'iteration': i, 'started_ns': started, 'dispatch_ns': None,
+                        'action_completed_ns': None, 'action_success': False,
+                        'expected_page': expected + 1, 'first_changed_server_s': None,
+                        'scene_ready_server_s': None, 'outcome': 'deadline_before_dispatch',
+                        'interactive_verified': False, 'errors': ['deadline expired before dispatch']})
                 break
             started = time.monotonic_ns()
             thread = threading.Thread(target=worker, daemon=True)
@@ -155,13 +180,17 @@ def run(base, references, dimensions, count, trial_budget_s=8):
                 failures.append('observation worker did not finish')
             ready = (observation['ready'] if action['success'] and action['completed_ns'] is not None
                      and action['completed_ns'] <= deadline else None)
-            results.append({'iteration': i, 'started_ns': started, 'dispatch_ns': started,
+            outcome = ('confirmed' if ready is not None and not failures and not thread.is_alive()
+                       and not observer.is_alive() else 'action_uncertain' if not action['success']
+                       or thread.is_alive() else 'observation_failed')
+            record({'iteration': i, 'started_ns': started, 'dispatch_ns': started,
                             'action_completed_ns': action['completed_ns'], 'action_success': action['success'],
                             'expected_page': expected + 1,
                             'first_changed_server_s': observation['first'],
                             'scene_first_match_server_s': confirmation.first_match,
                             'scene_ready_server_s': ready,
-                            'frame_identity_missing': observation['identity_missing'], 'errors': list(failures)})
+                            'frame_identity_missing': observation['identity_missing'], 'outcome': outcome,
+                            'interactive_verified': False, 'errors': list(failures)})
             if thread.is_alive() or observer.is_alive() or failures or ready is None:
                 break
             time.sleep(.7)
@@ -174,8 +203,48 @@ def run(base, references, dimensions, count, trial_budget_s=8):
         metric_errors = list(errors)
     if collector.is_alive():
         metric_errors.append('metrics worker did not finish')
-    return {'schema_version': 2, 'swipes': results, 'frames': filtered,
-            'metrics_errors': metric_errors, 'metrics_available': bool(filtered)}
+    return {'schema_version': 3, 'swipes': results, 'frames': filtered,
+            'metrics_errors': metric_errors, 'metrics_available': bool(filtered),
+            'metrics_coverage': 'unknown; timestamp-deduplicated diagnostic samples only'}
+
+
+def load_references(paths, locale='unknown', layout='unknown'):
+    references, sizes = [], []
+    for path in paths:
+        with Image.open(path) as image:
+            sizes.append(image.size)
+            references.append(crop_image(image))
+    if sizes[0] != sizes[1] or min(sizes[0]) < 96 or distance(*references) <= 12:
+        raise ValueError('reference images must have matching dimensions and distinct scenes')
+    metadata = {
+        'version': 1, 'dimensions': sizes[0], 'locale': locale,
+        'layout': layout, 'crop': [0.10, 0.58, 0.90, 0.80],
+        'resize': [96, 32], 'threshold': 20, 'margin': 6,
+        'sha256': [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths],
+    }
+    return references, sizes[0], metadata
+
+
+def open_journal(path):
+    file = path.open('x')
+    try:
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except Exception:
+        file.close()
+        raise
+    return file
+
+
+def journal_writer(file):
+    def record(attempt):
+        file.write(json.dumps(attempt) + '\n')
+        file.flush()
+        os.fsync(file.fileno())
+    return record
 
 
 def main():
@@ -190,24 +259,22 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.count <= 100:
         parser.error('count must be between 1 and 100')
-    references, sizes = [], []
-    for path in (args.reference_page1, args.reference_page2):
-        with Image.open(path) as image:
-            sizes.append(image.size)
-            references.append(crop_image(image))
-    if sizes[0] != sizes[1] or min(sizes[0]) < 96 or distance(*references) <= 12:
-        parser.error('reference images must have matching dimensions and distinct scenes')
-    result = run(args.panel_url.rstrip('/'), references, sizes[0], args.count)
-    result['reference_set'] = {
-        'version': 1, 'dimensions': sizes[0], 'locale': args.reference_locale,
-        'layout': args.reference_layout, 'crop': [0.10, 0.58, 0.90, 0.80],
-        'resize': [96, 32], 'threshold': 20, 'margin': 6,
-        'sha256': [hashlib.sha256(path.read_bytes()).hexdigest()
-                   for path in (args.reference_page1, args.reference_page2)],
-    }
+    try:
+        references, dimensions, metadata = load_references(
+            (args.reference_page1, args.reference_page2), args.reference_locale, args.reference_layout)
+    except ValueError as error:
+        parser.error(str(error))
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    journal = args.output.with_suffix(args.output.suffix + '.trials.jsonl')
+    with open_journal(journal) as file:
+        write = journal_writer(file)
+        result = run(args.panel_url.rstrip('/'), references, dimensions, args.count,
+                     record_attempt=lambda attempt: write({'record_type': 'terminal', 'schema_version': 3, 'reference_set': metadata, **attempt}),
+                     record_intent=lambda intent: write({'record_type': 'armed', 'schema_version': 3, 'reference_set': metadata, **intent}))
+    result['reference_set'] = metadata
+    result['trial_journal'] = str(journal)
     args.output.write_text(json.dumps(result, indent=2) + '\n')
-    if len(result['swipes']) != args.count or any(x['scene_ready_server_s'] is None or x['errors'] for x in result['swipes']):
+    if len(result['swipes']) != args.count or any(x['outcome'] != 'confirmed' for x in result['swipes']):
         raise SystemExit(1)
 
 

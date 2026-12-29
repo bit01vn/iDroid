@@ -4,6 +4,7 @@
 import unittest
 import tempfile
 import json
+import sys
 from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
@@ -37,6 +38,35 @@ class BenchmarkTest(unittest.TestCase):
                 self.assertEqual(benchmark.collect_process_resources(root)["shared_tb_pool_mib"], 2.0)
                 pool.unlink()
                 self.assertIsNone(benchmark.collect_process_resources(root)["shared_tb_pool_mib"])
+
+    def test_cli_uses_shared_probe_and_persists_failed_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            a, b, output = root / 'a.png', root / 'b.png', root / 'report.json'
+            Image.new('RGB', (120, 120), 'black').save(a)
+            Image.new('RGB', (120, 120), 'white').save(b)
+            trial = {'iteration': 0, 'outcome': 'invalid_start', 'interactive_verified': False,
+                     'errors': ['unexpected starting scene']}
+            def run(base, refs, dimensions, count, record_attempt, record_intent):
+                record_attempt(trial)
+                return {'swipes': [trial], 'frames': [], 'metrics_errors': [], 'metrics_available': False, 'metrics_coverage': 'unknown'}
+            args = ['benchmark', '--reference-page1', str(a), '--reference-page2', str(b),
+                    '--output', str(output), '--swipes', '2']
+            with patch.object(sys, 'argv', args), \
+                 patch.object(benchmark.swipe_probe, 'run', side_effect=run) as probe, \
+                 patch.object(benchmark, 'collect_process_resources', return_value={}), \
+                 patch('builtins.print'):
+                with self.assertRaises(SystemExit) as exit_code:
+                    benchmark.main()
+            self.assertEqual(exit_code.exception.code, 1)
+            self.assertEqual(probe.call_args.args[3], 2)
+            report = json.loads(output.read_text())
+            self.assertEqual(report['schema_version'], 3)
+            self.assertIsNone(report['open_settings_app'])
+            journal = json.loads(Path(report['trial_journal']).read_text())
+            self.assertEqual(journal['outcome'], 'invalid_start')
+            self.assertEqual(journal['reference_set']['sha256'], report['reference_set']['sha256'])
+            self.assertFalse(journal['interactive_verified'])
 
     def test_final_diff_uses_actual_final_frame(self):
         baseline = Image.new('RGB', (20, 20), (0, 0, 0))

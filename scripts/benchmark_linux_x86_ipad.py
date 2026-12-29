@@ -12,6 +12,7 @@ import time
 import urllib.request
 from PIL import Image
 from scene_recognition import frame_diff_rms
+import measure_panel_swipes as swipe_probe
 
 
 def api_get_json(base_url: str, path: str) -> dict:
@@ -211,57 +212,49 @@ def main():
     parser.add_argument("--panel-url", default="http://127.0.0.1:8080")
     parser.add_argument("--state-dir", type=Path, default=Path("/tmp/idroid-x86-session"))
     parser.add_argument("--swipes", type=int, default=6)
+    parser.add_argument("--reference-page1", type=Path, required=True)
+    parser.add_argument("--reference-page2", type=Path, required=True)
+    parser.add_argument("--reference-locale", default="unknown")
+    parser.add_argument("--reference-layout", default="unknown")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-
-    base = args.panel_url.rstrip("/")
-    resources_idle = collect_process_resources(args.state_dir)
-
-    # Attempt Settings at a fixed coordinate; destination is NOT verified.
-    open_settings = measure_transition(
-        base,
-        lambda: api_tap(base, 0.59, 0.75),
-        window_s=4.0,
-    )
-    # Press Home key to return to Home page 1 before swiping.
+    if not 1 <= args.swipes <= 100:
+        parser.error('swipes must be between 1 and 100')
     try:
-        api_post(base, "/api/key", {"name": "home"})
-        time.sleep(1.5)
-    except Exception as error:
-        raise RuntimeError("Home input failed; refusing to measure an unknown sequence") from error
-
-    swipes = []
-    for i in range(args.swipes):
-        to_page2 = (i % 2 == 0)
-        res = measure_transition(
-            base,
-            lambda to_p2=to_page2: api_post(
-                base,
-                "/api/swipe",
-                {
-                    "x0": 0.82 if to_p2 else 0.18,
-                    "y0": 0.81,
-                    "x1": 0.18 if to_p2 else 0.82,
-                    "y1": 0.81,
-                    "duration": 0.45,
-                },
-            ),
-            window_s=2.5,
-        )
-        swipes.append(res)
-
-    resources_active = collect_process_resources(args.state_dir)
-
-    report = {
-        "open_settings_app": open_settings,
-        "swipes_summary": summarize_swipes(swipes),
-        "swipes": swipes,
-        "resources_idle": resources_idle,
-        "resources_active": resources_active,
-    }
+        references, dimensions, metadata = swipe_probe.load_references(
+            (args.reference_page1, args.reference_page2), args.reference_locale, args.reference_layout)
+    except ValueError as error:
+        parser.error(str(error))
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    journal = args.output.with_suffix(args.output.suffix + '.trials.jsonl')
+    # Keep each attempt on disk before the probe can dispatch the next action.
+    with swipe_probe.open_journal(journal) as file:
+        write = swipe_probe.journal_writer(file)
+        resources_idle = collect_process_resources(args.state_dir)
+        result = swipe_probe.run(args.panel_url.rstrip('/'), references, dimensions, args.swipes,
+                                 record_attempt=lambda attempt: write(
+                                     {'record_type': 'terminal', 'schema_version': 3, 'reference_set': metadata, **attempt}),
+                                 record_intent=lambda intent: write(
+                                     {'record_type': 'armed', 'schema_version': 3, 'reference_set': metadata, **intent}))
+        resources_active = collect_process_resources(args.state_dir)
+    swipes = result['swipes']
+    report = {
+        'schema_version': 3, 'reference_set': metadata, 'trial_journal': str(journal),
+        'open_settings_app': None,
+        'settings_unavailable_reason': 'no verified reference or interactivity probe',
+        'swipes': swipes, 'swipes_summary': {
+            'count': len(swipes), 'confirmed_scene_count': sum(x['outcome'] == 'confirmed' for x in swipes),
+            'interactive_verified_count': 0,
+            'measurement_kind': 'server_jpeg_observation_concurrent_with_input',
+        },
+        'frames': result['frames'], 'metrics_errors': result['metrics_errors'],
+        'metrics_available': result['metrics_available'], 'metrics_coverage': result['metrics_coverage'],
+        'resources_idle': resources_idle, 'resources_active': resources_active,
+    }
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
+    if len(swipes) != args.swipes or any(x['outcome'] != 'confirmed' for x in swipes):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

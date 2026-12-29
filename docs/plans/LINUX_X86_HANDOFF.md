@@ -1,5 +1,26 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P1b durable Home benchmark integration (2026-12-29)
+
+Terra unified the Home gesture descriptor and reference loading between the
+swipe probe and benchmark. Schema 3 adds explicit terminal outcomes and
+fsync'd armed intents/terminal records before another dispatch; journal
+creation also syncs its directory. Unknown input stops the sequence without
+automatic replay or recovery. The benchmark requires references and reports
+Settings as unavailable rather than tapping an unverified icon. Its internal
+timestamp-deduplicated metrics are explicitly diagnostic, not P2a coverage.
+Root reran all 11 swipe and five benchmark tests successfully.
+
+Live diagnostic fixture preparation returned HTTP 204, but no new identified
+frame was observed at the two-second check. The full eight-second observation
+was not performed, so the final destination is unknown. No retry was sent and
+active input was paused pending a panel reload. The running panel also predates
+the focus-loss fix. Live acceptance is still open; no interactivity, full P1b
+gate or P3 execution acceptance follows from these unit/integration tests.
+Current host inventory is under `build/performance/p0-current-control/`;
+it records the live private-TB128/NVIDIA state, executable hashes, HEAD and
+working-tree summary. Clean-build provenance remains unverified.
+
 ## P2a publication sequence evidence with Luna (2026-12-29)
 
 The collector now emits `coverage.json` alongside the existing summaries. It

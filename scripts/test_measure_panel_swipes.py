@@ -105,7 +105,7 @@ class SwipeTest(unittest.TestCase):
         self.assertTrue(trial['action_success'])
         self.assertIsNotNone(trial['scene_ready_server_s'])
         self.assertLess(trial['dispatch_ns'] + int(trial['scene_ready_server_s'] * 1e9), trial['action_completed_ns'])
-        self.assertEqual(result['schema_version'], 2)
+        self.assertEqual(result['schema_version'], 3)
 
     def test_timed_out_input_stops_sequence(self):
         release = threading.Event()
@@ -133,7 +133,7 @@ class SwipeTest(unittest.TestCase):
         def frame(base, timeout=4):
             nonlocal reads
             reads += 1
-            if reads > 2:
+            if reads > 1:
                 release.wait(2)
                 self.scene = 1
             return self.frame(base, timeout)
@@ -151,9 +151,47 @@ class SwipeTest(unittest.TestCase):
     def test_rejects_wrong_initial_scene(self):
         self.scene = 1
         with patch.object(measure, 'fetch_image', self.frame), patch.object(measure, 'send_swipe', self.swipe):
-            with self.assertRaisesRegex(RuntimeError, 'page 1'):
-                measure.run('http://localhost', self.refs, (720, 1096), 2)
+            result = measure.run('http://localhost', self.refs, (720, 1096), 2)
+        self.assertEqual(result['swipes'][0]['outcome'], 'invalid_start')
         self.assertEqual(self.phases, [])
+
+    def test_records_each_attempt_before_next_input(self):
+        records = []
+        def swipe(base, expected, timeout=8):
+            self.assertEqual(len(records), len(self.phases))
+            self.swipe(base, expected, timeout)
+        with patch.object(measure, 'fetch_image', self.frame), \
+             patch.object(measure, 'send_swipe', swipe), \
+             patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+            result = measure.run('http://localhost', self.refs, (720, 1096), 2,
+                                 record_attempt=lambda trial: records.append(dict(trial)))
+        self.assertEqual(len(records), 2)
+        self.assertEqual([r['outcome'] for r in records], ['confirmed', 'confirmed'])
+        self.assertTrue(all(not r['interactive_verified'] for r in records))
+        self.assertEqual(result['swipes'], records)
+
+    def test_intent_is_persisted_before_dispatch_and_failure_prevents_input(self):
+        intents = []
+        def fail_intent(intent):
+            intents.append(intent)
+            raise OSError('disk full')
+        with patch.object(measure, 'fetch_image', self.frame), \
+             patch.object(measure, 'send_swipe', self.swipe), \
+             patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                measure.run('http://localhost', self.refs, (720, 1096), 2, record_intent=fail_intent)
+        self.assertEqual(len(intents), 1)
+        self.assertEqual(self.phases, [])
+
+    def test_journal_failure_prevents_next_input(self):
+        def fail_record(_):
+            raise OSError('disk full')
+        with patch.object(measure, 'fetch_image', self.frame), \
+             patch.object(measure, 'send_swipe', self.swipe), \
+             patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                measure.run('http://localhost', self.refs, (720, 1096), 2, record_attempt=fail_record)
+        self.assertEqual(self.phases, [1])
 
     def test_failed_input_stops_sequence(self):
         def fail(base, expected, timeout=8):
