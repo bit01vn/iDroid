@@ -2,6 +2,16 @@
 
 ## P0 host inventory checkpoint (2026-12-29)
 
+Follow-up: the panel eventually published one 1488×2266 frame. Visual
+inspection showed the Apple boot logo, not Home; repeated status reads still
+reported one frame. The guest logged repeated `asd` aborts and jetsam events,
+so stability and interactive acceptance remain unverified. On native Linux,
+`scripts/idroid-x86` intentionally selects build binaries without automatic
+staging; runtime staging is automatic only under `/mnt/` or when explicitly
+requested. The differing hashes therefore identify distinct artifacts rather
+than proving that the running executable was unexpectedly replaced. Reproduce
+the build and investigate boot progress before freezing the P0 control.
+
 At `e0d40556` the host initially had no running iDroid session and the
 worktree was clean. The eight P0 Python suites passed 42 tests with host
 localhost access. Started an iPad session using the existing Data and NVIDIA:
