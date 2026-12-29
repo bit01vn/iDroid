@@ -3298,6 +3298,7 @@ void* show_swaps(void*) {
       continue;
     }
     const bool trace_frames = log_on(Log::kFrames);
+    const bool trace_timeline = log_on(Log::kTimeline);
     const uint64_t taken_ms = trace_frames ? frames_now_ms() : 0;
     const bool composed = Composer::composes(swap);
     bool copied = false;
@@ -3331,6 +3332,7 @@ void* show_swaps(void*) {
       // A previous surface still on the glass must be released first.
       copied = present(swap.id, swap.surface, &swap, shown.empty() && g_front_on_host.load(), not_before_ns);
     }
+    const uint64_t present_return_ns = trace_timeline ? frames_now_ns() : 0;
     last_present_ms = frames_now_ms();
     if (asked_ns && copied) {
       const uint64_t replied_ns = frames_now_ns();
@@ -3347,6 +3349,14 @@ void* show_swaps(void*) {
              (unsigned long long)budget_ns / 1000);
     }
     if (swap.held) iosurface::unhold(swap.surface);
+    if (trace_timeline) {
+      static std::atomic<unsigned> logged{0};
+      if (logged.load(std::memory_order_relaxed) < 4096 &&
+          logged.fetch_add(1, std::memory_order_relaxed) < 4096)
+        logf("timeline: swap=%u queued_ns=%llu present_return_ns=%llu copied=%u",
+             swap.id, (unsigned long long)swap.queued_ns, (unsigned long long)present_return_ns,
+             static_cast<unsigned>(copied));
+    }
     if (trace_frames) frames_note(taken_ms, swap.queued_ns / 1000000);
     // The surfaces of the swap before are off the glass.
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
@@ -3729,9 +3739,9 @@ void touches_note(uint64_t arrived, uint64_t stamped) {
 // The service's queue (data_queue_put). Lock held. Nothing before the client has given its
 // port: the reader is only told when the queue goes from empty to not, so an event queued
 // before then would leave every later one unread.
-void hid_enqueue(HidService& d, const void* data, uint32_t size) {
-  if (!d.queue || !d.notify_port) return;
-  data_queue_put(d.queue, kHidQueueSize, d.notify_port, data, size);  // full: the event is lost
+bool hid_enqueue(HidService& d, const void* data, uint32_t size) {
+  if (!d.queue || !d.notify_port) return false;
+  return data_queue_put(d.queue, kHidQueueSize, d.notify_port, data, size);  // full: the event is lost
 }
 
 struct HidEventHeader {
@@ -3882,7 +3892,15 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   q[0].h = head;
   q[0].e = hand;
   for (uint32_t k = 0; k < n; ++k) q[k].h.event_count = n;
-  hid_enqueue(d, q, n * static_cast<uint32_t>(sizeof(Element)));
+  bool queued = hid_enqueue(d, q, n * static_cast<uint32_t>(sizeof(Element)));
+  if (log_on(Log::kTimeline) && (phase == 0 || phase >= 2)) {
+    static std::atomic<unsigned> logged{0};
+    if (logged.load(std::memory_order_relaxed) < 256 &&
+        logged.fetch_add(1, std::memory_order_relaxed) < 256)
+      logf("timeline: touch phase=%u source_ns=%llu hid_result_ns=%llu queued=%u",
+           phase, (unsigned long long)time_ns, (unsigned long long)frames_now_ns(),
+           static_cast<unsigned>(queued));
+  }
 }
 
 // Apple Pencil stylus digitizer event (transducer_type = 0, orientation_type = 1 Polar).
@@ -4148,7 +4166,10 @@ void enqueue_gamepad(HidService& d, const GamepadSlot& pad, uint32_t buttons, co
   const auto& info = g_inputs->gamepads[g_nodes[d.node].gamepad];
   bool surface = info.flags & kPadSurface;
   bool paddles = info.flags & kPadPaddles;
-  if (!surface && !paddles) return hid_enqueue(d, &q, offsetof(PadReport, child));
+  if (!surface && !paddles) {
+    hid_enqueue(d, &q, offsetof(PadReport, child));
+    return;
+  }
   q.h.event_count = 2;
   q.child.h = q.h;
   q.child.h.event_count = 1;

@@ -1,8 +1,7 @@
 # Experimental shared QEMU executable pages
 
-**Status:** An opt-in experimental patch executes locally translated code from
-shared RX pages across independent QEMU processes. It is not enabled in the
-product and does not avoid translation. The patch, separate builder and synthetic
+**Status:** An opt-in experimental patch supports both posttranslation shared RX
+pages and pretranslation reuse. It is disabled by default. The patch, separate builder and synthetic
 runner are `tools/linux_x86/patches/qemu-10.2-shared-tb-experimental.patch`,
 `scripts/build-qemu-shared-experimental.sh` and
 `scripts/test-qemu-shared-experimental.py`. Use a private trusted store
@@ -42,6 +41,23 @@ multiple QEMU processes and retain correct independent guest behavior.
   process-shared operations.
 
 ## Current experimental approach
+
+With `IDROID_QEMU_PRECACHE=1`, a packed append-only store permits lookup before
+translation. Keys include the QEMU binary identity, guest code window, PC,
+translation flags and host features. Blocks with helper calls additionally
+key the QEMU executable base address; fork siblings retain that layout.
+Metadata, lookup tables and invalidation remain process-local. Unsupported
+code and unavailable stores fall back to local translation. CPU-model
+isolation and signal/unwind acceptance are still outstanding; the broader
+instruction eligibility is not comprehensive correctness evidence.
+
+Run `scripts/test-qemu-precache-experimental.py QEMU --output REPORT.json` for
+code/binary identity and corruption checks, seven checked FP/NEON/memory/atomic
+entries translated in one fork sibling and imported by the other, private and
+unavailable-store controls, and the SMC/fork/four-thread fixture. Reports count
+actual pretranslation hits; they do not establish a performance benefit.
+
+### Original posttranslation mode
 
 Both processes still compile their own TB. The prototype disables chaining,
 emits local-return epilogues, and isolates metadata and generated code on

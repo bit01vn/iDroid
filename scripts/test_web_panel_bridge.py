@@ -207,6 +207,19 @@ class PanelBridgeIntegration(unittest.TestCase):
         for endpoint, body in (("touch", {}), ("swipe", {}), ("key", {"name": "home"})):
             self.assertEqual(self.request("/api/" + endpoint, body)[0], 503)
 
+    def test_huge_integer_controls_return_http_errors_without_delivering_input(self):
+        self.wait_for(lambda: self.bridge.connected)
+        for endpoint, field in (("touch", "x"), ("swipe", "duration")):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(self.request("/api/" + endpoint, {field: 10**400})[0], 400)
+        self.peer.settimeout(0.1)
+        with self.assertRaises(socket.timeout):
+            self.peer.recv(1)
+        self.peer.settimeout(4)
+        self.assertEqual(self.request("/api/key", {"name": "home"})[0], 204)
+        self.assertEqual(struct.unpack("<10I", panel.recv_exact(self.peer, 40)),
+                         (panel.KEY, 12, 64, 1, 0, panel.KEY, 12, 64, 0, 0))
+
     def test_every_touch_phase_has_its_own_ordered_timestamp(self):
         self.wait_for(lambda: self.bridge.connected)
         previous = 0

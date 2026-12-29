@@ -106,6 +106,18 @@ class ControlBody(unittest.TestCase):
         self.assertEqual(seen.get("error", (None,))[0], 400)
         self.assertEqual(calls, [])
 
+    def test_huge_integer_controls_are_refused(self):
+        import json
+        for endpoint, fields in (("touch", ("phase", "x", "y")),
+                                 ("swipe", ("x0", "y0", "x1", "y1", "duration"))):
+            for field in fields:
+                for value in (10**400, -(10**400)):
+                    with self.subTest(endpoint=endpoint, field=field, negative=value < 0):
+                        seen, calls = self.post(
+                            "/api/" + endpoint, json.dumps({field: value}).encode())
+                        self.assertEqual(seen.get("error", (None,))[0], 400)
+                        self.assertEqual(calls, [])
+
     def test_a_good_body_still_reaches_the_panel(self):
         seen, calls = self.post("/api/touch", b'{"phase": 0, "x": 0.25, "y": 0.5}')
         self.assertEqual(seen.get("response"), 204)

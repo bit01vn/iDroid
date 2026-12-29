@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise opt-in pretranslation hits and rejection with original A64 code."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -38,11 +39,12 @@ def main():
         env.update(IDROID_QEMU_PORTABLE_TB='1', IDROID_QEMU_PRECACHE='1',
                    IDROID_QEMU_SHARED_TB_STORE=str(tmp / 'pool'), IDROID_QEMU_SHARED_TB_TRACE='1')
 
-        def run(binary, guest):
+        def run(binary, guest, expected='OK\n', run_env=None):
             began = time.monotonic()
-            p = subprocess.run([str(binary), str(guest)], env=env, capture_output=True,
+            p = subprocess.run([str(binary), str(guest)], env=env if run_env is None else run_env,
+                               capture_output=True,
                                text=True, timeout=45, check=True)
-            if p.stdout != 'OK\n':
+            if p.stdout != expected:
                 raise RuntimeError(f'incorrect result: {p.stdout!r}')
             return {'seconds': time.monotonic() - began,
                     'hits': [int(x, 16) for x in re.findall(r'prehit pc=([0-9a-f]+)', p.stderr)],
@@ -85,9 +87,50 @@ def main():
         corrupt = run(qemu, original)
         if start in corrupt['hits'] or start not in corrupt['translated']:
             raise RuntimeError('corrupt payload did not fall back')
-        report = {'cold': cold, 'warm': warm, 'modified': changed,
+        report = {'qemu_sha256': hashlib.sha256(qemu.read_bytes()).hexdigest(),
+                  'cold': cold, 'warm': warm, 'modified': changed,
                   'different_binary': different_binary, 'corrupt': corrupt,
                   'unsupported_pc': unsupported}
+
+        # Fork siblings keep the QEMU executable layout identical, permitting
+        # helper-address keys to match. They have independent guest memory and
+        # local TB metadata; the parent never executes the tested blocks.
+        helpers = tmp / 'helpers'
+        subprocess.run(['aarch64-linux-gnu-gcc', '-nostdlib', '-static',
+                        str(source.with_name('translated_precache_helpers.S')),
+                        '-o', str(helpers)], check=True)
+        helper_symbols = subprocess.check_output(
+            ['aarch64-linux-gnu-nm', '-n', str(helpers)], text=True)
+        helper_addresses = {name: int(address, 16) for address, _, name in
+                            (line.split() for line in helper_symbols.splitlines()
+                             if len(line.split()) == 3)}
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith('IDROID_QEMU_')}
+        private = run(qemu, helpers, 'HELPERS_OK\n', clean_env)
+        helper_env = dict(env, IDROID_QEMU_SHARED_TB_STORE=str(tmp / 'helper-pool'))
+        shared = run(qemu, helpers, 'HELPERS_OK\n', helper_env)
+        cases = ('fp_block', 'neon_helper_block', 'scalar_memory_block',
+                 'simd_memory_block', 'simd_compute', 'simd_store_block', 'atomic_block')
+        for name in cases:
+            pc = helper_addresses[name]
+            if shared['translated'].count(pc) != 1 or shared['hits'].count(pc) != 1:
+                raise RuntimeError(f'{name}: expected translation followed by sibling prehit')
+        invalid_env = dict(helper_env, IDROID_QEMU_SHARED_TB_STORE=str(tmp / 'missing' / 'pool'))
+        fallback = run(qemu, helpers, 'HELPERS_OK\n', invalid_env)
+        if fallback['hits']:
+            raise RuntimeError('unavailable helper store did not use private fallback')
+        report['helpers'] = {'private': private, 'shared': shared, 'fallback': fallback,
+                            'blocks': {name: {'pc': helper_addresses[name],
+                                             'translations': shared['translated'].count(helper_addresses[name]),
+                                             'prehits': shared['hits'].count(helper_addresses[name])}
+                                       for name in cases}}
+
+        smc = tmp / 'smc'
+        subprocess.run(['aarch64-linux-gnu-gcc', '-D_GNU_SOURCE', '-O2', '-static',
+                        '-pthread', str(source.with_name('translated_shared_tb_fixture.c')),
+                        '-o', str(smc)], check=True)
+        smc_env = dict(env, IDROID_QEMU_SHARED_TB_STORE=str(tmp / 'smc-pool'))
+        run(qemu, smc, 'SHARED_TB_SMC_FORK_OK\n', smc_env)
+        report['precache_smc_fork_threads'] = 'pass'
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report, indent=2))
