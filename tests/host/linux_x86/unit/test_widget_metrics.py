@@ -50,6 +50,8 @@ class TestWidgetLifecycleMetrics(unittest.TestCase):
         self.assertEqual(metrics.watchdog_kills, 0)
         self.assertEqual(metrics.jetsam_sheds, 0)
         self.assertEqual(metrics.widget_pipeline_refusals, 0)
+        self.assertEqual(metrics.refused_texture_format_204, 0)
+        self.assertEqual(metrics.watchdog_lifetimes_ms, ())
 
 
 class TestWidgetLogParser(unittest.TestCase):
@@ -67,6 +69,7 @@ class TestWidgetLogParser(unittest.TestCase):
             "[00:06.000] pipeline refused: client 142 WidgetRenderer_, render pipeline primitive_color_fragment: status 1",
             "[00:06.500] pipeline refused: client 142 WidgetRenderer_, render pipeline primitive_color_fragment: status 1",
             "[00:07.000] pipeline compiled: client 12 SpringBoard, render pipeline ok: status 0",
+            "2026-12-29T16:59:50.958215Z reims-vgpu: degradation counts: rt-refused-texture-format-204 4, rt-refused-translation 4",
         ]
 
         parser = WidgetLogParser()
@@ -81,6 +84,8 @@ class TestWidgetLogParser(unittest.TestCase):
         self.assertEqual(metrics.watchdog_kills, 1)
         self.assertEqual(metrics.jetsam_sheds, 2)
         self.assertEqual(metrics.widget_pipeline_refusals, 2)
+        self.assertEqual(metrics.refused_texture_format_204, 4)
+        self.assertEqual(metrics.watchdog_lifetimes_ms, ((150, 2350),))
 
     def test_handles_empty_logs_cleanly(self) -> None:
         parser = WidgetLogParser()
@@ -93,6 +98,8 @@ class TestWidgetLogParser(unittest.TestCase):
         self.assertEqual(metrics.watchdog_kills, 0)
         self.assertEqual(metrics.jetsam_sheds, 0)
         self.assertEqual(metrics.widget_pipeline_refusals, 0)
+        self.assertEqual(metrics.refused_texture_format_204, 0)
+        self.assertEqual(metrics.watchdog_lifetimes_ms, ())
 
 
 if __name__ == "__main__":

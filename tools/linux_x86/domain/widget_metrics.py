@@ -16,3 +16,5 @@ class WidgetLifecycleMetrics:
     watchdog_kills: int = 0
     jetsam_sheds: int = 0
     widget_pipeline_refusals: int = 0
+    refused_texture_format_204: int = 0
+    watchdog_lifetimes_ms: tuple[tuple[int, int], ...] = ()
