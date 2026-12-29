@@ -1,5 +1,19 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Runtime cache moved beside the guest root (2026-12-29)
+
+The former `work/linux-x86/cache` directory was moved to
+`/home/bit01/idroid-ipad/cache`, retaining the shared TB pool and the
+microVM kernel and initramfs. The shared-TB session default now resolves to
+`<guest-root parent>/cache/shared_tb.pool` and creates the directory when
+needed. `IDROID_QEMU_SHARED_TB_STORE` remains an explicit override. The
+selected path is recorded in `session.json`, and the benchmark reads that
+path instead of assuming the session directory. A missing pool is reported
+as unknown, rather than zero. Lifecycle tests passed 29/29, including the
+default path, persistence after stop and explicit override. Benchmark tests
+passed 4/4, including a custom pool and a missing pool. No live shared-TB
+session was run for this relocation. Historical paths below describe older runs.
+
 ## P1a scene recognition and live Home check (2026-12-29)
 
 Extracted image comparison and frame freshness into `scripts/scene_recognition.py`.

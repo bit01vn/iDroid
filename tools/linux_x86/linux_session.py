@@ -251,13 +251,10 @@ class LinuxSession:
             environment.setdefault("QEMU_TB_SIZE", str(default_translation_cache_mib()))
             state["translation_cache_mib"] = environment["QEMU_TB_SIZE"]
             if getattr(arguments, "shared_tb", False) or environment.get("IDROID_SESSION_SHARED_TB") == "1":
-                cache_dir = Path(os.environ["IDROID_SESSION_REPOSITORY"]) / "work/linux-x86/cache"
                 if "IDROID_QEMU_SHARED_TB_STORE" in environment:
-                    shared_tb_store = Path(environment["IDROID_QEMU_SHARED_TB_STORE"])
-                elif cache_dir.is_dir():
-                    shared_tb_store = cache_dir / "shared_tb.pool"
+                    shared_tb_store = Path(environment["IDROID_QEMU_SHARED_TB_STORE"]).resolve()
                 else:
-                    shared_tb_store = self.directory / "shared_tb.pool"
+                    shared_tb_store = root.parent / "cache" / "shared_tb.pool"
                 shared_tb_store.parent.mkdir(parents=True, exist_ok=True)
                 shared_tb_store.touch(exist_ok=True)
                 os.chmod(shared_tb_store, 0o700)
@@ -271,6 +268,7 @@ class LinuxSession:
                 if shared_qemu.is_file() and "IDROID_QEMU_AARCH64" not in environment:
                     environment["IDROID_QEMU_AARCH64"] = str(shared_qemu)
                 state["shared_tb"] = True
+                state["shared_tb_store"] = str(shared_tb_store)
             children = []
             try:
                 panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(

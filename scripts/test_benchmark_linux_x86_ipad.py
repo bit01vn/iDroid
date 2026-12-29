@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Firmware-free regression checks for honest benchmark summaries."""
 import unittest
+import tempfile
+import json
+from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
 import benchmark_linux_x86_ipad as benchmark
@@ -21,6 +24,19 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(result['no_change_count'], 1)
         self.assertEqual(result['destination_verified_count'], 0)
         self.assertNotIn('settle_p50_ms', result)
+
+    def test_resource_pool_uses_session_path_and_missing_is_unknown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pool = root / "cache" / "shared_tb.pool"
+            pool.parent.mkdir()
+            pool.write_bytes(b"x" * (2 * 1024 * 1024))
+            (root / "session.json").write_text(json.dumps({"shared_tb_store": str(pool)}))
+            with patch.object(benchmark.os, "listdir", return_value=[]), \
+                 patch.object(benchmark.subprocess, "check_output", side_effect=OSError):
+                self.assertEqual(benchmark.collect_process_resources(root)["shared_tb_pool_mib"], 2.0)
+                pool.unlink()
+                self.assertIsNone(benchmark.collect_process_resources(root)["shared_tb_pool_mib"])
 
     def test_final_diff_uses_actual_final_frame(self):
         baseline = Image.new('RGB', (20, 20), (0, 0, 0))

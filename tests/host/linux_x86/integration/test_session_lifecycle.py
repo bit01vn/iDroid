@@ -69,6 +69,28 @@ class SessionLifecycleTest(unittest.TestCase):
     def start(self):
         return self.command("session", "start", "--root", str(self.root), "--web-port", "0")
 
+    def test_shared_tb_defaults_to_root_sibling_cache_and_persists(self):
+        self.environment.pop("IDROID_QEMU_SHARED_TB_STORE", None)
+        result = self.command("session", "start", "--root", str(self.root),
+                              "--web-port", "0", "--shared-tb")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads((self.state / "session.json").read_text())
+        pool = self.directory / "cache" / "shared_tb.pool"
+        self.assertEqual(record["shared_tb_store"], str(pool))
+        pool.write_bytes(b"retained")
+        self.assertEqual(self.command("session", "stop").returncode, 0)
+        self.assertEqual(pool.read_bytes(), b"retained")
+
+    def test_shared_tb_store_override(self):
+        pool = self.directory / "custom" / "custom.pool"
+        self.environment["IDROID_QEMU_SHARED_TB_STORE"] = str(pool)
+        result = self.command("session", "start", "--root", str(self.root),
+                              "--web-port", "0", "--shared-tb")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads((self.state / "session.json").read_text())
+        self.assertEqual(record["shared_tb_store"], str(pool))
+        self.assertTrue(pool.is_file())
+
     def test_frame_trace_is_opt_in_and_forwarded(self):
         arguments = self.directory / "kernel-arguments"
         self.translator.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > "

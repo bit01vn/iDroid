@@ -156,8 +156,12 @@ def collect_process_resources(state_dir: Path) -> dict:
     except Exception:
         pass
 
-    pool_path = state_dir / "shared_tb.pool"
-    pool_bytes = pool_path.stat().st_size if pool_path.exists() else 0
+    try:
+        state = json.loads((state_dir / "session.json").read_text())
+        pool_path = Path(state.get("shared_tb_store", state_dir / "shared_tb.pool"))
+        pool_bytes = pool_path.stat().st_size
+    except (OSError, ValueError, TypeError):
+        pool_bytes = None
 
     return {
         "process_count": len(pids),
@@ -171,7 +175,7 @@ def collect_process_resources(state_dir: Path) -> dict:
         "gpu_host_pss_mib": round(by_role["gpu_host_pss_kb"] / 1024.0, 1),
         "panel_bridge_pss_mib": round(by_role["panel_bridge_pss_kb"] / 1024.0, 1),
         "gpu_vram_mib": gpu_vram_mib,
-        "shared_tb_pool_mib": round(pool_bytes / (1024.0 * 1024.0), 1),
+        "shared_tb_pool_mib": round(pool_bytes / (1024.0 * 1024.0), 1) if pool_bytes is not None else None,
         "shared_tb_mapped_procs": shared_tb_mapped_procs,
     }
 
