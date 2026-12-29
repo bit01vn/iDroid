@@ -38,7 +38,7 @@ class TranslationCacheSizingTest(unittest.TestCase):
             return "max"
 
         with patch.object(Path, "read_text", ample_memory):
-            self.assertEqual(default_translation_cache_mib(), 128)
+            self.assertEqual(default_translation_cache_mib(), 64)
 
 
 class SessionLifecycleTest(unittest.TestCase):

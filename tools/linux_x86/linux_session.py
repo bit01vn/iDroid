@@ -46,7 +46,7 @@ def default_translation_cache_mib() -> int:
         return 16
     available = min(limits)
     if available >= 24 * 1024**3:
-        return 128
+        return 64
     if available >= 12 * 1024**3:
         return 64
     return 16
