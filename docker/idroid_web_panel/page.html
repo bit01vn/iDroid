@@ -110,6 +110,8 @@ const metaEl = document.getElementById('meta');
 
 let activePointer = null;
 let lastCoordinates = [0.5, 0.5];
+let pendingMove = null;
+let moveFrame = null;
 const sendQueue = [];
 let flushing = false;
 let streamFailed = false;
@@ -170,6 +172,7 @@ async function flushQueue() {
       } catch (_) {
         sendQueue.length = 0;
         activePointer = null;
+        discardPendingMove();
         metaEl.textContent = 'Input failed. Release the pointer and try again.';
         try {
           await boundedFetch('/api/touch', {method: 'POST',
@@ -199,8 +202,24 @@ function post(path, body) {
   flushQueue();
 }
 
+function discardPendingMove() {
+  if (moveFrame !== null) cancelAnimationFrame(moveFrame);
+  moveFrame = null;
+  pendingMove = null;
+}
+
+function flushPendingMove() {
+  if (moveFrame !== null) cancelAnimationFrame(moveFrame);
+  moveFrame = null;
+  if (pendingMove !== null) {
+    const body = pendingMove;
+    pendingMove = null;
+    post('/api/touch', body);
+  }
+}
+
 img.addEventListener('pointerdown', (e) => {
-  if (activePointer !== null) return;
+  if (activePointer !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
   e.preventDefault();
   img.setPointerCapture(e.pointerId);
   activePointer = e.pointerId;
@@ -212,11 +231,13 @@ img.addEventListener('pointermove', (e) => {
   if (activePointer !== e.pointerId) return;
   const [x, y] = coords(e);
   lastCoordinates = [x, y];
-  post('/api/touch', {phase: 1, x, y});
+  pendingMove = {phase: 1, x, y};
+  if (moveFrame === null) moveFrame = requestAnimationFrame(flushPendingMove);
 });
 function endPointer(e, phase, useLast = false) {
   if (activePointer !== e.pointerId) return;
   activePointer = null;
+  flushPendingMove();
   const [x, y] = useLast ? lastCoordinates : coords(e);
   post('/api/touch', {phase, x, y});
 }

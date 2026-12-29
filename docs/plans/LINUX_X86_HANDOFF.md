@@ -1,5 +1,15 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Web input event coalescing (2026-12-29)
+
+The web viewer now batches pointer moves to the next animation frame, keeping
+the latest position and flushing it before up/cancel. Down and end remain
+ordered by the existing HTTP queue; right mouse clicks no longer create guest
+touches. A Node regression checks coalescing, ordering and right-click handling;
+the web HTTP suite passed 8/8 and bridge suite 16/16. This reduces redundant
+move requests when input arrives faster than browser painting, but no CPU,
+latency or real-touch A/B measurement has been performed for this change.
+
 ## P0 host inventory checkpoint (2026-12-29)
 
 Follow-up panel selection: on native Linux the launcher previously selected a
