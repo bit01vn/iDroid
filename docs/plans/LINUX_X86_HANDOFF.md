@@ -1,5 +1,25 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 2b: named daemon and bounded ownership
+
+The native writer daemon has a named 0600 SEQPACKET socket in an owned 0700
+directory, a single writer-owned tagged core store, and at most 32 accepted
+same-UID clients. Its persistent store path can be configured separately from
+the runtime socket directory. It refuses foreign/pre-existing socket paths,
+checks ownership before cleanup, and does not accept client-supplied paths.
+Producer connection is nonblocking/CLOEXEC; a forked client's close does not
+shutdown the parent's inherited connection. Shutdown drain is best effort and
+reports possible loss. The standalone child-stop helper accepts a caller-owned
+pidfd and refuses nonchildren/reaped identities; a later independent session
+CLI must use its own verified pidfd/poll lifecycle, not this child-only API.
+
+Root reran all 12 real-exec daemon tests successfully, including separate
+socket directories with persistent recovery, corruption/path refusal,
+multi-client/fork-close, malformed messages and bounded pidfd termination.
+No QEMU/session integration, full QEMU build or guest activation was performed.
+Legacy untagged stores are intentionally not repaired by this daemon; use a
+separate tagged async cache until an explicit verified migration exists.
+
 ## Async writer phase 2a: crash-tail recovery and reproducible input
 
 Writer-only `shared_tb_open_packed_recover` validates the committed prefix
