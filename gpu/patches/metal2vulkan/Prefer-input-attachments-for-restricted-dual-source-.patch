@@ -3,28 +3,25 @@ From: bit01 <bit01.vn@gmail.com>
 Date: Sun, 27 Dec 2026 22:49:57 +0700
 Subject: [PATCH] Prefer input attachments for restricted dual-source outputs
 
-A device can expose native dual-source blending for fewer attachments than
-its fragment output range. Prefer the existing input-attachment XR shader
-blend form when coherent tile reads are unavailable. Keep feedback-loop
-fallback and the actual Vulkan limits intact.
+A device can expose native dual-source blending for fewer attachments than its fragment output range. Prefer the existing input-attachment XR shader blend form when coherent tile reads are unavailable. Keep feedback-loop fallback and the actual Vulkan limits intact.
 
-Advance RUNTIME_VERSION from 2718 to 2719 after the Android Shared-pool
-patches so Linux cannot reuse a render cache created without this policy.
+Advance RUNTIME_VERSION from 2747 to 2748 so Linux cannot reuse a render cache created without this policy.
 
 Upstream-Status: Pending
 Signed-off-by: bit01 <bit01.vn@gmail.com>
 ---
  crates/metal2vulkan-runtime/README.md         |  5 ++
  crates/metal2vulkan-runtime/src/floor.rs      | 17 +++++-
- .../metal2vulkan-runtime/src/tests/floor.rs   | 53 +++++++++++++++++++
+ .../metal2vulkan-runtime/src/tests/floor.rs   | 54 +++++++++++++++++++
+ .../src/tests/render_pass.rs                  |  2 +-
  crates/metal2vulkan/src/cache/mod.rs          |  2 +-
- 4 files changed, 74 insertions(+), 3 deletions(-)
+ 5 files changed, 76 insertions(+), 4 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 87bda7da2f0eed9528a864a737990e26849c8345..3ba5c495623344fc01aa217c6ebf2e5347470723 100644
+index 1cbef8e714f3d537fe0fd9c5883108d9a409b79e..45a5b22480b43a8a6b0c02e010c648351d8723d8 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -3932,6 +3932,11 @@ all stores needed by the resumed rendering. Visibility queries and late stores k
+@@ -4287,6 +4287,11 @@ all stores needed by the resumed rendering. Visibility queries and late stores k
    1280×720), so the shader does not. The destination uses the colour input path,
    with its precision and ordering limits (`PrecisionNote::ExtendedRangeFetch`).
    Without ordered reads, overlapping fragments of one draw can miss earlier writes.
@@ -34,23 +31,23 @@ index 87bda7da2f0eed9528a864a737990e26849c8345..3ba5c495623344fc01aa217c6ebf2e53
 +  without claiming a higher dual-source limit. The feedback loop remains a fallback for
 +  passes that cannot use input attachments.
    An RGB equation that needs a blend constant or second source is refused
-   (`NotImplemented(Format)`). Minimum and maximum ignore the factors.
+   (`NotImplemented(Format)` naming `FormatCause::ExtendedRangeBlend`). Minimum and maximum ignore the factors.
  - A `BGR10_XR` blend whose colour's destination factor is the source's colour or one minus it
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 8b608a39c88e46cc23401591eabdac7c0467d8a2..ea2ec1f5abf24bbdc6b6748e7baf3a0ebec854c0 100644
+index 4e432d9c9e2f40a51da0588362c49ff3fefacdb6..ad8c36c7e951db291d042a5f49a46a0629c86e52 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -1630,6 +1630,9 @@ pub struct Capabilities {
-     /// the attachment, and every other render pipeline state that needs a second output is refused,
-     /// the translator's `DualSourceBlending`.
-     pub dual_source_blend: bool,
+@@ -1903,6 +1903,9 @@ pub struct Capabilities {
+     /// at most the widest of the device's `lineWidthRange`. Where it is false, every line draws 1
+     /// pixel wide.
+     pub wide_lines: bool,
 +    /// A native second source cannot cover every fragment output. Prefer input
 +    /// attachments so extended-range blends can use the shader form for MRT.
 +    pub restricted_dual_source_outputs: bool,
      /// `robustImageAccess2` (`VK_EXT_robustness2`): an out-of-bounds image read returns Metal's
      /// texel with no in-shader check; where it is false, the translator emits the bounds check.
      pub robust_image_access2: bool,
-@@ -1746,14 +1749,16 @@ pub struct Capabilities {
+@@ -2063,14 +2066,16 @@ pub struct Capabilities {
  impl Capabilities {
      /// Whether the runtime renders through core `VkRenderPass` objects with own-inputs subpasses
      /// rather than dynamic rendering: whenever [`tile_image_color_read`](Self::tile_image_color_read)
@@ -69,18 +66,18 @@ index 8b608a39c88e46cc23401591eabdac7c0467d8a2..ea2ec1f5abf24bbdc6b6748e7baf3a0e
      }
  }
  
-@@ -1769,6 +1774,7 @@ impl std::fmt::Debug for Capabilities {
-             subgroup_uniform_control_flow,
+@@ -2087,6 +2092,7 @@ impl std::fmt::Debug for Capabilities {
              texel_offset_operand,
              dual_source_blend,
+             wide_lines,
 +            restricted_dual_source_outputs,
              robust_image_access2,
              attachment_reads,
              feedback_loop,
-@@ -1798,6 +1804,10 @@ impl std::fmt::Debug for Capabilities {
-             )
+@@ -2122,6 +2128,10 @@ impl std::fmt::Debug for Capabilities {
              .field("texel_offset_operand", texel_offset_operand)
              .field("dual_source_blend", dual_source_blend)
+             .field("wide_lines", wide_lines)
 +            .field(
 +                "restricted_dual_source_outputs",
 +                restricted_dual_source_outputs,
@@ -88,21 +85,21 @@ index 8b608a39c88e46cc23401591eabdac7c0467d8a2..ea2ec1f5abf24bbdc6b6748e7baf3a0e
              .field("robust_image_access2", robust_image_access2)
              .field("attachment_reads", attachment_reads)
              .field("feedback_loop", feedback_loop)
-@@ -2351,6 +2361,9 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
-             == vk::TRUE,
-         texel_offset_operand: features.maintenance8.maintenance8 == vk::TRUE,
-         dual_source_blend: features.core.dual_src_blend == vk::TRUE,
+@@ -2434,6 +2444,9 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+                 .min(IN_PLACE_COLORS),
+         },
+         indirect_commands: indirect_commands(device, &features),
 +        restricted_dual_source_outputs: features.core.dual_src_blend == vk::TRUE
-+            && device.limits.max_fragment_dual_src_attachments
-+                < device.limits.max_fragment_output_attachments,
++            && device.properties.limits.max_fragment_dual_src_attachments
++                < device.properties.limits.max_fragment_output_attachments,
          robust_image_access2: features.robustness2.robust_image_access2 == vk::TRUE,
-         attachment_reads,
-         feedback_loop,
+         driver_bugs: device.driver_bugs.clone(),
+         features,
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index 192218778fc22c54759a0e4021a2cc06d8a85e45..80c64831a165a36028f7738274617fb565db80f0 100644
+index cba2a6e78194c58117ee2acb513f04045d7a3338..58755596bd189cea0e67a4bcdce8b6f5f65ef95e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
-@@ -3625,3 +3625,56 @@ fn ordered_input_attachments_preferred_over_bare_feedback_loop() {
+@@ -3263,3 +3263,57 @@ fn ordered_input_attachments_preferred_over_bare_feedback_loop() {
          .extensions
          .contains(&ash::ext::shader_tile_image::NAME));
  }
@@ -121,7 +118,7 @@ index 192218778fc22c54759a0e4021a2cc06d8a85e45..80c64831a165a36028f7738274617fb5
 +        *(feature.field)(&mut device.features) = vk::TRUE;
 +    }
 +    device.features.core.dual_src_blend = vk::TRUE;
-+    device.limits.max_fragment_dual_src_attachments = 1;
++    device.properties.limits.max_fragment_dual_src_attachments = 1;
 +    let caps = decide(&device).unwrap_or_else(|below| panic!("{below}"));
 +    assert!(caps.feedback_loop);
 +    assert!(!caps.raster_order);
@@ -132,10 +129,11 @@ index 192218778fc22c54759a0e4021a2cc06d8a85e45..80c64831a165a36028f7738274617fb5
 +        vk::TRUE
 +    );
 +
-+    device.limits.max_fragment_dual_src_attachments = device.limits.max_fragment_output_attachments;
++    device.properties.limits.max_fragment_dual_src_attachments =
++        device.properties.limits.max_fragment_output_attachments;
 +    assert!(!decide(&device).unwrap().render_pass_inputs());
 +    // Coherent tile reads already support the shader blend without subpasses.
-+    device.limits.max_fragment_dual_src_attachments = 1;
++    device.properties.limits.max_fragment_dual_src_attachments = 1;
 +    device
 +        .extensions
 +        .push(ash::ext::shader_tile_image::NAME.to_owned());
@@ -156,19 +154,32 @@ index 192218778fc22c54759a0e4021a2cc06d8a85e45..80c64831a165a36028f7738274617fb5
 +
 +    // With no native second source, the existing shader form already handles it.
 +    device.features.core.dual_src_blend = vk::FALSE;
-+    device.limits.max_fragment_dual_src_attachments = 0;
++    device.properties.limits.max_fragment_dual_src_attachments = 0;
 +    assert!(!decide(&device).unwrap().render_pass_inputs());
 +}
+diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
+index ed2fb4b0551f12bcd974897ce701cee42a274491..46c2f4b7565376651fd233753aef0bb2ad3518c3 100644
+--- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
+@@ -671,7 +671,7 @@ mod on_device {
+             let before = made();
+             let kept = color(&device);
+             cleared(name, &queue, &kept, GREEN);
+-            if device.core().capabilities.feedback_loop {
++            if !device.core().capabilities.render_pass_inputs() {
+                 return none_with_the_loop(name, &device, made() - before);
+             }
+             let other = target(
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 0043d530c4c9cce444d78f2e888492f77833940a..508f2f3a3d68cd3b18ab2af3106f7ebc58419999 100644
+index 48af5b504343d61ecbf93584de1183b2d3b9ca38..42aa3621f596c52d08c3d22d391b8729eb546c98 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2718;
-+pub const RUNTIME_VERSION: u32 = 2719;
+-pub const RUNTIME_VERSION: u32 = 2747;
++pub const RUNTIME_VERSION: u32 = 2748;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

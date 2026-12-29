@@ -1,5 +1,34 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Metal2vulkan patch port and NVIDIA regression (2026-12-29)
+
+The restricted dual-source input-attachment patch was reapplied after all
+112 upstream patches at `9d1c797c`. The earlier investigation mistakenly
+examined the unpatched pin after `git am --abort` reset the full series.
+The current series retains `render_pass_inputs()` and its fallback.
+The port keeps both the upstream wide-lines capability and the restricted
+dual-source capability, uses `device.properties.limits`, and bumps the
+runtime cache version from 2747 to 2748. It updates the render-pass test
+that had assumed feedback-loop support always meant dynamic rendering.
+The patch was exported from the isolated idroid branch with the GPU source
+workflow. The original working checkouts under `work/src` were untouched.
+
+On GTX 1660 Ti with NVIDIA driver 595.112.07, LLVM 21 and the Vulkan
+validation layer, the GPU-configured XR blend group passed 9/9, render-pass
+group 26/26, and memoryless group 18/18. One render-pass test initially
+failed the old test assumption, then passed with the selection check above.
+The XR test for the native second-output path logged large colour differences
+as diagnostics while returning success. The suite also reported validation
+messages it classifies as known false positives. These results do not prove
+that every XR blend matches Metal or establish guest performance.
+
+The limited dual-source capability regression passed on pinned nightly Rust.
+The runtime unit suite passed 498 tests with two ignored and two doc tests
+on stable Rust with RUSTC_BOOTSTRAP. The validation runtime fingerprint test
+passed. LLVM 18 could not assemble the test fixtures, and the first run lacked
+the validation layer. Both were rerun using the existing LLVM 21 and validation
+layer under `build/`. No live iPad session or rebuilt guest bundle was tested.
+
 ## Upstream synchronization and GPU patch blocker (2026-12-29)
 
 The 133 commits cherry-picked from upstream `origin/main` through
