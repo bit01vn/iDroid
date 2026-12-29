@@ -9,11 +9,13 @@ if [ ! -f "$baseline/configure" ]; then
   exit 2
 fi
 patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-experimental.patch"
+multi_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch"
 patch --dry-run --forward --batch --fuzz=0 -d "$baseline" -p1 < "$patch_file"
 mkdir -p "$root/build/host-kernel-tools"
 workspace=$(mktemp -d "$root/build/host-kernel-tools/qemu-shared-run.XXXXXX")
 cp -a "$baseline" "$workspace/source"
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$patch_file"
+patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$multi_patch_file"
 cp "$root/tools/linux_x86/shared_tb/store.c" "$workspace/source/accel/tcg/idroid-shared-store.c"
 cp "$root/tools/linux_x86/shared_tb/store.h" "$workspace/source/accel/tcg/store.h"
 mkdir "$workspace/build"
