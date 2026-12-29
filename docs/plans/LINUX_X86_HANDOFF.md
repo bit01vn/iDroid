@@ -1,5 +1,30 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Upstream synchronization and GPU patch blocker (2026-12-29)
+
+The 133 commits cherry-picked from upstream `origin/main` through
+`f1d71c95` were rewritten with the repository maintainer's DCO sign-off.
+The Linux x86 build passed, including 14 platform checks and 132 Python
+checks. The original Android build attempt could not find the configured NDK.
+
+An isolated GPU source preparation under `/tmp/idroid-gpu-upstream-check`
+successfully applied the reims-vgpu series at `54088c08`. Metal2vulkan
+at `9d1c797c` applied the upstream series but the Linux patch
+`Prefer-input-attachments-for-restricted-dual-source-.patch` did not apply.
+After fetching the previous base, a three-way application exposed conflicts
+in `floor.rs`, its tests and the runtime version. More importantly, the
+previous `render_pass_inputs()` selection and feedback-loop fallback no longer
+match the upstream render-pass implementation. Merely combining conflict
+markers would not preserve the tested behavior. The isolated checkout retains
+the conflict for diagnosis, while the existing patch remains in the series.
+Consequently GPU source preparation and GPU acceptance remain blocked.
+
+Next inspect the current render-pass creation, shader variant selection and
+fallback paths, port the restricted dual-source selection with tests for
+feedback loops, tile reads and multi-output blends, export it through the GPU
+patch workflow and verify both complete series on clean source trees. Repeat
+Linux and GPU tests before treating this revision as ready for deployment.
+
 ## Runtime cache moved beside the guest root (2026-12-29)
 
 The former `work/linux-x86/cache` directory was moved to
