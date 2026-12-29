@@ -1,5 +1,38 @@
 # iDroid Linux `x86_64` — Tiến độ và bàn giao
 
+## Tiếp nối: sửa điều kiện precache và khả năng build lại
+
+- Thêm fixture gốc `translated_precache_helpers.S`: hai tiến trình con fork
+  lần lượt chạy FP division, NEON table lookup, scalar load, SIMD load/add/store
+  và LSE atomic addition; kiểm tra kết quả từng bước. Tiến trình cha không chạy
+  các block này. Runner bắt buộc cả 7 entry có dịch lần đầu và prehit ở sibling,
+  đồng thời kiểm tra chế độ private và fallback khi store không mở được.
+- Phát hiện và sửa hai điều kiện loại nhầm TB: `x86_guest_base.index` dùng `-1`
+  cho trường hợp không có index; khoảng opcode `ld8u..st` còn chứa nhiều phép
+  ALU, cần tách thành `ld8u..ld` và `st8..st`. Trước sửa, các entry bộ nhớ/atomic
+  đều dịch lại; sau sửa, cả 7 entry có đúng 1 translation và 1 prehit.
+- Patch experimental trước đó lẫn các thay đổi substrate/diagnostic đã có ở
+  baseline, nên không áp dụng sạch bằng builder. Đã export lại theo baseline
+  của builder và thêm kiểm tra forward-only, không fuzz trước khi copy source.
+  Build sạch bằng `scripts/build-qemu-shared-experimental.sh` thành công; cả
+  precache và shared RX suite qua trên binary riêng tại
+  `build/host-kernel-tools/qemu-shared-run.ruuAhf/build/qemu-aarch64`.
+- Test precache qua, bao gồm fixture SMC/fork/4 thread với precache bật rõ ràng.
+  Shared RX suite qua: 12 trang thực thi chung, 7 capacity flush trong khi
+  sibling vẫn chạy. Store test biên dịch `-Werror` qua. Translation suite thường
+  còn 3 lỗi đã biết: 2 biến thể shared-clone và private-files; các mục khác qua
+  ngoài sandbox, gồm process-vm I/O (syscall này bị sandbox chặn).
+- Báo cáo bị ignore: `build/performance/shared-tb/precache-helpers-review.json`
+  và `shared-helpers-review.json`. Chưa restart iPad hay đo A/B hiệu năng cho
+  bản sửa này. Bước tiếp theo: kiểm tra phân tách CPU model và signal/unwind,
+  rồi mới so sánh live có kiểm soát. Các số liệu này không chứng minh giảm RAM
+  hay tăng FPS.
+  Hai báo cáo từ build sạch là `precache-helpers-clean-build.json` và
+  `shared-helpers-clean-build.json` trong cùng thư mục.
+- **Sửa signal/unwind cho `prehit` TB (`2026-12-29`):**
+  - Trong `accel/tcg/translate-all.c` (`cpu_restore_state` và `cpu_unwind_state_data`): bổ sung `|| idroid_external_contains((const void *)host_pc)` bên cạnh `in_code_gen_buffer(...)`, giúp QEMU khôi phục đúng guest PC và unwind data khi phát sinh `SIGSEGV`/exception trong TB chạy từ `idroid_external_base`.
+  - Kiểm chứng bằng bài test `SIGSEGV` (`sigaction` + `LDR` lỗi tại `0x1000`): cả lần chạy nguội và lần chạy ấm (`prehit`) đều khôi phục chính xác `fault_pc=0x400890` và tiếp tục thực thi (`recovered=1`). `precache_test` và `shared_test` đều pass.
+
 ## Prototype trang mã dịch dùng chung giữa tiến trình QEMU
 
 Thiết kế và tiêu chí nghiệm thu: [qemu-shared-translation-cache.md](qemu-shared-translation-cache.md).
