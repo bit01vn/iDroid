@@ -1,5 +1,25 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 2a: crash-tail recovery and reproducible input
+
+Writer-only `shared_tb_open_packed_recover` validates the committed prefix
+under exclusive file lock before trimming only an uncommitted final tail.
+New packed files carry a record-size marker; recovery refuses untagged legacy
+files and size mismatches rather than guessing between 2048/4096-byte records.
+Normal legacy opens remain compatible. Existing caches were not modified or
+migrated. Tests cover a killed writer between body and commit, preserved
+prefix/reopen/write, malformed middle, committed corruption and legacy/size
+refusal. Root compiled and reran the recovery fault test successfully.
+
+The experimental QEMU patch is an aggregate against pristine base
+`698104725efad4b29079d857dfdebbd804e34c99`, not the normal already-patched
+checkout. Builder preparation now archives that pinned Git object, applies
+experimental then multi patches with zero fuzz, and records source/patch hashes
+without copying dirty checkout files. `--prepare-only` and an isolated build
+root support inexpensive validation; tests clean their own generated source.
+Root reran both builder tests successfully, including unchanged canonical
+checkout verification. Full QEMU async integration/build remains pending.
+
 ## Async writer phase 1: standalone transport and try-lookup
 
 The standalone process-writer API sends bounded copied key/payload records in

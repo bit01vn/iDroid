@@ -30,6 +30,9 @@ typedef struct {
 int shared_tb_open(SharedTbStore *store, const char *path);
 int shared_tb_open_packed(SharedTbStore *store, const char *path);
 int shared_tb_open_packed_sized(SharedTbStore *store, const char *path, size_t record_size);
+/* Writer-only startup: under exclusive flock, preserve committed prefix and
+ * trim only a demonstrably uncommitted tail. Ambiguous corruption fails. */
+int shared_tb_open_packed_recover(SharedTbStore *store, const char *path, size_t record_size);
 void shared_tb_close(SharedTbStore *store);
 int shared_tb_intern(SharedTbStore *store, const void *key, size_t key_length,
                      const void *bytes, size_t length,

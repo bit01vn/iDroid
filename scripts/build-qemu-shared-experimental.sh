@@ -1,27 +1,76 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build a separate experimental binary; never replace the running QEMU.
+# Build a separate experimental binary from the pinned pristine QEMU tree.
 set -eu
+
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-baseline=${1:-"$root/build/host-kernel-tools/qemu"}
-if [ ! -f "$baseline/configure" ]; then
-  echo 'Supply the existing iDroid-patched QEMU 10.2 source directory.' >&2
+base=698104725efad4b29079d857dfdebbd804e34c99
+prepare_only=0
+if [ "${1:-}" = --prepare-only ]; then
+  prepare_only=1
+  shift
+fi
+if [ "$#" -gt 1 ]; then
+  echo "usage: $0 [--prepare-only] [QEMU_GIT_REPOSITORY]" >&2
   exit 2
 fi
+repository=${1:-"$root/build/host-kernel-tools/qemu"}
+
+if ! git -C "$repository" cat-file -e "$base^{commit}" 2>/dev/null; then
+  echo "QEMU repository is missing pinned commit $base: $repository" >&2
+  exit 2
+fi
+if ! git -C "$repository" cat-file -e "$base:configure" 2>/dev/null; then
+  echo "Pinned QEMU commit $base has no configure script: $repository" >&2
+  exit 2
+fi
+
 patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-experimental.patch"
 multi_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch"
-patch --dry-run --forward --batch --fuzz=0 -d "$baseline" -p1 < "$patch_file"
-mkdir -p "$root/build/host-kernel-tools"
-workspace=$(mktemp -d "$root/build/host-kernel-tools/qemu-shared-run.XXXXXX")
-cp -a "$baseline" "$workspace/source"
+store_source="$root/tools/linux_x86/shared_tb/store.c"
+store_header="$root/tools/linux_x86/shared_tb/store.h"
+workspace_root="${IDROID_QEMU_BUILD_ROOT:-$root/build/host-kernel-tools}"
+mkdir -p "$workspace_root"
+workspace=$(mktemp -d "$workspace_root/qemu-shared-run.XXXXXX")
+mkdir "$workspace/source"
+
+# Archive the exact commit object. Never copy the possibly dirty checkout.
+git -C "$repository" archive --format=tar "$base" > "$workspace/qemu-base.tar"
+tar -xf "$workspace/qemu-base.tar" -C "$workspace/source"
+
+patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$patch_file"
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$patch_file"
+patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$multi_patch_file"
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$multi_patch_file"
-cp "$root/tools/linux_x86/shared_tb/store.c" "$workspace/source/accel/tcg/idroid-shared-store.c"
-cp "$root/tools/linux_x86/shared_tb/store.h" "$workspace/source/accel/tcg/store.h"
+cp "$store_source" "$workspace/source/accel/tcg/idroid-shared-store.c"
+cp "$store_header" "$workspace/source/accel/tcg/store.h"
+
+base_tree=$(git -C "$repository" rev-parse "$base^{tree}")
+patch_sha=$(sha256sum "$patch_file" | cut -d ' ' -f 1)
+multi_patch_sha=$(sha256sum "$multi_patch_file" | cut -d ' ' -f 1)
+store_sha=$(sha256sum "$store_source" | cut -d ' ' -f 1)
+header_sha=$(sha256sum "$store_header" | cut -d ' ' -f 1)
+cat > "$workspace/manifest.txt" <<EOF
+base_commit=$base
+base_tree=$base_tree
+patch_1=qemu-10.2-shared-tb-experimental.patch
+patch_1_sha256=$patch_sha
+patch_2=qemu-10.2-shared-tb-multi.patch
+patch_2_sha256=$multi_patch_sha
+store_source_sha256=$store_sha
+store_header_sha256=$header_sha
+source_origin=git archive of pinned commit; dirty working tree ignored
+EOF
+
+if [ "$prepare_only" -eq 1 ]; then
+  printf 'Prepared source: %s/source\nManifest: %s/manifest.txt\n' "$workspace" "$workspace"
+  exit 0
+fi
+
 mkdir "$workspace/build"
 cd "$workspace/build"
 ../source/configure --target-list=aarch64-linux-user --disable-system --disable-docs \
   --disable-tools --disable-guest-agent --disable-werror --disable-rust \
-  --disable-slirp --disable-capstone --disable-plugins --extra-cflags=-O2
+  --disable-slirp --disable-capstone --disable-plugins --disable-download --extra-cflags=-O2
 ninja -j 6 qemu-aarch64
-printf 'Experimental binary: %s/build/qemu-aarch64\n' "$workspace"
+printf 'Experimental binary: %s/build/qemu-aarch64\nManifest: %s/manifest.txt\n' "$workspace" "$workspace"
