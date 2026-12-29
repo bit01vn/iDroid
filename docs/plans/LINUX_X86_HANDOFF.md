@@ -1,5 +1,19 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P2a fixed measurement window with Luna (2026-12-29)
+
+`gpt-6-luna` reviewed P2a and implemented a fixed end timestamp for all frame
+polls, including the final history fetch. Resource scans completing after that
+deadline become explicit `sample_completed_after_window` misses. Missing polls
+use a bounded reporting timestamp sentinel with no value. Three window tests
+passed, including a slow procfs scan. Root live smoke collected 26 frame samples
+in a requested two-second window: encode p50/p95 4.03/5.06 ms, receive
+3.18/3.65 ms. This is not an A/B or a full P2a acceptance. Sequence/connection
+coverage, ring-loss reporting and separating resource scans from frame polling
+remain open. An earlier ten-second inventory sample reported about 20.1 GiB
+PSS and encode p50 4.07 ms; it predates the fixed-window change and cannot be
+treated as a matched control. Full P0 build reproducibility remains unverified.
+
 ## P1b bounded action checkpoint with Terra (2026-12-29)
 
 `gpt-6.1-terra` implemented observer arming before dispatch, observation during

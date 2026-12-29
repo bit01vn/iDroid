@@ -41,6 +41,11 @@ class WebPanelMetricsSampleSource(PerformanceSampleSource):
 
     def collect_samples(self, run: str, scenario: str) -> tuple[PerformanceSample, ...]:
         now_ns = time.monotonic_ns()
+        # Failed polls have no observation timestamp. Use the nearest window
+        # edge as a reporting sentinel; missing_reason keeps it non-measurement.
+        if self._end_ns is not None:
+            now_ns = min(now_ns, self._end_ns)
+        now_ns = max(now_ns, self._start_ns)
         try:
             with urllib.request.urlopen(
                 self._metrics_url, timeout=self._timeout_seconds
@@ -134,21 +139,48 @@ def main() -> int:
     panel_samples: dict[tuple[int, str], PerformanceSample] = {}
     panel_missing: list[PerformanceSample] = []
     start_ns = time.monotonic_ns()
-    panel_source = WebPanelMetricsSampleSource(arguments.panel_url, start_ns=start_ns)
-    deadline = time.monotonic() + max(0.0, arguments.duration)
-    while True:
-        all_samples.extend(proc_source.collect_samples(arguments.run, arguments.scenario))
+    end_ns = start_ns + int(max(0.0, arguments.duration) * 1_000_000_000)
+    panel_source = WebPanelMetricsSampleSource(
+        arguments.panel_url, start_ns=start_ns, end_ns=end_ns
+    )
+    interval_seconds = max(0.1, arguments.interval)
+    while time.monotonic_ns() < end_ns:
+        resource_samples = proc_source.collect_samples(arguments.run, arguments.scenario)
+        resource_done_ns = time.monotonic_ns()
+        if resource_done_ns > end_ns:
+            # A procfs scan that straddles the deadline cannot be assigned a
+            # trustworthy in-window timestamp; retain its metrics as explicit misses.
+            all_samples.extend(
+                PerformanceSample(
+                    run=sample.run,
+                    scenario=sample.scenario,
+                    source=sample.source,
+                    monotonic_ns=end_ns,
+                    metric=sample.metric,
+                    value=None,
+                    unit=sample.unit,
+                    missing_reason="sample_completed_after_window",
+                )
+                for sample in resource_samples
+            )
+        else:
+            all_samples.extend(
+                sample for sample in resource_samples
+                if start_ns <= sample.monotonic_ns <= end_ns
+            )
+        if time.monotonic_ns() >= end_ns:
+            break
         for sample in panel_source.collect_samples(arguments.run, arguments.scenario):
             if sample.value is not None:
                 panel_samples[(sample.monotonic_ns, sample.metric)] = sample
             else:
                 panel_missing.append(sample)
-        if time.monotonic() >= deadline:
+        now_ns = time.monotonic_ns()
+        if now_ns >= end_ns:
             break
-        time.sleep(max(0.1, arguments.interval))
-    # Collect bounded panel frame metrics once at the end of the window to avoid duplicating ring entries.
-    end_ns = time.monotonic_ns()
-    panel_source._end_ns = end_ns
+        time.sleep(min(interval_seconds, max(0.0, (end_ns - now_ns) / 1_000_000_000)))
+    # The final history fetch may finish later, but only frame timestamps inside
+    # the fixed run window are accepted by the source.
     for sample in panel_source.collect_samples(arguments.run, arguments.scenario):
         if sample.value is not None:
             panel_samples[(sample.monotonic_ns, sample.metric)] = sample

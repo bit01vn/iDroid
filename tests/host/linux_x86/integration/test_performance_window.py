@@ -2,10 +2,15 @@
 """The panel's bounded history must not leak earlier frames into a run."""
 import io
 import json
+from pathlib import Path
+import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
+from scripts import measure_linux_x86
 from scripts.measure_linux_x86 import WebPanelMetricsSampleSource
+from tools.linux_x86.domain.value_objects.performance_sample import PerformanceSample
 
 
 class PerformanceWindowTest(unittest.TestCase):
@@ -31,6 +36,45 @@ class PerformanceWindowTest(unittest.TestCase):
                                                  end_ns=3_000_000).collect_samples("run", "swipe")
         intervals = [sample.value for sample in samples if sample.metric == "frame_interval_ms"]
         self.assertEqual(intervals, [1.0])
+
+    def test_main_uses_fixed_deadline_after_procfs_overrun(self):
+        start_ns = 100
+        deadline_ns = start_ns + 1_000_000_000
+        clock = [start_ns]
+
+        class SlowProcSource:
+            def collect_samples(self, run, scenario):
+                clock[0] = deadline_ns + 10
+                return (PerformanceSample(
+                    run=run, scenario=scenario, source="procfs", monotonic_ns=start_ns,
+                    metric="process_count", value=4, unit="count",
+                ),)
+
+        class FixedPanelSource:
+            last_bounds = None
+
+            def __init__(self, panel_url, start_ns, end_ns):
+                type(self).last_bounds = (start_ns, end_ns)
+
+            def collect_samples(self, run, scenario):
+                return ()
+
+        with tempfile.TemporaryDirectory() as output_dir, \
+             patch.object(sys, "argv", ["measure_linux_x86.py", "--run", "bounded",
+                                         "--duration", "1", "--out-dir", output_dir]), \
+             patch.object(measure_linux_x86, "LinuxProcessSampleSource", SlowProcSource), \
+             patch.object(measure_linux_x86, "WebPanelMetricsSampleSource", FixedPanelSource), \
+             patch.object(measure_linux_x86.time, "monotonic_ns", side_effect=lambda: clock[0]):
+            self.assertEqual(measure_linux_x86.main(), 0)
+            samples = [json.loads(line) for line in
+                       (Path(output_dir) / "bounded" / "samples.jsonl").read_text().splitlines()]
+
+        self.assertEqual(FixedPanelSource.last_bounds, (start_ns, deadline_ns))
+        self.assertEqual(len(samples), 1)
+        self.assertIsNone(samples[0]["value"])
+        self.assertEqual(samples[0]["missing_reason"], "sample_completed_after_window")
+        # The deadline is a synthetic timestamp sentinel for this explicit miss.
+        self.assertEqual(samples[0]["monotonic_ns"], deadline_ns)
 
 
 if __name__ == "__main__":
