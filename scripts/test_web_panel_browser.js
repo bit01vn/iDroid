@@ -8,6 +8,8 @@ const vm = require("node:vm");
 async function main() {
   const html = fs.readFileSync(path.join(__dirname, "../docker/idroid_web_panel/page.html"), "utf8");
   const handlers = new Map();
+  const windowHandlers = new Map();
+  const documentHandlers = new Map();
   const controls = [];
   const screen = {
     addEventListener: (name, callback) => handlers.set(name, callback),
@@ -16,7 +18,9 @@ async function main() {
   };
   const context = vm.createContext({
     AbortController, clearTimeout: () => {},
-    document: {getElementById: id => id === "screen" ? screen : {style: {}}},
+    window: {addEventListener: (name, callback) => windowHandlers.set(name, callback)},
+    document: {addEventListener: (name, callback) => documentHandlers.set(name, callback),
+      getElementById: id => id === "screen" ? screen : {style: {}}},
     setTimeout: () => {},
     fetch: async (route, options) => {
       if (options?.method === 'POST') controls.push([route, JSON.parse(options.body)]);
@@ -41,6 +45,13 @@ async function main() {
     ["/api/swipe", {x0: .82, y0: .81, x1: .18, y1: .81, duration: .6}],
     ["/api/swipe", {x0: .18, y0: .81, x1: .82, y1: .81, duration: .6}],
   ]);
+  handlers.get("pointerdown")(event(3));
+  handlers.get("pointermove")({...event(3), clientX: 75});
+  windowHandlers.get("blur")();
+  for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(controls.slice(5).map(([, body]) => body.phase), [0, 1, 3],
+    `blur must cancel the active pointer after its latest move: ${JSON.stringify(controls.slice(5))}`);
+  assert.equal(controls[7][1].x, .75, "blur cancel must use the last real coordinate");
   console.log("WEB_PANEL_POINTER_OWNERSHIP_OK");
 }
 

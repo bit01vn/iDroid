@@ -1,5 +1,21 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Current-HEAD review: browser regressions and experimental TB risk
+
+At review of `491ad187`, the browser and recovery Node harnesses failed on
+the current focus-cancellation listeners. Luna corrected their window/document
+event mocks and added actual blur cancellation/last-coordinate ordering
+assertions. Root reran all six browser/recovery/input/peripheral/location/
+network suites successfully. No product behavior was changed by this fix.
+
+Terra's review identified an experimental multi-TB store lifetime risk:
+PR_SET_NAME can close/reopen a global app store while translation threads use
+it; introducing a new lock alone also needs fork-order proof. Mapping cache
+invalidation and persistent image identity need additional tests. Host inspection
+confirmed the active session uses private TB 128 MiB with shared TB disabled;
+it was not restarted or changed. A conservative runtime-switching mitigation
+is being implemented; prior successful boots do not prove these race cases.
+
 ## `CF_PCREL` user-mode & per-app `PR_SET_NAME` routing for `shared-tb-multi` (2026-12-30)
 
 - **Implementation:**
