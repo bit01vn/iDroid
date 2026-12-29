@@ -6,9 +6,10 @@ Thiết kế và tiêu chí nghiệm thu: [qemu-shared-translation-cache.md](qem
 
 - **Lookup trước dịch đã export & tối ưu ánh xạ trang (2026-12-29):**
   - Đã export patch đầy đủ ra `tools/linux_x86/patches/qemu-10.2-shared-tb-experimental.patch`.
-  - Bổ sung `idroid_map_lock` (thread-safe) và cache ánh xạ theo trang `idroid_mapped_pages` trong `idroid-shared-tb.c` để nhiều TB trên cùng một trang 4 KiB của store dùng chung một `mmap` / VMA, đồng thời kiểm tra biên trang trước khi đọc payload.
-  - Mở rộng `idroid_guest_subset` cho các opcode A64 số nguyên, `ADR`/`ADRP`, logic (imm & shifted reg), bitfield, extract, `CSEL`/`CSINC`/`CSINV`/`CSNEG`, `MADD`/`MSUB`/`MUL` và `ADD`/`SUB` (imm & reg), tăng kích thước block tối đa lên 128 byte, giữ fallback cho nhánh có điều kiện.
-  - Đã chạy lại `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` và `shared_tb_store_test.c` — tất cả đều qua.
+  - Bổ sung `idroid_map_lock` (thread-safe) và bảng băm ánh xạ trang O(1) (`idroid_page_hash` / `idroid_mapped_pages`) trong `idroid-shared-tb.c` để nhiều TB trên cùng một trang 4 KiB của store dùng chung một `mmap` / VMA, đồng thời kiểm tra biên trang trước khi đọc payload.
+  - Mở rộng `tcg/tcg.c` (`idroid_tcg_cacheable`) cho các op thuần thanh ghi/ALU (`mul`, `movcond`, `setcond`, `extract`, `deposit`, `bswap`, `clz`/`ctz`...) và `qemu_ld`/`qemu_st` khi `guest_base` dùng `%gs` (portable, kiểm tra tại `tcg-target.c.inc`).
+  - Mở rộng `idroid_guest_subset` lên 128 byte, hỗ trợ thêm `ADR`/`ADRP`, `CSEL`/`CSINC`/`CSINV`/`CSNEG`, `MADD`/`MSUB`/`MUL`, `LDR`/`STR`/`LDP`/`STP` (int), `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, giữ fallback cho `B.cond`.
+  - Đã chạy lại `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` và `shared_tb_store_test.c` (đều qua); trên workload ARM64 biên dịch thật (`gcc -O2 -static`), số block prehit tăng từ 116 lên 217/217 với kết quả đúng.
 
 - **Lookup trước dịch, chưa export:** hai exec QEMU độc lập chạy cùng fixture
   ARM64: lần đầu dịch 13 block và ghi 11 record; lần hai dịch 2 và có 11

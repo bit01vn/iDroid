@@ -83,10 +83,10 @@ index 7c20d9d..9bb9032 100644
  
 diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
 new file mode 100644
-index 0000000..50902b0
+index 0000000..f7645ad
 --- /dev/null
 +++ b/accel/tcg/idroid-shared-tb.c
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,363 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "qemu/osdep.h"
 +#include "qemu/target-info.h"
@@ -136,16 +136,39 @@ index 0000000..50902b0
 +    off_t page;
 +    void *addr;
 +};
-+static struct IdroidMappedPage idroid_mapped_pages[4096];
++#define IDROID_MAX_MAPPED_PAGES 4096u
++#define IDROID_PAGE_HASH_SIZE 8192u
++static struct IdroidMappedPage idroid_mapped_pages[IDROID_MAX_MAPPED_PAGES];
++static int32_t idroid_page_hash[IDROID_PAGE_HASH_SIZE];
++
++static unsigned idroid_page_hash_index(off_t page)
++{
++    uint64_t x = (uint64_t)page >> 12;
++    x ^= x >> 33;
++    x *= 0xff51afd7ed558ccduLL;
++    x ^= x >> 33;
++    return (unsigned)(x & (IDROID_PAGE_HASH_SIZE - 1));
++}
++
++static void idroid_page_hash_reset(void)
++{
++    memset(idroid_page_hash, -1, sizeof idroid_page_hash);
++}
 +
 +static void *idroid_map_store_page_locked(off_t page)
 +{
-+    for (unsigned i = 0; i < idroid_external_count; i++) {
-+        if (idroid_mapped_pages[i].page == page) {
-+            return idroid_mapped_pages[i].addr;
++    unsigned idx = idroid_page_hash_index(page);
++    for (unsigned probe = 0; probe < IDROID_PAGE_HASH_SIZE; probe++) {
++        int32_t slot = idroid_page_hash[idx];
++        if (slot < 0) {
++            break;
 +        }
++        if (idroid_mapped_pages[slot].page == page) {
++            return idroid_mapped_pages[slot].addr;
++        }
++        idx = (idx + 1) & (IDROID_PAGE_HASH_SIZE - 1);
 +    }
-+    if (idroid_external_count >= 4096) {
++    if (idroid_external_count >= IDROID_MAX_MAPPED_PAGES) {
 +        return NULL;
 +    }
 +    void *address = (unsigned char *)idroid_external_base + idroid_external_count * 4096u;
@@ -157,9 +180,11 @@ index 0000000..50902b0
 +        }
 +        return NULL;
 +    }
-+    idroid_mapped_pages[idroid_external_count].page = page;
-+    idroid_mapped_pages[idroid_external_count].addr = external;
-+    __atomic_store_n(&idroid_external_count, idroid_external_count + 1, __ATOMIC_RELEASE);
++    uint32_t slot = idroid_external_count;
++    idroid_mapped_pages[slot].page = page;
++    idroid_mapped_pages[slot].addr = external;
++    idroid_page_hash[idx] = (int32_t)slot;
++    __atomic_store_n(&idroid_external_count, slot + 1, __ATOMIC_RELEASE);
 +    return external;
 +}
 +static int idroid_find_build_id(struct dl_phdr_info *info, size_t ignored, void *opaque)
@@ -218,6 +243,7 @@ index 0000000..50902b0
 +            }
 +            if (sum) g_checksum_free(sum);
 +            if (idroid_identity_ok) {
++                idroid_page_hash_reset();
 +                idroid_external_base = mmap(NULL, 4096u * 4096u, PROT_NONE,
 +                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 +                if (idroid_external_base == MAP_FAILED) {
@@ -245,6 +271,10 @@ index 0000000..50902b0
 +            (op & 0x1f000000u) != 0x1b000000u && /* Data-processing (3 source) */
 +            (op & 0x0f000000u) != 0x0a000000u && /* Logical (shifted reg) */
 +            (op & 0x0f000000u) != 0x0b000000u && /* ADD/SUB (shifted/ext reg) */
++            (op & 0x3f000000u) != 0x39000000u && /* LDR/STR (unsigned imm, int) */
++            (op & 0x3e000000u) != 0x28000000u && /* LDP/STP (int) */
++            (op & 0x7e000000u) != 0x34000000u && /* CBZ / CBNZ */
++            (op & 0x7e000000u) != 0x36000000u && /* TBZ / TBNZ */
 +            (op & 0x7c000000u) != 0x14000000u && /* B / BL */
 +            op != 0xd503201fu) {                 /* NOP */
 +            return false;
@@ -367,6 +397,7 @@ index 0000000..50902b0
 +    unsigned count = __atomic_load_n(&idroid_external_count, __ATOMIC_RELAXED);
 +    if (count && mmap(idroid_external_base, 4096u * 4096u, PROT_NONE,
 +                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) abort();
++    idroid_page_hash_reset();
 +    __atomic_store_n(&idroid_external_count, 0, __ATOMIC_RELEASE);
 +    pthread_mutex_unlock(&idroid_map_lock);
 +    for (unsigned i = 0; i < idroid_page_count; i++) {
@@ -951,7 +982,7 @@ index 33a136b..d5b857c 100644
       * We must construct the final result in a temp, lest the output
       * overlaps the input table.  For TBL, begin with zero; for TBX,
 diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
-index ee27266..4a6dcfe 100644
+index ee27266..01300fd 100644
 --- a/tcg/i386/tcg-target.c.inc
 +++ b/tcg/i386/tcg-target.c.inc
 @@ -1938,6 +1938,9 @@ static const TCGOutOpMovcond outop_movcond = {
@@ -964,7 +995,19 @@ index ee27266..4a6dcfe 100644
      intptr_t disp = tcg_pcrel_diff(s, dest) - 5;
  
      if (disp == (int32_t)disp) {
-@@ -2627,16 +2630,6 @@ static const TCGOutOpQemuLdSt2 outop_qemu_st2 = {
+@@ -2174,6 +2177,11 @@ static TCGLabelQemuLdst *prepare_host_addr(TCGContext *s, HostAddress *h,
+         h->seg = 0;
+     } else {
+         *h = x86_guest_base;
++#ifdef CONFIG_USER_ONLY
++        if (x86_guest_base.ofs != 0 || x86_guest_base.index != 0) {
++            idroid_tcg_cacheable = false;
++        }
++#endif
+     }
+     h->base = addr;
+     h->aa = atom_and_align_for_opc(s, opc, MO_ATOM_IFALIGN, s_bits == MO_128);
+@@ -2627,16 +2635,6 @@ static const TCGOutOpQemuLdSt2 outop_qemu_st2 = {
      .out = tgen_qemu_st2,
  };
  
@@ -981,7 +1024,7 @@ index ee27266..4a6dcfe 100644
  
  static void tcg_out_goto_tb(TCGContext *s, int which)
  {
-@@ -4765,6 +4758,19 @@ static const int tcg_target_callee_save_regs[] = {
+@@ -4765,6 +4763,19 @@ static const int tcg_target_callee_save_regs[] = {
        + TCG_TARGET_STACK_ALIGN - 1) \
       & ~(TCG_TARGET_STACK_ALIGN - 1))
  
@@ -1001,7 +1044,7 @@ index ee27266..4a6dcfe 100644
  /* Generate global QEMU prologue and epilogue code */
  static void tcg_target_qemu_prologue(TCGContext *s)
  {
-@@ -4822,15 +4828,24 @@ static void tcg_target_qemu_prologue(TCGContext *s)
+@@ -4822,15 +4833,24 @@ static void tcg_target_qemu_prologue(TCGContext *s)
      /* TB epilogue */
      tb_ret_addr = tcg_splitwx_to_rx(s->code_ptr);
  
@@ -1149,7 +1192,7 @@ index ab7b409..1a400a0 100644
      if (tb == NULL) {
          tcg_debug_assert(idx == 0);
 diff --git a/tcg/tcg.c b/tcg/tcg.c
-index fbf09f5..18290f5 100644
+index fbf09f5..592f431 100644
 --- a/tcg/tcg.c
 +++ b/tcg/tcg.c
 @@ -23,6 +23,9 @@
@@ -1184,7 +1227,7 @@ index fbf09f5..18290f5 100644
      return temp_tcgv_ptr(tcg_constant_internal(TCG_TYPE_PTR, val));
  }
  
-@@ -6943,7 +6954,37 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
+@@ -6943,7 +6954,48 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
      s->carry_live = false;
      QTAILQ_FOREACH(op, &s->ops, link) {
          TCGOpcode opc = op->opc;
@@ -1204,6 +1247,17 @@ index fbf09f5..18290f5 100644
 +            case INDEX_op_sub: case INDEX_op_and: case INDEX_op_or:
 +            case INDEX_op_xor: case INDEX_op_shl: case INDEX_op_shr:
 +            case INDEX_op_sar: case INDEX_op_insn_start: case INDEX_op_exit_tb:
++            case INDEX_op_extrl_i64_i32: case INDEX_op_extrh_i64_i32:
++            case INDEX_op_ext_i32_i64: case INDEX_op_extu_i32_i64:
++            case INDEX_op_mul: case INDEX_op_movcond: case INDEX_op_setcond:
++            case INDEX_op_neg: case INDEX_op_not:
++            case INDEX_op_rotr: case INDEX_op_rotl:
++            case INDEX_op_bswap16: case INDEX_op_bswap32: case INDEX_op_bswap64:
++            case INDEX_op_deposit: case INDEX_op_extract: case INDEX_op_sextract:
++            case INDEX_op_andc: case INDEX_op_orc: case INDEX_op_eqv:
++            case INDEX_op_nand: case INDEX_op_nor:
++            case INDEX_op_clz: case INDEX_op_ctz:
++            case INDEX_op_qemu_ld: case INDEX_op_qemu_st:
 +                break;
 +            default:
 +                idroid_tcg_cacheable = false;
@@ -1223,7 +1277,7 @@ index fbf09f5..18290f5 100644
          switch (opc) {
          case INDEX_op_extrl_i64_i32:
              assert(TCG_TARGET_REG_BITS == 64);
-@@ -7044,6 +7085,9 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
+@@ -7044,6 +7096,9 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
          return i;
      }
      i = tcg_out_pool_finalize(s);
