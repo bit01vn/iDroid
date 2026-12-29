@@ -86,6 +86,7 @@ Thiết kế và tiêu chí nghiệm thu: [qemu-shared-translation-cache.md](qem
     - Trong `idroid-shared-tb.c`: nâng `IDROID_MAX_MAPPED_PAGES = 131072` (512 MiB), `IDROID_PAGE_HASH_SIZE = 262144`, `IdroidPreKey.guest[256]`, `tb->size <= 256`. `precache_test` + `shared_test` đều pass.
     - Trong `linux_session.py`: lưu bền vững `shared_tb.pool` tại `work/linux-x86/cache/shared_tb.pool` nếu thư mục tồn tại (`test_session_lifecycle.py` pass 27/27). Thử nghiệm `setarch x86_64 -R` gây `signal 11` ở `launchd` do đổi mmap layout nên đã gỡ bỏ.
     - **Đo thực tế (`ipad-real-benchmark-v7.json`, `185s`):** `work/linux-x86/cache/shared_tb.pool` đạt **62 MiB** cuối lượt (map ở **153–155/158** tiến trình), **PSS = 19.197,0–19.500,6 MiB**, **VRAM = 677–807 MiB**, `first_change_p50 = 1344,0 ms`, `settle_p50 = 1738,5 ms`. Đã tắt sạch (`Session: STOPPED`).
+    - **Test warm boot & mở 2 app (`2026-12-29`):** tái sử dụng `work/linux-x86/cache/shared_tb.pool` (tăng từ **62 MiB** lên **74,3 MiB**, map ở **150–152/159** tiến trình), **PSS = 18.919,8–19.421,7 MiB**, **VRAM = 679–743 MiB**; `open_settings` `615,8 ms`, `open_files` `4883,9 ms` / `settle 5347,7 ms` (widget đồng hồ đang load xong trên Home). Đã tắt sạch (`Session: STOPPED`).
   - Đã chạy lại `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` và `shared_tb_store_test.c` (đều qua); trên workload ARM64 biên dịch thật (`gcc -O2 -static`), số block prehit tăng từ 116 lên 217/217 với kết quả đúng.
 
 - **Lookup trước dịch, chưa export:** hai exec QEMU độc lập chạy cùng fixture
