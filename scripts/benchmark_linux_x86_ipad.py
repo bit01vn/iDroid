@@ -73,7 +73,7 @@ def measure_transition(base_url: str, action_fn, window_s: float = 4.0) -> dict:
             last_change_ms = now_ms
             changed_samples += 1
             prev_img = cur
-        time.sleep(0.05)
+        time.sleep(0.025)
 
     end_status = api_get_json(base_url, "/api/status")
     end_frames = end_status.get("frames", 0)
@@ -178,38 +178,79 @@ def collect_process_resources(state_dir: Path) -> dict:
     }
 
 
+def percentile(values: list[float], p: float) -> float | None:
+    if not values:
+        return None
+    s = sorted(values)
+    idx = min(len(s) - 1, max(0, int(round((p / 100.0) * (len(s) - 1)))))
+    return round(s[idx], 1)
+
+
+def summarize_swipes(swipes: list[dict]) -> dict:
+    firsts = [s["first_change_ms"] for s in swipes if s["first_change_ms"] is not None]
+    settles = [s["settle_ms"] for s in swipes if s["settle_ms"] is not None]
+    deltas = [s["server_frames_delta"] for s in swipes]
+    return {
+        "count": len(swipes),
+        "changed_count": len(firsts),
+        "first_change_p50_ms": percentile(firsts, 50),
+        "first_change_p95_ms": percentile(firsts, 95),
+        "settle_p50_ms": percentile(settles, 50),
+        "settle_p95_ms": percentile(settles, 95),
+        "avg_server_frames_delta": round(sum(deltas) / len(deltas), 2) if deltas else 0.0,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--panel-url", default="http://127.0.0.1:8080")
     parser.add_argument("--state-dir", type=Path, default=Path("/tmp/idroid-x86-session"))
+    parser.add_argument("--swipes", type=int, default=6)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
     base = args.panel_url.rstrip("/")
     resources_idle = collect_process_resources(args.state_dir)
 
-    swipe_left = measure_transition(
-        base,
-        lambda: api_post(base, "/api/swipe", {"x0": 0.82, "y0": 0.81, "x1": 0.18, "y1": 0.81, "duration": 0.45}),
-        window_s=3.0,
-    )
-    swipe_right = measure_transition(
-        base,
-        lambda: api_post(base, "/api/swipe", {"x0": 0.18, "y0": 0.81, "x1": 0.82, "y1": 0.81, "duration": 0.45}),
-        window_s=3.0,
-    )
-    # Tap Settings ("Cài đặt") at (0.59, 0.75) on iPad Home
+    # Open Settings ("Cài đặt") first while guaranteed on Home page 1.
     open_settings = measure_transition(
         base,
         lambda: api_tap(base, 0.59, 0.75),
-        window_s=5.0,
+        window_s=4.0,
     )
+    # Press Home key to return to Home page 1 before swiping.
+    try:
+        api_post(base, "/api/key", {"name": "home"})
+        time.sleep(1.5)
+    except Exception:
+        pass
+
+    swipes = []
+    for i in range(args.swipes):
+        to_page2 = (i % 2 == 0)
+        res = measure_transition(
+            base,
+            lambda to_p2=to_page2: api_post(
+                base,
+                "/api/swipe",
+                {
+                    "x0": 0.82 if to_p2 else 0.18,
+                    "y0": 0.81,
+                    "x1": 0.18 if to_p2 else 0.82,
+                    "y1": 0.81,
+                    "duration": 0.45,
+                },
+            ),
+            window_s=2.5,
+        )
+        swipes.append(res)
+
     resources_active = collect_process_resources(args.state_dir)
 
     report = {
-        "swipe_left_home": swipe_left,
-        "swipe_right_home": swipe_right,
         "open_settings_app": open_settings,
+        "swipes_summary": summarize_swipes(swipes),
+        "swipes": swipes,
         "resources_idle": resources_idle,
         "resources_active": resources_active,
     }
