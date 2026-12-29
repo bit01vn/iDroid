@@ -20,6 +20,11 @@ Thiết kế và tiêu chí nghiệm thu: [qemu-shared-translation-cache.md](qem
     - Nâng `SHARED_TB_MAX_RECORDS = 65536`, `SHARED_TB_INDEX_SIZE = 131072` trong `store.h`, và `IDROID_MAX_MAPPED_PAGES = 16384` (64 MiB), `IDROID_PAGE_HASH_SIZE = 32768` trong `idroid-shared-tb.c`.
     - Sửa `scripts/idroid-x86` để khi bật `IDROID_SESSION_SHARED_TB=1` (và chưa đặt `IDROID_QEMU_AARCH64`) thì tự động chọn `build/host-kernel-tools/qemu-shared-build/qemu-aarch64`.
     - Kiểm chứng khởi động bằng lệnh đơn `IDROID_SESSION_SHARED_TB=1 scripts/idroid-x86 session start --root /home/bit01/idroid-ipad/root --gpu`: hơn 120 tiến trình iPadOS chạy trên `qemu-shared-build/qemu-aarch64` với 4–7 mapping `shared_tb.pool` mỗi tiến trình (18 MiB trong 60s đầu), sau đó đã tắt sạch (`Session: STOPPED`).
+  - **Đo tài nguyên & chuyển cảnh thực tế (`scripts/benchmark_linux_x86_ipad.py`, `2026-12-29`):**
+    - Trên phiên iPadOS GPU NVIDIA chạy thật (`1488×2266`, `IDROID_SESSION_SHARED_TB=1`, `-tb-size 128`), số liệu đo từ `/proc/<pid>/smaps_rollup` và `nvidia-smi`:
+      - **Idle tại Home:** `154` tiến trình / `2.352` luồng; tổng **PSS = 18.688,2 MiB (~18,25 GiB)** (`qemu+guest` 18.132,4 MiB, `gpu-host` 503,2 MiB, `panel` 52,6 MiB), RSS 45.067,8 MiB, `Shared_Clean` 20.572,8 MiB, `Shared_Dirty` 6.833,7 MiB, **VRAM = 615 MiB**, Swap 0 MiB; `shared_tb.pool` **30,5 MiB** được map ở **150/154** tiến trình.
+      - **Active:** `160` tiến trình / `2.432` luồng; tổng **PSS = 19.457,3 MiB (~19,00 GiB)**, **VRAM = 615 MiB**, `shared_tb.pool` map ở **153/160** tiến trình.
+      - **Chuyển cảnh vuốt Home:** `swipe_right_home` ghi nhận `first_change_ms = 466,0 ms`, `settle_ms = 466,0 ms`, `server_frames_delta = 6`. Đã tắt sạch phiên (`Session: STOPPED`).
   - Đã chạy lại `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` và `shared_tb_store_test.c` (đều qua); trên workload ARM64 biên dịch thật (`gcc -O2 -static`), số block prehit tăng từ 116 lên 217/217 với kết quả đúng.
 
 - **Lookup trước dịch, chưa export:** hai exec QEMU độc lập chạy cùng fixture
