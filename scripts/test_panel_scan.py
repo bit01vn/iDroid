@@ -17,6 +17,7 @@ class PanelScanTest(unittest.TestCase):
         end = source.index("// Warm backboardd", start)
         harness = r"""// SPDX-License-Identifier: GPL-3.0-or-later
 #include <arm_neon.h>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -27,6 +28,7 @@ struct Picture {
   uint32_t width, height;
   uint64_t bytes_per_row;
   bool rgba16f;
+  bool bgr10xr = false;
 };
 static std::vector<uint8_t> pixels(64);
 static uint32_t frame_width = 16, frame_height = 1;

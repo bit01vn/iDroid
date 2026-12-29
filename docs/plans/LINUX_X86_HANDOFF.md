@@ -1,5 +1,26 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Clean QEMU replay and canonical host test comparison (2026-12-29)
+
+An isolated QEMU v10.2.0 base plus eight tracked normal patches configured and
+built successfully under `build/p0-provenance/`; source content for the 11
+patched files, effective compiler flags and main configs match the canonical
+source/build. Exact pinned dependencies were recorded, without modifying the
+canonical source/runtime. The fresh executable SHA-256 is
+`a0f0b37a81ffa3eea6e78f41086cab9c434544816493b3677d1e5cba85a469c2`.
+QEMU loaded sections differ across source/build roots, so this proves clean
+replay and comparable tested behavior, not byte-identical runtime reproduction.
+
+Host-permission translation runs compared the actual canonical QEMU against
+the isolated build. SIGSYS (three contexts), process_vm_rw, DCZ, mremap alias,
+panel scan, table lookup, indirect dispatch and four cacheline cases passed
+on both. Three known failures remain on both: two shared-clone variants and
+private-thread file-table isolation. Suite exit remains nonzero. The panel
+scan generated fixture was corrected to include `<array>` and the current
+Picture `bgr10xr` field; no product code was changed. Logs are
+`build/p0-provenance/qemu-translation-tests-canonical.log` and
+`qemu-translation-tests-isolated-host.log`. The deployed binary was retained.
+
 ## Completed schema 4 Home functional screen (2026-12-29)
 
 The background run completed after the earlier credit interruption. Its report
