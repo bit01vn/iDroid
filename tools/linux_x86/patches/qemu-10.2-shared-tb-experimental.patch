@@ -83,10 +83,10 @@ index 7c20d9d..9bb9032 100644
  
 diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
 new file mode 100644
-index 0000000..0c0b66d
+index 0000000..0e8d121
 --- /dev/null
 +++ b/accel/tcg/idroid-shared-tb.c
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,409 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "qemu/osdep.h"
 +#include "qemu/target-info.h"
@@ -144,8 +144,12 @@ index 0000000..0c0b66d
 +static uint64_t idroid_stat_prepublish;
 +static uint64_t idroid_stat_translate;
 +
-+static void __attribute__((destructor)) idroid_shared_summary(void)
++void idroid_shared_summary(void)
 +{
++    static int printed;
++    if (__atomic_exchange_n(&printed, 1, __ATOMIC_ACQ_REL)) {
++        return;
++    }
 +    if (!idroid_shared_trace) {
 +        return;
 +    }
@@ -720,10 +724,10 @@ index fba4e9d..c4d8b6d 100644
          return existing_tb;
 diff --git a/include/exec/idroid-shared-tb.h b/include/exec/idroid-shared-tb.h
 new file mode 100644
-index 0000000..332f097
+index 0000000..5099e24
 --- /dev/null
 +++ b/include/exec/idroid-shared-tb.h
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,20 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#ifndef IDROID_SHARED_TB_H
 +#define IDROID_SHARED_TB_H
@@ -740,9 +744,28 @@ index 0000000..332f097
 +void idroid_pre_record(TCGTBCPUState state, TranslationBlock *tb, void *guest,
 +                       void *generated, int code_size, int search_size);
 +void idroid_note_translate(uint64_t pc);
++void idroid_shared_summary(void);
 +bool idroid_share_tb(TCGTBCPUState state, TranslationBlock *tb,
 +                     void *guest_code, void *generated, size_t total);
 +#endif
+diff --git a/linux-user/exit.c b/linux-user/exit.c
+index 1ff8fe4..961e618 100644
+--- a/linux-user/exit.c
++++ b/linux-user/exit.c
+@@ -22,6 +22,7 @@
+ #include "qemu.h"
+ #include "user-internals.h"
+ #include "qemu/plugin.h"
++#include "exec/idroid-shared-tb.h"
+ 
+ #ifdef CONFIG_GCOV
+ extern void __gcov_dump(void);
+@@ -35,4 +36,5 @@ void preexit_cleanup(CPUArchState *env, int code)
+         gdb_exit(code);
+         qemu_plugin_user_exit();
+         perf_exit();
++        idroid_shared_summary();
+ }
 diff --git a/linux-user/mmap.c b/linux-user/mmap.c
 index 423c778..745bc65 100644
 --- a/linux-user/mmap.c
