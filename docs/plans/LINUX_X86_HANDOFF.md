@@ -1,5 +1,38 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P4 slow-client MJPEG non-blocking verification (2026-12-29)
+
+Audited `docker/idroid_web_panel/panel_bridge.py` and `docker/web-panel.py`:
+`PanelBridge._loop` already retains only the latest pending frame in
+`self._pending_frame`, and `/stream.mjpg` copies `bridge.jpeg` under
+`bridge.cond` before writing outside the lock with a 5 s socket timeout.
+Added `test_mjpeg_slow_client_does_not_stall_fast_client` to
+`scripts/test_web_panel_bridge.py` verifying that a stalled `/stream.mjpg`
+consumer does not block a concurrent fast `/stream.mjpg` consumer and that
+both handler threads exit cleanly on close. `test_web_panel_bridge.py`
+passed 17/17 and `test_web_panel.py` passed 8/8. Combined with bounded
+WebSocket pointer move cadence (`54993611`), offline P4 web-input and
+slow-client panel protections are tested; live matched AB/BA boot runs
+remain open while the guest session is stopped.
+
+## P3 readiness gate, manifest validator, and CLI runner (2026-12-29)
+
+Added `tools/linux_x86/application/use_cases/validate_p3_readiness.py`
+(`validate_readiness` enforcing 30 s CPU stability and scene margin;
+`validate_paired_manifests` verifying matched `cohort`, `guest`, `display`,
+`control`, and `runtime` fields except the declared `independent_variable`)
+and `scripts/compare_linux_x86_p3.py` (CLI adapter loading paired boot
+directories `manifest.json`, `trials.jsonl`, `coverage.json`, and
+`samples.jsonl`, running `ComparePairedBootRuns`, and writing JSON/Markdown
+reports). Offline suites passed: `tests/host/linux_x86/unit/application`
+(23/23), `tests/host/linux_x86/unit/domain` (16/16),
+`test_compare_linux_x86_p3.py` (2/2), `test_measure_panel_swipes.py` (16/16),
+`test_benchmark_linux_x86_ipad.py` (7/7), `test_process_identity.py` (6/6),
+`test_scene_recognition.py` (5/5), `test_capture_linux_x86_control.py` (5/5),
+`test_performance_window.py` (3/3), and `test_linux_process_sample_source.py`
+(3/3). Live AB/BA boot execution and physical input-to-glass camera
+validation remain open (host guest session is `STOPPED`).
+
 ## P3 nearest-rank p99 and paired AB/BA boot comparison (2026-12-29)
 
 Extended `MetricSummary` (`tools/linux_x86/domain/value_objects/metric_summary.py`)

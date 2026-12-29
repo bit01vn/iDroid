@@ -414,6 +414,66 @@ class PanelBridgeIntegration(unittest.TestCase):
         time.sleep(0.05)
         self.assertEqual(self.bridge.frames, 0)
 
+    def test_mjpeg_slow_client_does_not_stall_fast_client(self):
+        """A paused /stream.mjpg client must not stall a concurrent fast client or leak handlers."""
+        original = self.server.RequestHandlerClass
+        finished_lock = threading.Lock()
+        finished_count = 0
+        all_finished = threading.Event()
+
+        class ObservedHandler(original):
+            def finish(self):
+                nonlocal finished_count
+                try:
+                    super().finish()
+                finally:
+                    with finished_lock:
+                        finished_count += 1
+                        if finished_count >= 2:
+                            all_finished.set()
+
+        self.server.RequestHandlerClass = ObservedHandler
+        slow_conn = socket.create_connection(self.server.server_address, timeout=3)
+        fast_conn = http.client.HTTPConnection(*self.server.server_address, timeout=4)
+        fast_resp = None
+
+        def read_image(response):
+            self.assertEqual(response.readline(), b"--frame\r\n")
+            self.assertEqual(response.readline(), b"Content-Type: image/jpeg\r\n")
+            length = int(response.readline().split(b":")[1])
+            self.assertEqual(response.readline(), b"\r\n")
+            image = Image.open(io.BytesIO(response.read(length)))
+            self.assertEqual(response.read(2), b"\r\n")
+            return image
+
+        try:
+            slow_conn.sendall(b"GET /stream.mjpg HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            self.assertIn(b"200", slow_conn.recv(1024))
+
+            fast_conn.request("GET", "/stream.mjpg")
+            fast_resp = fast_conn.getresponse()
+            self.assertEqual(fast_resp.status, 200)
+
+            colors = [
+                ((255, 0, 0, 255), 0),
+                ((0, 255, 0, 255), 1),
+                ((0, 0, 255, 255), 2),
+            ]
+            for rgba, channel in colors:
+                self.frame(self.peer, rgba)
+                pixel = read_image(fast_resp).getpixel((0, 0))
+                self.assertGreater(pixel[channel], 240)
+        finally:
+            if fast_resp is not None:
+                fast_resp.close()
+            fast_conn.close()
+            try:
+                slow_conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            slow_conn.close()
+        self.assertTrue(all_finished.wait(3), f"expected 2 stream handlers to exit, got {finished_count}")
+
 
 if __name__ == "__main__":
     unittest.main()
