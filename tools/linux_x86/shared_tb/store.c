@@ -94,7 +94,7 @@ static int open_store(SharedTbStore *store, const char *path, int packed) {
     memset(store, 0, sizeof *store);
     store->fd = -1;
     store->indexed_until = PAGE_BYTES;
-    store->record_size = packed ? 1024 : RECORD_BYTES;
+    store->record_size = packed ? 2048 : RECORD_BYTES;
     store->packed = packed;
     const unsigned char *expected_magic = packed ? packed_magic : magic;
     int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);

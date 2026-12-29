@@ -251,7 +251,14 @@ class LinuxSession:
             environment.setdefault("QEMU_TB_SIZE", str(default_translation_cache_mib()))
             state["translation_cache_mib"] = environment["QEMU_TB_SIZE"]
             if getattr(arguments, "shared_tb", False) or environment.get("IDROID_SESSION_SHARED_TB") == "1":
-                shared_tb_store = self.directory / "shared_tb.pool"
+                cache_dir = Path(os.environ["IDROID_SESSION_REPOSITORY"]) / "work/linux-x86/cache"
+                if "IDROID_QEMU_SHARED_TB_STORE" in environment:
+                    shared_tb_store = Path(environment["IDROID_QEMU_SHARED_TB_STORE"])
+                elif cache_dir.is_dir():
+                    shared_tb_store = cache_dir / "shared_tb.pool"
+                else:
+                    shared_tb_store = self.directory / "shared_tb.pool"
+                shared_tb_store.parent.mkdir(parents=True, exist_ok=True)
                 shared_tb_store.touch(exist_ok=True)
                 os.chmod(shared_tb_store, 0o700)
                 environment["IDROID_QEMU_PORTABLE_TB"] = "1"

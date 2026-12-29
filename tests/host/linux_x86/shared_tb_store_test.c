@@ -14,7 +14,7 @@
 
 int main(int argc, char **argv) {
     if (argc == 2) {
-        SharedTbStore child; off_t pos; int hit;
+        static SharedTbStore child; off_t pos; int hit;
         if (shared_tb_open(&child, argv[1]) ||
             shared_tb_intern(&child, "key", 3, "code", 4, &pos, &hit)) return 2;
         shared_tb_close(&child);
@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
     char directory[] = "/tmp/idroid-tb-test-XXXXXX", path[256];
     assert(mkdtemp(directory));
     snprintf(path, sizeof path, "%s/pool", directory);
-    SharedTbStore s;
+    static SharedTbStore s;
     assert(shared_tb_open(&s, path) == 0);
     for (int i = 0; i < 8; ++i) {
         pid_t p = fork(); assert(p >= 0);
@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 4; i++) {
         char key[2] = {(char)('a' + i), 0};
         assert(shared_tb_intern(&s, key, 1, "body", 4, &offset, &reused) == 0 && !reused);
-        assert(offset == 4096 + (off_t)i * 1024);
+        assert(offset == 4096 + (off_t)i * 2048);
         const void *payload;
         void *page = shared_tb_map_packed(&s, offset, 1, &payload);
         assert(page != MAP_FAILED && !memcmp(payload, "body", 4));

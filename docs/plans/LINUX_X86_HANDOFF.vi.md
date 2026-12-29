@@ -81,6 +81,11 @@ Thiết kế và tiêu chí nghiệm thu: [qemu-shared-translation-cache.md](qem
   - **Đo kiểm soát 6 lượt vuốt (`ipad-real-benchmark-v6.json`, `2026-12-29`):**
     - Nâng cấp `scripts/benchmark_linux_x86_ipad.py` hỗ trợ đo đa lượt (`p50`/`p95`, lấy mẫu `25 ms`).
     - Trên phiên iPadOS GPU chạy thật (`200s` sau boot, `shared_tb.pool` ấm đạt **52,0–52,1 MiB** và map ở **170–171/175** tiến trình): `4/6` lượt vuốt ghi nhận chuyển cảnh (`first_change_p50 = 1829,7 ms`, `p95 = 2410,2 ms`, lượt nhanh nhất `462,7 ms`, trung bình `5,83` frame/lượt, tối đa `17` frame ở lượt 6). Tài nguyên: `173–175` proc / `2.664–2.689` luồng, **PSS = 22.143,2–22.145,2 MiB**, **VRAM = 615–807 MiB**. Đã tắt sạch (`Session: STOPPED`).
+  - **Nâng cấp AOT JIT cache lên 512 MiB (`2048 B`/record, `256 B` guest block) & cache bền vững (`2026-12-29`):**
+    - Trong `store.h`/`store.c`: nâng `SHARED_TB_MAX_RECORDS = 262144`, `SHARED_TB_INDEX_SIZE = 524288`, `record_size = 2048` (tổng pool tối đa **512 MiB**); cập nhật `shared_tb_store_test.c` (`static SharedTbStore` để tránh tràn stack 8 MiB, `2048` stride — pass).
+    - Trong `idroid-shared-tb.c`: nâng `IDROID_MAX_MAPPED_PAGES = 131072` (512 MiB), `IDROID_PAGE_HASH_SIZE = 262144`, `IdroidPreKey.guest[256]`, `tb->size <= 256`. `precache_test` + `shared_test` đều pass.
+    - Trong `linux_session.py`: lưu bền vững `shared_tb.pool` tại `work/linux-x86/cache/shared_tb.pool` nếu thư mục tồn tại (`test_session_lifecycle.py` pass 27/27). Thử nghiệm `setarch x86_64 -R` gây `signal 11` ở `launchd` do đổi mmap layout nên đã gỡ bỏ.
+    - **Đo thực tế (`ipad-real-benchmark-v7.json`, `185s`):** `work/linux-x86/cache/shared_tb.pool` đạt **62 MiB** cuối lượt (map ở **153–155/158** tiến trình), **PSS = 19.197,0–19.500,6 MiB**, **VRAM = 677–807 MiB**, `first_change_p50 = 1344,0 ms`, `settle_p50 = 1738,5 ms`. Đã tắt sạch (`Session: STOPPED`).
   - Đã chạy lại `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` và `shared_tb_store_test.c` (đều qua); trên workload ARM64 biên dịch thật (`gcc -O2 -static`), số block prehit tăng từ 116 lên 217/217 với kết quả đúng.
 
 - **Lookup trước dịch, chưa export:** hai exec QEMU độc lập chạy cùng fixture
