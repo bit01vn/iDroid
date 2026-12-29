@@ -26,7 +26,7 @@ index c5c513f..23fe19d 100644
       * Record gdb single-step.  We should be exiting the TB by raising
       * EXCP_DEBUG, but to simplify other tests, disable chaining too.
 diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
-index 7c20d9d..09f93bf 100644
+index 7c20d9d..106fbcd 100644
 --- a/accel/tcg/cpu-exec.c
 +++ b/accel/tcg/cpu-exec.c
 @@ -18,6 +18,9 @@
@@ -45,7 +45,7 @@ index 7c20d9d..09f93bf 100644
       */
 -    last_tb = tcg_splitwx_to_rw((void *)(ret & ~TB_EXIT_MASK));
 +#ifdef CONFIG_USER_ONLY
-+    if (idroid_portable_tb) {
++    if (idroid_portable_tb && (!idroid_precache || (ret & ~TB_EXIT_MASK) == 0)) {
 +        last_tb = itb;
 +    } else
 +#endif
@@ -55,30 +55,30 @@ index 7c20d9d..09f93bf 100644
      *tb_exit = ret & TB_EXIT_MASK;
  
      trace_exec_tb_exit(last_tb, *tb_exit);
-@@ -959,6 +969,15 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
+@@ -959,6 +969,12 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
                  cpu->cflags_next_tb = -1;
              }
  
 +#ifdef CONFIG_USER_ONLY
-+            if (idroid_portable_tb) {
-+                s.cflags |= CF_NO_GOTO_TB;
-+                if (!idroid_precache) {
-+                    s.cflags |= CF_NO_GOTO_PTR;
-+                }
++            if (idroid_portable_tb && !idroid_precache) {
++                s.cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR;
 +            }
 +#endif
 +
              if (check_for_breakpoints(cpu, s.pc, &s.cflags)) {
                  break;
              }
-@@ -994,7 +1013,11 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
+@@ -994,7 +1010,14 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
              }
  #endif
              /* See if we can patch the calling TB. */
 -            if (last_tb) {
 +            if (last_tb
 +#ifdef CONFIG_USER_ONLY
-+                && !idroid_portable_tb
++                && (!idroid_portable_tb ||
++                    (idroid_precache && !(tb_cflags(last_tb) & CF_NO_GOTO_TB) &&
++                     !idroid_external_contains(last_tb->tc.ptr) &&
++                     !idroid_external_contains(tb->tc.ptr)))
 +#endif
 +            ) {
                  tb_add_jump(last_tb, tb_exit, tb);
@@ -86,10 +86,10 @@ index 7c20d9d..09f93bf 100644
  
 diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
 new file mode 100644
-index 0000000..8ded180
+index 0000000..86a8921
 --- /dev/null
 +++ b/accel/tcg/idroid-shared-tb.c
-@@ -0,0 +1,461 @@
+@@ -0,0 +1,474 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "qemu/osdep.h"
 +#include "qemu/target-info.h"
@@ -298,6 +298,7 @@ index 0000000..8ded180
 +            (op & 0x0f000000u) != 0x0a000000u && /* Logical (shifted reg) */
 +            (op & 0x0f000000u) != 0x0b000000u && /* ADD/SUB (shifted/ext reg) */
 +            (op & 0x3f000000u) != 0x39000000u && /* LDR/STR (unsigned imm, int) */
++            (op & 0x3f800000u) != 0x3d000000u && /* LDR/STR (unsigned imm, SIMD/FP) */
 +            (op & 0x3f200c00u) != 0x38000000u && /* LDUR/STUR (unscaled imm, int) */
 +            (op & 0x3f200c00u) != 0x38200800u && /* LDR/STR (reg offset, int) */
 +            (op & 0xbf000000u) != 0x18000000u && /* LDR (literal, int) */
@@ -400,6 +401,18 @@ index 0000000..8ded180
 +        if (idroid_shared_trace) fprintf(stderr, "idroid-shared-tb prehit pc=%" PRIx64 "\n", state.pc);
 +    }
 +    return true;
++}
++bool idroid_is_precache_candidate(TCGTBCPUState state, const void *guest)
++{
++    if (!idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
++        !guest || (state.pc & 4095) > 4096 - 128) {
++        return false;
++    }
++    int flags = page_get_flags(state.pc);
++    if ((flags & PAGE_WRITE_ORG) || !(flags & PAGE_READ) || !(flags & PAGE_EXEC)) {
++        return false;
++    }
++    return idroid_guest_subset(guest, 4);
 +}
 +bool idroid_preload_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
 +                       void *generated, int *code_size, int *search_size)
@@ -649,7 +662,7 @@ index 0816caf..05a1c67 100644
  
  # ldst_atomicity
 diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
-index fba4e9d..c4d8b6d 100644
+index fba4e9d..30204b5 100644
 --- a/accel/tcg/translate-all.c
 +++ b/accel/tcg/translate-all.c
 @@ -40,6 +40,11 @@
@@ -685,7 +698,7 @@ index fba4e9d..c4d8b6d 100644
              tb_flush__exclusive_or_serial();
              goto buffer_overflow;
          }
-@@ -321,8 +330,31 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+@@ -321,8 +330,35 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
  
   restart_translate:
      trace_translate_block(tb, s.pc, tb->tc.ptr);
@@ -694,8 +707,12 @@ index fba4e9d..c4d8b6d 100644
 +#ifdef CONFIG_USER_ONLY
 +    if (!qemu_loglevel_mask(CPU_LOG_TB_OUT_ASM | CPU_LOG_TB_OP | CPU_LOG_TB_OP_OPT) &&
 +        idroid_preload_tb(s, tb, host_pc, gen_code_buf, &gen_code_size, &search_size)) {
++        tb->cflags |= CF_NO_GOTO_TB;
 +        tcg_ctx->gen_tb = NULL;
 +        goto idroid_code_ready;
++    }
++    if (idroid_portable_tb && idroid_precache && idroid_is_precache_candidate(s, host_pc)) {
++        tb->cflags |= CF_NO_GOTO_TB;
 +    }
 +    idroid_tcg_cacheable = true;
 +    idroid_note_translate(s.pc);
@@ -719,7 +736,7 @@ index fba4e9d..c4d8b6d 100644
      if (unlikely(gen_code_size < 0)) {
          switch (gen_code_size) {
          case -1:
-@@ -395,13 +427,17 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+@@ -395,13 +431,17 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
          tb_unlock_pages(tb);
          goto buffer_overflow;
      }
@@ -738,7 +755,7 @@ index fba4e9d..c4d8b6d 100644
  
      if (qemu_loglevel_mask(CPU_LOG_TB_OUT_ASM) &&
          qemu_log_in_addr_range(s.pc)) {
-@@ -476,9 +512,12 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+@@ -476,9 +516,12 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
          }
      }
  
@@ -754,7 +771,7 @@ index fba4e9d..c4d8b6d 100644
  
      /* init jump list */
      qemu_spin_init(&tb->jmp_lock);
-@@ -501,6 +540,10 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+@@ -501,6 +544,10 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
       * through QHT. Otherwise rewinding happened in the TB might fail to
       * lookup itself using host PC.
       */
@@ -765,7 +782,7 @@ index fba4e9d..c4d8b6d 100644
      tcg_tb_insert(tb);
  
      /*
-@@ -533,7 +576,10 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+@@ -533,7 +580,10 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
      if (unlikely(existing_tb != tb)) {
          uintptr_t orig_aligned = (uintptr_t)gen_code_buf;
  
@@ -779,10 +796,10 @@ index fba4e9d..c4d8b6d 100644
          return existing_tb;
 diff --git a/include/exec/idroid-shared-tb.h b/include/exec/idroid-shared-tb.h
 new file mode 100644
-index 0000000..76f3919
+index 0000000..799d0a3
 --- /dev/null
 +++ b/include/exec/idroid-shared-tb.h
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,23 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#ifndef IDROID_SHARED_TB_H
 +#define IDROID_SHARED_TB_H
@@ -796,6 +813,7 @@ index 0000000..76f3919
 +void idroid_shared_tb_flush(void);
 +bool idroid_preload_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
 +                       void *generated, int *code_size, int *search_size);
++bool idroid_is_precache_candidate(TCGTBCPUState state, const void *guest);
 +void idroid_pre_record(TCGTBCPUState state, TranslationBlock *tb, void *guest,
 +                       void *generated, int code_size, int search_size);
 +void idroid_note_translate(uint64_t pc);
@@ -1122,7 +1140,7 @@ index 33a136b..d5b857c 100644
       * We must construct the final result in a temp, lest the output
       * overlaps the input table.  For TBL, begin with zero; for TBX,
 diff --git a/tcg/i386/tcg-target.c.inc b/tcg/i386/tcg-target.c.inc
-index ee27266..01300fd 100644
+index ee27266..2bf22d0 100644
 --- a/tcg/i386/tcg-target.c.inc
 +++ b/tcg/i386/tcg-target.c.inc
 @@ -1938,6 +1938,9 @@ static const TCGOutOpMovcond outop_movcond = {
@@ -1197,7 +1215,7 @@ index ee27266..01300fd 100644
 +static void tcg_out_exit_tb(TCGContext *s, uintptr_t a0)
 +{
 +#ifdef CONFIG_USER_ONLY
-+    if (idroid_portable_tb) {
++    if (idroid_portable_tb && (!idroid_precache || (s->gen_tb && (tb_cflags(s->gen_tb) & CF_NO_GOTO_TB)))) {
 +        tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_EAX, a0);
 +        idroid_out_tb_epilogue(s);
 +        return;
@@ -1350,7 +1368,7 @@ index 2181267..bc8d953 100644
  {
  #ifdef CONFIG_USER_ONLY
 diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
-index ab7b409..1a400a0 100644
+index ab7b409..7461278 100644
 --- a/tcg/tcg-op.c
 +++ b/tcg/tcg-op.c
 @@ -23,6 +23,9 @@
@@ -1368,7 +1386,7 @@ index ab7b409..1a400a0 100644
       */
      uintptr_t val = (uintptr_t)tcg_splitwx_to_rx((void *)tb) + idx;
 +#ifdef CONFIG_USER_ONLY
-+    if (idroid_portable_tb) {
++    if (idroid_portable_tb && (!idroid_precache || (tb && (tb_cflags(tb) & CF_NO_GOTO_TB)))) {
 +        val = idx;
 +    }
 +#endif
@@ -1376,7 +1394,7 @@ index ab7b409..1a400a0 100644
      if (tb == NULL) {
          tcg_debug_assert(idx == 0);
 diff --git a/tcg/tcg.c b/tcg/tcg.c
-index fbf09f5..383a70b 100644
+index fbf09f5..402059f 100644
 --- a/tcg/tcg.c
 +++ b/tcg/tcg.c
 @@ -23,6 +23,9 @@
@@ -1411,7 +1429,7 @@ index fbf09f5..383a70b 100644
      return temp_tcgv_ptr(tcg_constant_internal(TCG_TYPE_PTR, val));
  }
  
-@@ -6943,7 +6954,50 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
+@@ -6943,7 +6954,51 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
      s->carry_live = false;
      QTAILQ_FOREACH(op, &s->ops, link) {
          TCGOpcode opc = op->opc;
@@ -1444,6 +1462,7 @@ index fbf09f5..383a70b 100644
 +            case INDEX_op_nand: case INDEX_op_nor:
 +            case INDEX_op_clz: case INDEX_op_ctz:
 +            case INDEX_op_qemu_ld: case INDEX_op_qemu_st:
++            case INDEX_op_qemu_ld2: case INDEX_op_qemu_st2:
 +                break;
 +            default:
 +                idroid_tcg_cacheable = false;
@@ -1463,7 +1482,7 @@ index fbf09f5..383a70b 100644
          switch (opc) {
          case INDEX_op_extrl_i64_i32:
              assert(TCG_TARGET_REG_BITS == 64);
-@@ -7044,6 +7098,9 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
+@@ -7044,6 +7099,9 @@ int tcg_gen_code(TCGContext *s, TranslationBlock *tb, uint64_t pc_start)
          return i;
      }
      i = tcg_out_pool_finalize(s);

@@ -34,6 +34,10 @@ Thiết kế và tiêu chí nghiệm thu: [qemu-shared-translation-cache.md](qem
   - **Tối ưu đường miss của `store.c` & thêm `SDIV`/`UDIV` (`2026-12-29`):**
     - Trong `tools/linux_x86/shared_tb/store.c` (`shared_tb_find()`): kiểm tra `fstat(store->fd)` trước khi `open("/proc/self/fd/...")` + `flock(LOCK_SH)` + `close()`; nếu `st.st_size == store->indexed_until` thì trả về `ENOENT` ngay, loại bỏ hàng chục nghìn syscall `open`/`flock`/`close` trên đường miss khi boot.
     - Mở rộng `tcg/tcg.c` (`INDEX_op_divs`, `INDEX_op_divu`, `INDEX_op_rems`, `INDEX_op_remu`) và `idroid_guest_subset` (`SDIV`/`UDIV`). Đã chạy lại `shared_tb_store_test.c`, `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` — tất cả đều pass.
+  - **Khôi phục `goto_tb` cho private TBs & thêm SIMD `LDR`/`STR` (`2026-12-29`):**
+    - Trong `cpu-exec.c`, `tcg-op.c`, `tcg-target.c.inc`, `translate-all.c`: khi bật `idroid_precache`, chỉ đặt `CF_NO_GOTO_TB` và epilogue di động cho các block precache/shared (`idroid_is_precache_candidate` / `idroid_preload_tb`), còn các block private dùng nguyên `goto_tb` + `goto_ptr` + `(uintptr_t)tb + idx` như QEMU gốc (phân biệt trong `cpu_tb_exec` qua `(ret & ~TB_EXIT_MASK) == 0`).
+    - Mở rộng `tcg/tcg.c` (`INDEX_op_qemu_ld2`, `INDEX_op_qemu_st2`) và `idroid_guest_subset` (`(op & 0x3f800000u) == 0x3d000000u` cho SIMD/FP `LDR`/`STR`). `precache_test` + `shared_test` đều pass.
+    - **Đo thực tế (`ipad-real-benchmark-v3.json`):** `swipe_left_home` cải thiện `first_change_ms` từ `2318,7 ms` xuống **`482,7 ms`** (`server_frames_delta = 8` so với `2`); `swipe_right_home` `1768,6 ms`, `open_settings_app` `989,2 ms` / `settle 1120,3 ms` (lúc `179` proc đang khởi chạy). Tổng PSS: **21.806,1–22.110,0 MiB**, **VRAM = 679 MiB**, `shared_tb.pool = 24,6 MiB` map ở `172/179` proc. Đã tắt sạch (`Session: STOPPED`).
   - Đã chạy lại `test-qemu-precache-experimental.py`, `test-qemu-shared-experimental.py` và `shared_tb_store_test.c` (đều qua); trên workload ARM64 biên dịch thật (`gcc -O2 -static`), số block prehit tăng từ 116 lên 217/217 với kết quả đúng.
 
 - **Lookup trước dịch, chưa export:** hai exec QEMU độc lập chạy cùng fixture
