@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Measure live iPadOS transitions, app launch latency, and exact host resource usage."""
+"""Measure live iPadOS transitions, app launch latency, and sampled host resource usage (not input-to-glass latency)."""
 import argparse
 import io
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -56,10 +57,12 @@ def measure_transition(base_url: str, action_fn, window_s: float = 4.0) -> dict:
     start_frames = start_status.get("frames", 0)
     t0 = time.monotonic()
     action_fn()
+    action_elapsed_ms = (time.monotonic() - t0) * 1000.0
 
     first_change_ms = None
     last_change_ms = None
     prev_img = baseline
+    cur = baseline
     samples = 0
     changed_samples = 0
     deadline = t0 + window_s
@@ -79,11 +82,14 @@ def measure_transition(base_url: str, action_fn, window_s: float = 4.0) -> dict:
     end_frames = end_status.get("frames", 0)
     return {
         "first_change_ms": round(first_change_ms, 1) if first_change_ms is not None else None,
-        "settle_ms": round(last_change_ms, 1) if last_change_ms is not None else None,
+        "last_observed_change_ms": round(last_change_ms, 1) if last_change_ms is not None else None,
+        "action_elapsed_ms": round(action_elapsed_ms, 1),
+        "destination_verified": False,
+        "measurement_kind": "server_jpeg_observation_after_blocking_action",
         "server_frames_delta": end_frames - start_frames,
         "polled_samples": samples,
         "changed_samples": changed_samples,
-        "final_diff_from_start": round(frame_diff_rms(prev_img, baseline), 2),
+        "final_diff_from_start": round(frame_diff_rms(cur, baseline), 2),
     }
 
 
@@ -182,21 +188,24 @@ def percentile(values: list[float], p: float) -> float | None:
     if not values:
         return None
     s = sorted(values)
-    idx = min(len(s) - 1, max(0, int(round((p / 100.0) * (len(s) - 1)))))
+    idx = min(len(s) - 1, max(0, math.ceil((p / 100.0) * len(s)) - 1))
     return round(s[idx], 1)
 
 
 def summarize_swipes(swipes: list[dict]) -> dict:
     firsts = [s["first_change_ms"] for s in swipes if s["first_change_ms"] is not None]
-    settles = [s["settle_ms"] for s in swipes if s["settle_ms"] is not None]
+    settles = [s["last_observed_change_ms"] for s in swipes if s["last_observed_change_ms"] is not None]
     deltas = [s["server_frames_delta"] for s in swipes]
     return {
         "count": len(swipes),
         "changed_count": len(firsts),
+        "no_change_count": len(swipes) - len(firsts),
+        "destination_verified_count": sum(bool(s.get("destination_verified")) for s in swipes),
+        "percentiles_condition": "only samples with observed changes; not successful transitions",
         "first_change_p50_ms": percentile(firsts, 50),
         "first_change_p95_ms": percentile(firsts, 95),
-        "settle_p50_ms": percentile(settles, 50),
-        "settle_p95_ms": percentile(settles, 95),
+        "last_change_p50_ms": percentile(settles, 50),
+        "last_change_p95_ms": percentile(settles, 95),
         "avg_server_frames_delta": round(sum(deltas) / len(deltas), 2) if deltas else 0.0,
     }
 
@@ -212,7 +221,7 @@ def main():
     base = args.panel_url.rstrip("/")
     resources_idle = collect_process_resources(args.state_dir)
 
-    # Open Settings ("Cài đặt") first while guaranteed on Home page 1.
+    # Attempt Settings at a fixed coordinate; destination is NOT verified.
     open_settings = measure_transition(
         base,
         lambda: api_tap(base, 0.59, 0.75),
@@ -222,8 +231,8 @@ def main():
     try:
         api_post(base, "/api/key", {"name": "home"})
         time.sleep(1.5)
-    except Exception:
-        pass
+    except Exception as error:
+        raise RuntimeError("Home input failed; refusing to measure an unknown sequence") from error
 
     swipes = []
     for i in range(args.swipes):

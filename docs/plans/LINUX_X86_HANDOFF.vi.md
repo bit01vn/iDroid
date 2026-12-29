@@ -1,5 +1,21 @@
 # iDroid Linux `x86_64` — Tiến độ và bàn giao
 
+## Hiệu chỉnh độ tin cậy benchmark (2026-12-29)
+
+- Các lượt v1–v7 chỉ quan sát JPEG server; không xác nhận app đích hay trang
+  Home. Không dùng chúng để khẳng định app mở thành công hoặc tối ưu nhanh hơn.
+- Sửa benchmark: p50/p95 dùng nearest-rank; thống kê rõ lượt không đổi ảnh và
+  số đích đã xác minh (hiện là 0). Đổi `settle_ms` thành
+  `last_observed_change_ms`: ảnh cuối thay đổi không chứng minh UI đã sẵn sàng.
+- Ghi thời gian action HTTP chặn; polling chỉ bắt đầu sau action nên có thể bỏ
+  lỡ frame trong lúc vuốt. Không gọi chỉ số này input-to-glass hoặc FPS.
+- Sửa final diff dùng ảnh cuối thật, không phải ảnh cuối vượt ngưỡng; Home input
+  lỗi phải dừng thay vì nuốt lỗi. Ba regression test mới và bốn swipe test qua.
+- Chưa đo live trong lượt này, chưa sửa encoder hoặc chứng minh cải thiện tốc độ.
+  Chưa có phân loại PSS theo mapping để kết luận phần lớn RAM là heap iOS;
+  dung lượng file pool không phải lượng RAM tiết kiệm. Bước tiếp theo cần xác
+  nhận giao diện/app đích và đo cùng workload trước/sau, giữ ASLR bật.
+
 ## Tiếp nối: sửa điều kiện precache và khả năng build lại
 
 - Thêm fixture gốc `translated_precache_helpers.S`: hai tiến trình con fork
