@@ -16,6 +16,7 @@ import time
 from tools.linux_x86.composition.linux_x86_micro_vm_container import (
     LinuxX86MicroVmContainer,
 )
+from tools.linux_x86.domain.boot_cache_warmer import BootCacheWarmer
 from tools.linux_x86.host_cpu_topology import (
     DEFAULT_CPUFREQ_ROOT,
     detect_host_p_core_cpus,
@@ -23,6 +24,9 @@ from tools.linux_x86.host_cpu_topology import (
 )
 from tools.linux_x86.infrastructure.adapters.filesystem_vulkan_icd_manifest_catalog_adapter import (
     DEFAULT_VULKAN_ICD_SEARCH_DIRECTORIES,
+)
+from tools.linux_x86.infrastructure.adapters.posix_fadvise_page_cache_advisor import (
+    PosixFadvisePageCacheAdvisor,
 )
 
 
@@ -355,6 +359,14 @@ class LinuxSession:
                         audio_cmd += ["--player", environment["IDROID_AUDIO_PLAYER"]]
                     audio_child, state["host-audio"] = self.launch(audio_cmd, "host-audio", environment)
                     children.append(audio_child)
+                if getattr(arguments, "root", None):
+                    shared_tb_store_value = environment.get("QEMU_SHARED_TB_STORE")
+                    BootCacheWarmer(PosixFadvisePageCacheAdvisor()).warm(
+                        root=Path(arguments.root),
+                        shared_tb_store=(
+                            Path(shared_tb_store_value) if shared_tb_store_value else None
+                        ),
+                    )
                 child, state["ikernel"] = self.launch(command, "ikernel", environment)
                 children.append(child)
                 panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(
