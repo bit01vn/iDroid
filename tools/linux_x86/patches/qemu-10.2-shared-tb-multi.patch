@@ -4,7 +4,7 @@ Subject: [PATCH] accel/tcg: wire opt-in multi-file TB cache, cached map normaliz
 Layer on top of qemu-10.2-shared-tb-experimental.patch:
 - Opt-in via IDROID_QEMU_SHARED_TB_MULTI=1 and IDROID_QEMU_SHARED_TB_DIR=<dir>.
 - Opens 4096-byte packed records (shared_tb_open_packed_sized) to lift the 1656B payload cap.
-- Routes core daemons to shared_core.tb and UI apps (via prctl PR_SET_NAME / IDROID_GUEST_EXE) to app_<name>.tb.
+- Selects an initial store from IDROID_GUEST_EXE; runtime PR_SET_NAME switching is disabled.
 - Normalizes guest PC to (image_id, image_offset) using an in-process binary-searched /proc/self/maps cache (guarded by CF_PCREL).
 - Provides per-process idroid_helper_table for position-independent cached TBs.
 
@@ -191,60 +191,18 @@ Signed-off-by: iDroid Contributors <dev@idroid.run>
      const char *trace = getenv("IDROID_QEMU_SHARED_TB_TRACE");
      idroid_shared_trace = trace && !strcmp(trace, "1");
      const char *pre = getenv("IDROID_QEMU_PRECACHE");
-@@ -40,6 +207,57 @@
+@@ -40,6 +207,15 @@
      }
  }
  static SharedTbStore idroid_store = { .fd = -1 };
 +static SharedTbStore idroid_app_store = { .fd = -1 };
 +
-+static bool idroid_is_core_process(const char *name)
-+{
-+    static const char *const kApps[] = {
-+        "Preferences", "MobileSafari", "Files", "AppStore", "Camera",
-+        "Maps", "MobileNotes", "MobileCal", "Weather", "Stocks",
-+        "WidgetRenderer_Default", "Photos", "MobileMail", "MobileSMS",
-+        "Music", "TV", "Books", "Podcasts", "Reminders", "Clock",
-+        "Calculator", "Measure", "Compass", "VoiceMemos", "Contacts",
-+        "FaceTime", "Phone", "Health", "Journal", "Freeform", "Tips",
-+        "Shortcuts", "Translate", "Magnifier", "Passcodes", "Home",
-+    };
-+    for (size_t i = 0; i < sizeof kApps / sizeof kApps[0]; i++) {
-+        if (!strcmp(name, kApps[i])) {
-+            return false;
-+        }
-+    }
-+    return true;
-+}
-+
++/* Runtime store switching is disabled: concurrent translators may hold the
++ * store while another thread renames the process. A fork-safe lifetime design
++ * is required before dynamic routing can be re-enabled. */
 +static void idroid_switch_multi_store(const char *name)
 +{
-+    if (!idroid_shared_tb_multi || !idroid_shared_tb_dir || !*idroid_shared_tb_dir ||
-+        !idroid_precache || !idroid_portable_tb || tcg_splitwx_diff ||
-+        !name || !*name || (pid_t)syscall(SYS_gettid) != getpid()) {
-+        return;
-+    }
-+    if (idroid_is_core_process(name)) {
-+        return;
-+    }
-+    char safe[64];
-+    size_t j = 0;
-+    for (size_t i = 0; name[i] && j + 1 < sizeof safe; i++) {
-+        unsigned char ch = (unsigned char)name[i];
-+        safe[j++] = (isalnum(ch) || ch == '_' || ch == '-' || ch == '.') ? (char)ch : '_';
-+    }
-+    safe[j] = '\0';
-+    if (!safe[0]) {
-+        return;
-+    }
-+    char path[512];
-+    snprintf(path, sizeof path, "%s/app_%s.tb", idroid_shared_tb_dir, safe);
-+    if (idroid_app_store.fd >= 0) {
-+        shared_tb_close(&idroid_app_store);
-+        idroid_app_store.fd = -1;
-+    }
-+    if (idroid_open_multi_store(&idroid_app_store, path) != 0) {
-+        idroid_app_store.fd = -1;
-+    }
++    (void)name;
 +}
  static pthread_once_t idroid_store_once = PTHREAD_ONCE_INIT;
  static void *idroid_pages[4096];

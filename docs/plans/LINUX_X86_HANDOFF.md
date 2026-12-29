@@ -1,5 +1,23 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Multi-TB runtime switching disabled pending lifetime proof
+
+Review mitigation supersedes the earlier PR_SET_NAME routing checkpoint:
+the multi-file patch's runtime switching hook is now an explicit no-op.
+Initial store selection via IDROID_GUEST_EXE remains; dynamically renaming a
+process no longer closes/reopens its app store underneath translators. No
+unsafe opt-in override was added. A real extracted-hook regression performs
+50,000 name changes with a concurrent FD reader and a fork; the FD remains
+valid in parent/child. Root reran all five focused tests; isolated patch
+application/reversal with zero fuzz was checked by Terra.
+
+No complete QEMU rebuild or live shared-mode test was performed for this
+mitigation. Existing shared-multi binaries predate it and must be rebuilt
+before treating them as mitigated. The active private-TB session was untouched.
+This removes the identified runtime-close path only; inherited custom locks,
+map invalidation/SMC, image identity and ASLR replay still need behavioral
+coverage. Successful prior boots do not close those experimental safety gates.
+
 ## Current-HEAD review: browser regressions and experimental TB risk
 
 At review of `491ad187`, the browser and recovery Node harnesses failed on

@@ -98,14 +98,53 @@ class TestMultiFileTbCache(unittest.TestCase):
         # stripping ASLR slide from key->pc without CF_PCREL causes SIGSEGV on replay.
         self.assertIn("state.cflags & CF_PCREL", text)
 
-    def test_multi_tb_patch_routes_prctl_exec_to_app_store(self) -> None:
-        patch_path = (
-            Path(__file__).resolve().parents[4]
-            / "tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch"
-        )
-        text = patch_path.read_text(encoding="utf-8")
-        self.assertIn("idroid_switch_multi_store", text)
-        self.assertIn("idroid_app_store", text)
+    def test_renames_do_not_close_active_store_during_threads_or_fork(self) -> None:
+        patch = (_REPO_ROOT / 'tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch').read_text()
+        added = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith('+') and not line.startswith('+++'))
+        start = added.index('static void idroid_switch_multi_store(')
+        end = added.index('\n}', start) + 2
+        hook = added[start:end]
+        harness = r"""
+#include <assert.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <stdlib.h>
+HOOK
+static int fd;
+static void *reader(void *unused) {
+    (void)unused;
+    for (int i = 0; i < 50000; ++i) assert(fcntl(fd, F_GETFD) != -1);
+    return NULL;
+}
+int main(void) {
+    char path[] = "/tmp/idroid-store-test-XXXXXX";
+    fd = mkstemp(path); assert(fd >= 0); unlink(path);
+    pthread_t t; assert(pthread_create(&t, NULL, reader, NULL) == 0);
+    for (int i = 0; i < 50000; ++i) {
+        idroid_switch_multi_store(i & 1 ? "Preferences" : "MobileSafari");
+    }
+    pid_t child = fork(); assert(child >= 0);
+    if (!child) { idroid_switch_multi_store("Files"); _exit(fcntl(fd, F_GETFD) == -1); }
+    int status; assert(waitpid(child, &status, 0) == child);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    assert(pthread_join(t, NULL) == 0);
+    assert(fcntl(fd, F_GETFD) != -1); close(fd);
+    return 0;
+}
+""".replace('HOOK', hook)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'test.c'
+            binary = Path(tmp) / 'test'
+            source.write_text(harness)
+            subprocess.run(['cc', '-std=c11', '-D_GNU_SOURCE', '-pthread', str(source), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=10)
+
+    def test_runtime_name_switch_is_disabled(self) -> None:
+        text = (_REPO_ROOT / 'tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch').read_text()
+        self.assertIn('Runtime store switching is disabled', text)
+
 
 
 if __name__ == "__main__":
