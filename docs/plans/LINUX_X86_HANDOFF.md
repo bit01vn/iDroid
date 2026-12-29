@@ -7,7 +7,31 @@ blocker or rollback in the same signed-off commit as the change. Keep firmware,
 guest captures, logs and build artifacts out of Git. Earlier entries describe
 their own checkpoints. Verify the running configuration before relying on them.
 
-The [responsiveness plan](linux-x86-smoothness.md) starts with P1 destination
+### Review at `87640b94` (2026-12-29)
+
+Start with [P0 and the detailed execution order](linux-x86-smoothness.md#execution-order-after-the-handoff-review).
+Inventory the running binary and local changes, then implement P1a atomic
+JPEG identity in PanelBridge and the HTTP handler. The benchmark still
+hardcodes an unverified destination and uses 450 ms swipes versus 600 ms
+in the separate scene probe. The resource collector polls during the run
+and at the end. Verify coverage across the 256-entry ring before timing.
+
+The timeline implementation and helper test changes were local at review.
+A checkout of this SHA alone cannot reproduce all previously reported checks.
+The shared-TB patch already implements pretranslation lookup and external
+PC recognition. Retain the single fault result as limited evidence. Expand
+CPU-model and unwind coverage before controlled shared-cache experiments.
+
+On the working tree, four swipe, three benchmark, sixteen bridge and eight
+HTTP tests passed outside the sandbox with localhost available. Ten additional
+performance tests passed via unittest discovery in their individual directories.
+The [plan](linux-x86-smoothness.md) lists commands. No live guest, kernel
+build, translator validation or latency acceptance was performed in this review.
+Runtime defaults are unchanged.
+
+### Earlier planning checkpoint
+
+The original [responsiveness plan](linux-x86-smoothness.md) started with P1 destination
 and process identity checks, then P2 fresh touch-to-display traces. The previous
 4,096-swap window filled before input. Keep ASLR and runtime defaults unchanged.
 The planning pass reran four swipe and three benchmark tests successfully
@@ -141,9 +165,11 @@ Panel and lifecycle suites each passed 18/18.
 
 ## Cross-process QEMU translated-page prototype
 
+Historical checkpoints follow. See the shared TB implementation history above for later results.
+
 Design and acceptance criteria: [qemu-shared-translation-cache.md](qemu-shared-translation-cache.md).
 
-- **Pretranslation lookup, not exported:** two independent QEMU execs ran the
+- **Before export of pretranslation lookup:** two independent QEMU execs ran the
   same ARM64 fixture: the first translated 13 blocks and published 11 records;
   the second translated 2 and recorded 11 prehits. Both printed READY. The
   counter is immediately before `setjmp_gen_code`. The subset accepts basic A64
@@ -178,14 +204,14 @@ Design and acceptance criteria: [qemu-shared-translation-cache.md](qemu-shared-t
   1,000-TB ARM64 probe before the shared RX integration. The iPad session binary
   is unchanged.
 
-- Shared executable TBs are not implemented or enabled in the product. Upstream `tcg_gen_exit_tb`
+- At this earlier checkpoint shared executable TBs were unavailable. Upstream `tcg_gen_exit_tb`
   embeds a `TranslationBlock` address, which `cpu_tb_exec` treats as a metadata
   pointer. The x86 backend also embeds helper/epilogue targets and patches
   `goto_tb` branches; metadata contains process-local jump lists, locks and
   addresses. `tb_flush__exclusive_or_serial` resets each process's allocator;
   guest page protection and invalidation are also local. MAP_SHARED or a sealed
   memfd alone does not address these conditions.
-- The next step is lookup before translation, rather than sharing pages only
+- The next step at that time was lookup before translation, beyond sharing pages only
   after local compilation. It needs proven address and translation-state
   compatibility, metadata/unwind, invalidation and lifetime handling, alongside
   lower per-TB page overhead. The earlier fork-snapshot proposal is historical;

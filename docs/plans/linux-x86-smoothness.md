@@ -1,6 +1,6 @@
 # Linux x86_64 app responsiveness
 
-Proposed 2026-12-29 against `76aab695` and the [handoff](LINUX_X86_HANDOFF.md).
+Revised 2026-12-29 against `87640b94` and the [handoff](LINUX_X86_HANDOFF.md).
 Start with iPad14,1 on native Ubuntu, GPU rendering and a 60 Hz display. Report
 the Linux window and localhost web viewer separately. Keep WSL, other machines
 and refresh rates in separate cohorts. These targets have yet to be verified.
@@ -39,7 +39,193 @@ but report duplicate frames and missed refreshes during motion.
 - Seven synthetic prehits do not establish memory or UI gains. Recheck both
   shared-clone failures and private-files on the actual binary. Keep shared TB opt-in.
 
-## P1 — Verify each trial
+## Execution order after the handoff review
+
+Reviewed at `87640b94`. The [handoff](LINUX_X86_HANDOFF.md) contains historical
+results from different binaries. The current worktree also has local changes.
+Run P0 before editing the benchmark. Finish P1 before comparing latency, then
+P2 before choosing an optimization. P3 freezes the comparison protocol. P4
+selects one change from evidence. P5 decides whether to ship it. None of these
+live gates has passed in this review.
+
+| Step | Deliverable | Blocking condition |
+| --- | --- | --- |
+| P0 | Reproducible manifest, clean control and test inventory | Running binary or input path unidentified |
+| P1a | Frame identity and scene fixtures | Repeated JPEG reads can satisfy confirmation |
+| P1b | Concurrent input and observation with bounded cancellation | Late action can affect next trial |
+| P1c | App lifecycle, readiness and recovery tests | New process counted as resume or failed action omitted |
+| P2a | Complete server timeline and coverage report | Unreported ring loss or clock mismatch |
+| P2b | Separate native and web presentation evidence | No reliable presentation endpoint for a display claim |
+| P3 | Matched per-scenario control runs | Different workload, readiness, renderer or process class |
+| P4 | One reversible patch and its counterexample test | No measured relationship to slow trials |
+| P5 | Paired report, soak and rollback rehearsal | Functional failure or regression outside budget |
+
+### P0 — Freeze the control
+
+1. Record the branch, commit, relevant diff including untracked fixtures, actual
+   session state directory and command line. Check running executable paths and
+   hashes against staged runtime files. Do not restart an existing session for
+   inventory. For live A/B use isolated state and matched Data snapshots, never
+   reset the user's Data. Store private evidence under `build/performance/<run>/`.
+2. Separate committed and local capabilities. At review, `kernel/iokit.cpp`,
+   `kernel/log.h` and `kernel/main.cpp` have local timeline changes absent from
+   HEAD. The helper runner and experimental builder also differ, and
+   `tests/host/linux_x86/translated_precache_helpers.S` is untracked. Record
+   exact inputs before relying on those results. Review and test those changes
+   independently of benchmark work. A clean build must reproduce each claimed
+   feature before it becomes a prerequisite.
+3. Read effective `QEMU_TB_SIZE` and child argv. The session defaults use the
+   lower available host/cgroup limit with 16/64/128 MiB tiers at <12, ≥12 and
+   ≥24 GiB. Check overrides, shared flags, actual pool mappings, pool reuse and
+   GPU selection. Use the private path as control for shared experiments.
+   Never enable the failed background cap or disable ASLR for a comparison.
+4. Run the checks below. Archive exit status, counts and failures alongside the
+   tested revision. Keep known substrate failures visible in a separate column.
+   A passing Python suite establishes only tool behavior.
+
+```sh
+git status --short
+git rev-parse HEAD
+./scripts/idroid-x86 status
+python3 scripts/test_measure_panel_swipes.py
+python3 scripts/test_benchmark_linux_x86_ipad.py
+python3 scripts/test_web_panel_bridge.py
+python3 scripts/test_web_panel.py
+for test_file in \
+  tests/host/linux_x86/unit/application/test_summarize_performance_run.py \
+  tests/host/linux_x86/unit/domain/test_performance_sample.py \
+  tests/host/linux_x86/integration/test_performance_window.py \
+  tests/host/linux_x86/integration/infrastructure/test_linux_process_sample_source.py
+do
+  python3 -m unittest discover -s "$(dirname "$test_file")" -p "$(basename "$test_file")" || exit 1
+done
+```
+
+### P1a — Identify the actual frame before tuning recognition
+
+- In [PanelBridge](../../docker/idroid_web_panel/panel_bridge.py), reuse the
+  guarded publication of JPEG, frame counter and revision. In the
+  [HTTP handler](../../docker/web-panel.py), snapshot bytes and metadata in
+  one lock acquisition, release before writing. Add optional response headers
+  for stream identity, revision and monotonic publication time. Define restart
+  and reconnect behavior. No change to the guest link or JPEG payload.
+- Keep old clients working. An older server lacking identity can still supply
+  diagnostic observations. Mark freshness unknown and exclude it from verified
+  two-frame confirmation. Never infer identity by a separate status fetch.
+- Test repeated identical bytes with different revisions, duplicate revision,
+  reconnect while encoding, HTTP 503 before first frame, restart with a reused
+  counter and a slow client. Assert the bytes and metadata always belong together.
+- Extract the existing crop, distance and classification logic into pure functions
+  shared by both scripts. Version reference sets by resolution, orientation,
+  language and layout. Record digests and calibration parameters locally.
+  Hold out negative fixtures before selecting thresholds. Freeze thresholds
+  across A/B. An English and a Vietnamese UI need separate references.
+
+### P1b — Unify gestures and preserve every attempt
+
+Current `benchmark_linux_x86_ipad.py` posts a 450 ms swipe before polling,
+taps Settings at (0.59, 0.75), sleeps 1.5 s after Home and hardcodes
+`destination_verified=False`. Its windows are 4 s for Settings and 2.5 s
+for swipes. `measure_panel_swipes.py` runs input concurrently for 600 ms
+swipes, checks two pages and can wait another 9 s joining a worker. Its
+100 ms polling interval cannot resolve 60 Hz motion. Keep legacy reports
+readable and assign a new schema version to concurrent measurements.
+
+1. Use a shared gesture descriptor. For Home use x=0.82 → 0.18 at y=0.81
+   and reverse, duration 600 ms. Validate the starting scene and dimensions
+   before any action. Bind app coordinates to the selected reference set.
+2. Model the trial as prepare → armed → sent → observed → confirmed →
+   interactive → recorded. Start the observer before dispatch and record
+   dispatch and HTTP completion separately. Ignore pre-dispatch frames for
+   latency. Require successful action completion before declaring success.
+3. A single 8 s monotonic budget covers the action and observation. Use remaining
+   time for reads and worker shutdown. An expired or uncertain action ends that
+   sequence. Persist the outcome before recovery. Never resend a tap on timeout.
+   Recovery has a separate bounded budget and may start only after input has
+   stopped. If cancellation cannot be confirmed, stop the run.
+4. Test a transition entirely inside the blocking POST, reversed callbacks,
+   a worker that never returns, a late frame after timeout and failed Home.
+   Assert one result per attempt, no surviving input worker on continuation
+   and no contamination of the next trial.
+
+### P1c — Verify the app can be used
+
+| Scenario | Required start | Success evidence | Restore |
+| --- | --- | --- | --- |
+| Home A → B and B → A | Matching page and layout | Expected page, stable reference margin | Reverse only after confirmation |
+| Settings | Verified icon page | Preferences identity, General content, predictable row movement | Reverse scroll and verify Home |
+| Files | Verified icon page and controlled local content | Files identity, Recents content and a known local interaction | Return to Recents then Home |
+| Switcher | Both apps previously verified | Selected app identity survives and content responds | Verify both states before repeating |
+| Safari later | Local static page ready | Known scroll marker moves | Return to top without external network |
+
+Read process identity outside the frame hot path. Include boot identity, PID,
+start time and executable. If the process exits between reads or access fails,
+record unknown. A changed PID alone cannot establish a cold filesystem cache.
+Record dispatch-to-content and dispatch-to-probe-response separately. Use the
+latter for interactive acceptance. Keep raw and probe delay fields, never
+subtract an assumed animation duration. Count wrong scene, no change, unknown,
+timeout, lost input and recovery failure separately.
+
+### P2a — Validate existing measurement infrastructure first
+
+[measure_linux_x86.py](../../scripts/measure_linux_x86.py) polls the panel
+during its loop and again at the end. It deduplicates by timestamp and metric.
+The panel holds 256 entries, about 4.27 s at 60 publications/s. A full ring
+alone cannot prove a loss. Compare successive frame sequences per connection.
+Test 300 frames in overlapping batches, a gap larger than the ring, duplicate
+timestamps, reset counters, a stalled procfs sample and an end-window sample.
+Report missing ranges, reset reason and coverage. Preserve intervals only when
+both endpoints lie inside the measured window. Isolate slower resource sampling
+if it can stall the frame collector. Measure the collector's own CPU cost.
+
+Join raw trace and HTTP events offline. Use these proposed files per run.
+
+| File | Contents and invariant |
+| --- | --- |
+| `manifest.json` | Schema, hashes, viewer, hardware, settings, scenario order and clock calibration |
+| `trials.jsonl` | One terminal outcome per attempt, start/target, identity before/after, input timestamps, confirmation and recovery |
+| `events.jsonl` | Source, clock, timestamp, connection, sequence, trial if known, correlation method and uncertainty |
+| `samples.jsonl` | Existing PerformanceSample values and explicit missing reasons, with source and units |
+| `summary.json` | Valid and attempted counts, failures, percentiles by class, trace loss, overhead, confidence intervals and decision |
+
+Reuse `PerformanceSampleSource` and `SummarizePerformanceRun`. The existing
+summary groups by run, scenario, metric and unit. Keep viewer, process class
+and distinct measurement sources separate before grouping. Test nearest-rank
+consistency between scripts including empty cohorts. Never substitute zero for
+missing times. Show a failure rate beside success-only latency percentiles.
+
+### P2b — Separate presentation evidence from server evidence
+
+First demonstrate a fresh bounded window on the exact instrumented binary.
+Verify touch phases including move coverage, clock origins and whether
+`queued_ns` belongs to the observed swap. The local trace filters touch phases.
+Test missing move samples explicitly. Document which timestamps come from
+the host, guest, compositor or browser. Trace native and web separately. For
+each path capture one slow and one typical trial with all available stages.
+If display feedback is unavailable, retain the verified server result and
+leave display acceptance open. Require independent camera validation before
+making a near-native claim.
+
+### P3–P5 — Decision record for each change
+
+1. Start with Home A/B in both directions. Once repeatable, add Settings and
+   Files separately, then switcher. Do not mix idle, migration, first launch
+   and resume. A failure blocks acceptance for that scenario, while independent
+   measurements can continue.
+2. Predeclare the primary metric, expected affected segment, control hash,
+   single variable, adverse case and rollback command or configuration.
+   Compare the affected segment on the same slow trials as total latency.
+   If the segment improves but total latency does not, check overlapping work
+   before attempting another patch.
+3. Keep the original control per pair. Revert an unsuccessful experiment before
+   starting another. After individual acceptance, retest combined changes
+   against the original baseline to catch queue, scheduling and memory effects.
+4. Report each phase as pending, passed, failed or blocked with an evidence
+   path and the next executable step. Record negative results in the handoff.
+   Deliver each change with tests and a signed-off commit. Keep diagnostics
+   off by default and verify the normal path after removing instrumentation.
+
+## P1 — Verification checklist
 
 1. Extend the [benchmark](../../scripts/benchmark_linux_x86_ipad.py) using the
    [swipe probe](../../scripts/measure_panel_swipes.py). Capture private references
