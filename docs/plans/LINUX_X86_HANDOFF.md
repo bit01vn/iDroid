@@ -1,5 +1,17 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Bounded WebSocket pointer move cadence (2026-12-29)
+
+WS pointer moves now send the first position immediately, then retain one
+latest pending move at a 60 Hz cadence, matching the Home command workload.
+Release/cancel bypasses the timer and flushes that position before its edge;
+ACK/backpressure/failure ordering is retained. Pointer cancellation uses the
+last real coordinates rather than potentially synthetic zero coordinates.
+Luna's fake-monotonic 1 kHz burst, endpoint/ordering tests and nine real-socket
+backend tests passed; root reviewed the diff and reran the JS suite. This
+prevents unnecessary high-rate move bursts but has no measured physical-touch
+or total-animation speedup claim. Other UI/renderer bottlenecks remain.
+
 ## Read-only control manifest capture (2026-12-29)
 
 `scripts/capture_linux_x86_control.py` captures verified process generations,

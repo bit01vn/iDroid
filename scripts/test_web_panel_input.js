@@ -11,6 +11,21 @@ const event = (x, button = 0) => ({pointerId: 7, pointerType: 'mouse', button,
 
 function setup(socketEnabled = false) {
   const handlers = {}, windowHandlers = {}, documentHandlers = {}, requests = [], pending = [];
+  let now = 0, nextTimer = 1;
+  const timers = new Map();
+  const advance = ms => {
+    const target = now + ms;
+    for (;;) {
+      const due = [...timers.entries()].filter(([, timer]) => timer.at <= target)
+        .sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      const [id, timer] = due;
+      timers.delete(id);
+      now = timer.at;
+      timer.callback();
+    }
+    now = target;
+  };
   const meta = {style: {}, textContent: ''};
   const img = {addEventListener: (name, cb) => handlers[name] = cb,
     getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}),
@@ -18,7 +33,14 @@ function setup(socketEnabled = false) {
   const context = {window: {addEventListener: (name, cb) => windowHandlers[name] = cb},
     document: {hidden: false, addEventListener: (name, cb) => documentHandlers[name] = cb,
       getElementById: id => id === 'screen' ? img : meta},
-    AbortController, setTimeout: () => 1, clearTimeout() {},
+    AbortController,
+    Date: {now: () => now}, performance: {now: () => now},
+    setTimeout: (callback, delay) => {
+      const id = nextTimer++;
+      timers.set(id, {at: now + Math.max(0, delay), callback});
+      return id;
+    },
+    clearTimeout: id => timers.delete(id),
     fetch: (path, options) => {
       if (path !== '/api/touch' && path !== '/api/key')
         return Promise.resolve({ok: true, json: async () => ({connected: false})});
@@ -38,7 +60,7 @@ function setup(socketEnabled = false) {
     };
   }
   vm.runInNewContext(script, context);
-  return {handlers, windowHandlers, documentHandlers, requests, pending, meta, context, sockets};
+  return {handlers, windowHandlers, documentHandlers, requests, pending, meta, context, sockets, advance};
 }
 async function finish(env, ok = true) {
   env.pending.shift().resolve({ok, status: ok ? 204 : 500});
@@ -109,6 +131,43 @@ async function finish(env, ok = true) {
   await tick();
   assert.equal(ws.requests[0].path, '/api/key');
   await finish(ws);
+
+  // A synthetic 1 kHz burst forwards the first move immediately, then at
+  // most one move per 60 Hz interval, retaining the newest pending position.
+  const cadence = setup(true), ch = cadence.handlers, cs = cadence.sockets[0];
+  cs.open();
+  ch.pointerdown(event(10));
+  ch.pointermove(event(1));
+  assert.deepEqual(cs.sent.map(x => x.phase), [0, 1]);
+  assert.equal(cs.sent[1].x, .01);
+  for (let ms = 1; ms <= 100; ms++) {
+    cadence.advance(1);
+    ch.pointermove(event(ms));
+  }
+  const inBurst = cs.sent.filter(x => x.phase === 1);
+  assert.ok(inBurst.length <= 7, `forwarded ${inBurst.length} moves in 100 ms`);
+  cadence.advance(17);
+  assert.equal(cs.sent.filter(x => x.phase === 1).at(-1).x, 1);
+
+  // Release bypasses the cadence timer and sends the latest pending move first.
+  const release = setup(true), rh = release.handlers, rs = release.sockets[0];
+  rs.open();
+  rh.pointerdown(event(10));
+  rh.pointermove(event(20));
+  rh.pointermove(event(70));
+  rh.pointerup(event(80));
+  assert.deepEqual(rs.sent.slice(-2).map(x => x.phase), [1, 2]);
+  assert.equal(rs.sent.at(-2).x, .7);
+
+  // Pointercancel location is synthetic; cancel uses the last real coordinate.
+  const cancelled = setup(true), kh = cancelled.handlers, ks = cancelled.sockets[0];
+  ks.open();
+  kh.pointerdown(event(10));
+  kh.pointermove(event(60));
+  kh.pointermove(event(70));
+  kh.pointercancel(event(0));
+  assert.deepEqual(ks.sent.slice(-2).map(x => x.phase), [1, 3]);
+  assert.equal(ks.sent.at(-1).x, .7);
 
   // Under socket backpressure keep only the newest unsent move and release.
   const backed = setup(true), bk = backed.handlers, sk = backed.sockets[0];

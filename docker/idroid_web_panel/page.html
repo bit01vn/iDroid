@@ -123,6 +123,8 @@ let socketDeadline = 0;
 let socketFinished = Promise.resolve();
 let finishSocketGesture = null;
 const SOCKET_BUFFER_LIMIT = 16384;
+const SOCKET_MOVE_INTERVAL_MS = 1000 / 60;
+let socketLastMoveAt = null;
 
 function connectInput() {
   if (inputSocket || typeof WebSocket === 'undefined') return;
@@ -154,6 +156,7 @@ function socketFailure() {
   if (socketTimer !== null) clearTimeout(socketTimer);
   socketTimer = null;
   socketMove = socketEnd = null;
+  socketLastMoveAt = null;
   socketEndAwaitingAck = null;
   socketUncertain = true;
   deferredCommands.length = 0;
@@ -173,7 +176,17 @@ function drainSocket() {
   }
   try {
     if (socket.bufferedAmount < SOCKET_BUFFER_LIMIT) {
-      if (socketMove) { socket.send(JSON.stringify(socketMove)); socketMove = null; }
+      if (socketMove) {
+        const delay = socketLastMoveAt === null ? 0
+          : SOCKET_MOVE_INTERVAL_MS - (performance.now() - socketLastMoveAt);
+        if (socketEnd === null && delay > 0) {
+          socketTimer = setTimeout(drainSocket, Math.max(1, delay));
+          return;
+        }
+        socket.send(JSON.stringify(socketMove));
+        socketMove = null;
+        socketLastMoveAt = performance.now();
+      }
       if (socketEnd) {
         socket.send(JSON.stringify(socketEnd));
         socketEndAwaitingAck = socketEnd.phase;
@@ -188,15 +201,22 @@ function drainSocket() {
 function socketTouch(body) {
   if (body.phase === 0) {
     socketUncertain = false;
+    socketLastMoveAt = null;
     socketFinished = new Promise(resolve => { finishSocketGesture = resolve; });
     socketDirty = true;
     try { inputSocket.send(JSON.stringify(body)); }
     catch (_) { socketFailure(); }
-  } else {
-    if (body.phase === 1) socketMove = body;
-    else socketEnd = body;
+  } else if (body.phase === 1) {
+    socketMove = body;
     socketDeadline = Date.now() + 2500;
     if (socketTimer === null) drainSocket();
+  } else {
+    socketEnd = body;
+    socketDeadline = Date.now() + 2500;
+    // A release/cancel owns the pending latest move; bypass its cadence timer.
+    if (socketTimer !== null) clearTimeout(socketTimer);
+    socketTimer = null;
+    drainSocket();
   }
 }
 // Wait until the bridge accepts the release before sending an HTTP command.
@@ -330,7 +350,7 @@ function endPointer(e, phase, useLast = false) {
   for (const item of deferredCommands.splice(0)) post(item.path, item.body);
 }
 img.addEventListener('pointerup', (e) => endPointer(e, 2));
-img.addEventListener('pointercancel', (e) => endPointer(e, 3));
+img.addEventListener('pointercancel', (e) => endPointer(e, 3, true));
 img.addEventListener('lostpointercapture', (e) => endPointer(e, 3, true));
 // Focus can disappear without a pointerup or lostpointercapture event.
 function cancelActivePointer() {
