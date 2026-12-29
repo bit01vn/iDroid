@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Interactive HTTP viewer and controls for ikernel's panel link."""
 import argparse
+import base64
+import hashlib
 import importlib.util
 import ipaddress
 import json
+import struct
 import select
 from pathlib import Path
 import sys
@@ -44,6 +47,55 @@ def _host_matches(url_header: str, host_header: str) -> bool:
 
 def _reject_constant(name: str):
     raise InvalidControl(f"{name} is not a number the panel can use")
+
+
+def _websocket_frame(sock, opcode: int, payload: bytes) -> None:
+    """Write one unmasked server-to-client WebSocket frame."""
+    size = len(payload)
+    if size < 126:
+        header = bytes((0x80 | opcode, size))
+    elif size <= 0xffff:
+        header = bytes((0x80 | opcode, 126)) + struct.pack("!H", size)
+    else:
+        header = bytes((0x80 | opcode, 127)) + struct.pack("!Q", size)
+    sock.sendall(header + payload)
+
+
+def _read_websocket_frame(rfile):
+    """Read one bounded masked client frame; return its opcode and payload."""
+    first = rfile.read(2)
+    if len(first) != 2:
+        raise EOFError("WebSocket closed")
+    a, b = first
+    fin, opcode = bool(a & 0x80), a & 0x0f
+    if a & 0x70 or not fin or not b & 0x80:
+        raise ValueError("fragmented, reserved, or unmasked WebSocket frame")
+    length = b & 0x7f
+    if length == 126:
+        raw = rfile.read(2)
+        if len(raw) != 2:
+            raise EOFError("short WebSocket frame")
+        length = struct.unpack("!H", raw)[0]
+        if length < 126:
+            raise ValueError("non-canonical WebSocket length")
+    elif length == 127:
+        raw = rfile.read(8)
+        if len(raw) != 8:
+            raise EOFError("short WebSocket frame")
+        length = struct.unpack("!Q", raw)[0]
+        if length < 65536 or length >> 63:
+            raise ValueError("invalid WebSocket length")
+    if opcode >= 8 and (length > 125 or not fin):
+        raise ValueError("invalid WebSocket control frame")
+    if opcode not in (1, 8, 9, 10):
+        raise ValueError("unsupported WebSocket opcode")
+    if opcode == 1 and length > MAX_CONTROL_BODY:
+        raise ValueError("WebSocket input too large")
+    mask = rfile.read(4)
+    payload = rfile.read(length)
+    if len(mask) != 4 or len(payload) != length:
+        raise EOFError("short WebSocket frame")
+    return opcode, bytes(value ^ mask[i & 3] for i, value in enumerate(payload))
 
 
 def make_handler(bridge: PanelBridge, location=None, network=None):
@@ -95,7 +147,9 @@ def make_handler(bridge: PanelBridge, location=None, network=None):
             return True
 
         def do_GET(self):
-            if self.path == "/api/network":
+            if self.path == "/input":
+                self._input_websocket()
+            elif self.path == "/api/network":
                 if not self._host_access_allowed(network is not None):
                     self.send_error(HTTPStatus.FORBIDDEN, "host network status is unavailable for this viewer")
                     return
@@ -202,6 +256,100 @@ def make_handler(bridge: PanelBridge, location=None, network=None):
                     pass
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
+
+        def _input_websocket(self):
+            """Serve ordered touch input without a browser RTT per pointer move."""
+            host = self.headers.get("Host", "").strip()
+            origin = self.headers.get("Origin")
+            key = self.headers.get("Sec-WebSocket-Key", "").strip()
+            try:
+                decoded_key = base64.b64decode(key, validate=True)
+            except (ValueError, UnicodeError, base64.binascii.Error):
+                decoded_key = b""
+            connection_tokens = {token.strip().lower() for token in
+                                 self.headers.get("Connection", "").split(",")}
+            upgrade_tokens = {token.strip().lower() for token in
+                              self.headers.get("Upgrade", "").split(",")}
+            valid = (
+                bool(host) and origin is not None and _host_matches(origin, host)
+                and self.headers.get("Sec-Fetch-Site", "same-origin").strip().lower() == "same-origin"
+                and "upgrade" in connection_tokens and "websocket" in upgrade_tokens
+                and self.headers.get("Sec-WebSocket-Version", "") == "13"
+                and len(decoded_key) == 16
+            )
+            if not valid:
+                self.send_error(HTTPStatus.FORBIDDEN, "invalid WebSocket origin or handshake")
+                return
+            accept = base64.b64encode(hashlib.sha1(
+                key.encode("ascii") + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+            ).digest()).decode("ascii")
+            self.send_response(HTTPStatus.SWITCHING_PROTOCOLS, "Switching Protocols")
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept)
+            self.end_headers()
+            self.wfile.flush()
+            self.close_connection = True
+            self.connection.settimeout(30.0)
+            active = False
+            x = y = 0.5
+            try:
+                while True:
+                    opcode, payload = _read_websocket_frame(self.rfile)
+                    if opcode == 8:
+                        if len(payload) == 1:
+                            raise ValueError("invalid close frame")
+                        if len(payload) >= 2:
+                            code = struct.unpack("!H", payload[:2])[0]
+                            if not (code in (1000, 1001, 1002, 1003, 1007, 1008, 1009,
+                                             1010, 1011, 1012, 1013, 1014)
+                                    or 3000 <= code <= 4999):
+                                raise ValueError("invalid close status")
+                            payload[2:].decode("utf-8")
+                        _websocket_frame(self.connection, 8, payload[:125])
+                        break
+                    if opcode == 9:
+                        _websocket_frame(self.connection, 10, payload)
+                        continue
+                    if opcode == 10:
+                        continue
+                    try:
+                        data = json.loads(payload.decode("utf-8"), parse_constant=_reject_constant)
+                        if not isinstance(data, dict) or set(data) != {"phase", "x", "y"}:
+                            raise InvalidControl("input needs exactly phase, x and y")
+                        phase = control_number(data, "phase", 0, 0, 3)
+                        if phase != int(phase):
+                            raise InvalidControl("phase must be an integer")
+                        x = control_number(data, "x", 0.5, 0.0, 1.0)
+                        y = control_number(data, "y", 0.5, 0.0, 1.0)
+                    except (InvalidControl, UnicodeDecodeError, ValueError, TypeError):
+                        _websocket_frame(self.connection, 8, struct.pack("!H", 1008))
+                        break
+                    phase = int(phase)
+                    if (phase == 0 and active) or (phase in (1, 2, 3) and not active):
+                        _websocket_frame(self.connection, 8, struct.pack("!H", 1002))
+                        break
+                    if not bridge.touch(phase, x, y):
+                        _websocket_frame(self.connection, 8, struct.pack("!H", 1011))
+                        break
+                    if phase == 0:
+                        active = True
+                    elif phase in (2, 3):
+                        active = False
+                        # Only releases are acknowledged; moves remain one-way.
+                        _websocket_frame(self.connection, 1, json.dumps(
+                            {"phase": phase, "ok": True}, separators=(",", ":")
+                        ).encode("ascii"))
+            except ValueError:
+                try:
+                    _websocket_frame(self.connection, 8, struct.pack("!H", 1002))
+                except OSError:
+                    pass
+            except (EOFError, OSError, UnicodeDecodeError):
+                pass
+            finally:
+                if active:
+                    bridge.touch(3, x, y)
 
         def do_POST(self):
             if self.path == "/api/location" and not self._location_allowed():

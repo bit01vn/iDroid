@@ -110,8 +110,101 @@ const metaEl = document.getElementById('meta');
 
 let activePointer = null;
 let lastCoordinates = [0.5, 0.5];
-let pendingMove = null;
-let moveFrame = null;
+let pointerTransport = null;
+let inputSocket = null;
+let socketMove = null;
+let socketDirty = false;
+let socketUncertain = false;
+const deferredCommands = [];
+let socketEnd = null;
+let socketEndAwaitingAck = null;
+let socketTimer = null;
+let socketDeadline = 0;
+let socketFinished = Promise.resolve();
+let finishSocketGesture = null;
+const SOCKET_BUFFER_LIMIT = 16384;
+
+function connectInput() {
+  if (inputSocket || typeof WebSocket === 'undefined') return;
+  let socket;
+  try { socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/input`); }
+  catch (_) { return; }
+  inputSocket = socket;
+  socket.onclose = () => {
+    if (inputSocket !== socket) return;
+    inputSocket = null;
+    socketDirty = false;
+    if (pointerTransport === 'ws' || finishSocketGesture) socketFailure();
+  };
+  socket.onerror = () => socket.close();
+  socket.onmessage = event => {
+    let message;
+    try { message = JSON.parse(event.data); } catch (_) { return; }
+    if (!socketEndAwaitingAck || message.phase !== socketEndAwaitingAck || message.ok !== true) return;
+    clearTimeout(socketTimer);
+    socketTimer = null;
+    socketEndAwaitingAck = null;
+    socketDirty = false;
+    pointerTransport = null;
+    finishSocketGesture();
+    finishSocketGesture = null;
+  };
+}
+function socketFailure() {
+  if (socketTimer !== null) clearTimeout(socketTimer);
+  socketTimer = null;
+  socketMove = socketEnd = null;
+  socketEndAwaitingAck = null;
+  socketUncertain = true;
+  deferredCommands.length = 0;
+  activePointer = null;
+  pointerTransport = null;
+  metaEl.textContent = 'Input connection lost. Reload the page to retry.';
+  if (finishSocketGesture) finishSocketGesture();
+  finishSocketGesture = null;
+  if (inputSocket) inputSocket.close();
+}
+function drainSocket() {
+  socketTimer = null;
+  const socket = inputSocket;
+  if (!socket || socket.readyState !== WebSocket.OPEN || Date.now() >= socketDeadline) {
+    socketFailure();
+    return;
+  }
+  try {
+    if (socket.bufferedAmount < SOCKET_BUFFER_LIMIT) {
+      if (socketMove) { socket.send(JSON.stringify(socketMove)); socketMove = null; }
+      if (socketEnd) {
+        socket.send(JSON.stringify(socketEnd));
+        socketEndAwaitingAck = socketEnd.phase;
+        socketEnd = null;
+        socketTimer = setTimeout(socketFailure, 2500);
+        return;
+      }
+    }
+  } catch (_) { socketFailure(); return; }
+  if (socketMove || socketEnd) socketTimer = setTimeout(drainSocket, 10);
+}
+function socketTouch(body) {
+  if (body.phase === 0) {
+    socketUncertain = false;
+    socketFinished = new Promise(resolve => { finishSocketGesture = resolve; });
+    socketDirty = true;
+    try { inputSocket.send(JSON.stringify(body)); }
+    catch (_) { socketFailure(); }
+  } else {
+    if (body.phase === 1) socketMove = body;
+    else socketEnd = body;
+    socketDeadline = Date.now() + 2500;
+    if (socketTimer === null) drainSocket();
+  }
+}
+// Wait until the bridge accepts the release before sending an HTTP command.
+async function fenceSocket() {
+  await socketFinished;
+  if (socketUncertain) throw new Error('input delivery uncertain');
+}
+connectInput();
 const sendQueue = [];
 let flushing = false;
 let streamFailed = false;
@@ -164,6 +257,7 @@ async function flushQueue() {
     while (sendQueue.length > 0) {
       const item = sendQueue.shift();
       try {
+        if (socketDirty || socketUncertain) await fenceSocket();
         await boundedFetch(item.path, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
@@ -172,8 +266,8 @@ async function flushQueue() {
       } catch (_) {
         sendQueue.length = 0;
         activePointer = null;
-        discardPendingMove();
         metaEl.textContent = 'Input failed. Release the pointer and try again.';
+        if (socketUncertain) continue;
         try {
           await boundedFetch('/api/touch', {method: 'POST',
             headers: {'Content-Type': 'application/json'},
@@ -183,10 +277,15 @@ async function flushQueue() {
     }
   } finally {
     flushing = false;
+    connectInput();
   }
 }
 
 function post(path, body) {
+  if (path !== '/api/touch' && activePointer !== null) {
+    deferredCommands.push({path, body});
+    return;
+  }
   // Coalesce consecutive move events already queued while keeping down/up/cancel strictly ordered.
   if (
     path === '/api/touch' &&
@@ -202,44 +301,33 @@ function post(path, body) {
   flushQueue();
 }
 
-function discardPendingMove() {
-  if (moveFrame !== null) cancelAnimationFrame(moveFrame);
-  moveFrame = null;
-  pendingMove = null;
-}
-
-function flushPendingMove() {
-  if (moveFrame !== null) cancelAnimationFrame(moveFrame);
-  moveFrame = null;
-  if (pendingMove !== null) {
-    const body = pendingMove;
-    pendingMove = null;
-    post('/api/touch', body);
-  }
-}
-
 img.addEventListener('pointerdown', (e) => {
-  if (activePointer !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (socketUncertain || activePointer !== null || finishSocketGesture || (e.pointerType === 'mouse' && e.button !== 0)) return;
   e.preventDefault();
   img.setPointerCapture(e.pointerId);
   activePointer = e.pointerId;
   const [x, y] = coords(e);
   lastCoordinates = [x, y];
-  post('/api/touch', {phase: 0, x, y});
+  pointerTransport = !flushing && !sendQueue.length && inputSocket && inputSocket.readyState === WebSocket.OPEN ? 'ws' : 'http';
+  if (pointerTransport === 'ws') socketTouch({phase: 0, x, y});
+  else post('/api/touch', {phase: 0, x, y});
 });
 img.addEventListener('pointermove', (e) => {
   if (activePointer !== e.pointerId) return;
   const [x, y] = coords(e);
   lastCoordinates = [x, y];
-  pendingMove = {phase: 1, x, y};
-  if (moveFrame === null) moveFrame = requestAnimationFrame(flushPendingMove);
+  // Send immediately when idle; post() retains only the newest queued move
+  // while an earlier request is in flight. Input need not wait for paint.
+  if (pointerTransport === 'ws') socketTouch({phase: 1, x, y});
+  else post('/api/touch', {phase: 1, x, y});
 });
 function endPointer(e, phase, useLast = false) {
   if (activePointer !== e.pointerId) return;
   activePointer = null;
-  flushPendingMove();
   const [x, y] = useLast ? lastCoordinates : coords(e);
-  post('/api/touch', {phase, x, y});
+  if (pointerTransport === 'ws') socketTouch({phase, x, y});
+  else { pointerTransport = null; post('/api/touch', {phase, x, y}); }
+  for (const item of deferredCommands.splice(0)) post(item.path, item.body);
 }
 img.addEventListener('pointerup', (e) => endPointer(e, 2));
 img.addEventListener('pointercancel', (e) => endPointer(e, 3));

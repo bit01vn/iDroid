@@ -5,34 +5,170 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync('docker/idroid_web_panel/page.html', 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-const handlers = {};
-const img = {addEventListener: (name, cb) => handlers[name] = cb,
-  getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}),
-  setPointerCapture() {}};
-let nextFrame = 0;
-const frames = new Map();
-const requests = [];
-const context = {document: {getElementById: id => id === 'screen' ? img : {style: {}}},
-  AbortController, setTimeout: () => 1, clearTimeout() {},
-  requestAnimationFrame: cb => { frames.set(++nextFrame, cb); return nextFrame; },
-  cancelAnimationFrame: id => frames.delete(id),
-  fetch: async (path, options) => {
-    if (path === '/api/touch') requests.push(JSON.parse(options.body));
-    return {ok: true, json: async () => ({connected: false})};
-  }};
-vm.runInNewContext(script, context);
+const tick = () => new Promise(resolve => setImmediate(resolve));
 const event = (x, button = 0) => ({pointerId: 7, pointerType: 'mouse', button,
   clientX: x, clientY: 50, preventDefault() {}});
-handlers.pointerdown(event(10, 2));
-assert.equal(requests.length, 0);
-handlers.pointerdown(event(10));
-handlers.pointermove(event(20));
-handlers.pointermove(event(30));
-assert.equal(frames.size, 1);
-handlers.pointerup(event(40));
-assert.equal(frames.size, 0);
-setImmediate(() => {
-  assert.deepEqual(requests.map(x => x.phase), [0, 1, 2]);
-  assert.equal(requests[1].x, 0.3);
-  assert.equal(requests[2].x, 0.4);
-});
+
+function setup(socketEnabled = false) {
+  const handlers = {}, requests = [], pending = [];
+  const meta = {style: {}, textContent: ''};
+  const img = {addEventListener: (name, cb) => handlers[name] = cb,
+    getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}),
+    setPointerCapture() {}};
+  const context = {document: {getElementById: id => id === 'screen' ? img : meta},
+    AbortController, setTimeout: () => 1, clearTimeout() {},
+    fetch: (path, options) => {
+      if (path !== '/api/touch' && path !== '/api/key')
+        return Promise.resolve({ok: true, json: async () => ({connected: false})});
+      requests.push({path, body: JSON.parse(options.body)});
+      return new Promise((resolve, reject) => pending.push({resolve, reject}));
+    }};
+  const sockets = [];
+  if (socketEnabled) {
+    context.location = {protocol: 'http:', host: 'example.test'};
+    context.WebSocket = class {
+      static OPEN = 1;
+      constructor(url) { this.url = url; this.readyState = 0; this.bufferedAmount = 0; this.sent = []; sockets.push(this); }
+      send(data) { this.sent.push(JSON.parse(data)); }
+      close() { this.readyState = 3; if (this.onclose) this.onclose(); }
+      open() { this.readyState = 1; }
+      message(value) { this.onmessage({data: JSON.stringify(value)}); }
+    };
+  }
+  vm.runInNewContext(script, context);
+  return {handlers, requests, pending, meta, context, sockets};
+}
+async function finish(env, ok = true) {
+  env.pending.shift().resolve({ok, status: ok ? 204 : 500});
+  await tick();
+}
+
+(async () => {
+  const env = setup(), h = env.handlers;
+  h.pointerdown(event(10, 2));
+  assert.equal(env.requests.length, 0);
+  h.pointerdown(event(10));
+  h.pointermove(event(20));
+  h.pointermove(event(30));
+  assert.deepEqual(env.requests.map(r => r.body.phase), [0]);
+  await finish(env);
+  // The latest move starts as soon as down completes, without a paint callback.
+  assert.deepEqual(env.requests.map(r => r.body.phase), [0, 1]);
+  assert.equal(env.requests[1].body.x, .3);
+  h.pointermove(event(40));
+  h.pointermove(event(50));
+  h.pointerup(event(60));
+  await finish(env);
+  assert.equal(env.requests[2].body.x, .5);
+  await finish(env);
+  assert.deepEqual(env.requests.map(r => r.body.phase), [0, 1, 1, 2]);
+  assert.equal(env.requests[3].body.x, .6);
+  await finish(env);
+
+  // With no request in flight, a move starts immediately, without waiting
+  // for requestAnimationFrame (which may be throttled or never run).
+  const idle = setup(), i = idle.handlers;
+  i.pointerdown(event(10));
+  await finish(idle);
+  i.pointermove(event(25));
+  assert.equal(idle.requests.length, 2);
+  assert.equal(idle.requests[1].body.x, .25);
+  i.pointerup(event(30));
+  await finish(idle);
+  await finish(idle);
+
+  // Moves never cross a key or a release and a following pointer down.
+  const ordered = setup(), o = ordered.handlers;
+  o.pointerdown(event(10));
+  o.pointermove(event(20));
+  ordered.context.sendKey('home');
+  o.pointermove(event(30));
+  o.pointerup(event(40));
+  o.pointerdown(event(50));
+  for (let i = 0; i < 5; i++) await finish(ordered);
+  assert.deepEqual(ordered.requests.map(r => r.path === '/api/key' ? 'key' : r.body.phase),
+    [0, 1, 2, 'key', 0]);
+
+  // Socket sends are ordered and a queued HTTP control waits for the release ACK.
+  const ws = setup(true), w = ws.handlers, socket = ws.sockets[0];
+  assert.equal(socket.url, 'ws://example.test/input');
+  socket.open();
+  w.pointerdown(event(10));
+  w.pointermove(event(20));
+  ws.context.sendKey('home');
+  w.pointerup(event(30));
+  assert.deepEqual(socket.sent.map(x => x.phase), [0, 1, 2]);
+  await tick();
+  assert.equal(ws.requests.length, 0);
+  socket.message({phase: 3, ok: true});
+  await tick();
+  assert.equal(ws.requests.length, 0);
+  socket.message({phase: 2, ok: true});
+  await tick();
+  assert.equal(ws.requests[0].path, '/api/key');
+  await finish(ws);
+
+  // Under socket backpressure keep only the newest unsent move and release.
+  const backed = setup(true), bk = backed.handlers, sk = backed.sockets[0];
+  sk.open();
+  bk.pointerdown(event(10));
+  sk.bufferedAmount = 20000;
+  bk.pointermove(event(20));
+  bk.pointermove(event(40));
+  bk.pointerup(event(50));
+  assert.deepEqual(sk.sent.map(x => x.phase), [0]);
+  sk.bufferedAmount = 0;
+  vm.runInNewContext('drainSocket()', backed.context);
+  assert.deepEqual(sk.sent.map(x => x.phase), [0, 1, 2]);
+  assert.equal(sk.sent[1].x, .4);
+  sk.message({phase: 2, ok: true});
+
+  // Closing mid-gesture clears it without replaying the input over HTTP.
+  const broken = setup(true), b = broken.handlers, bs = broken.sockets[0];
+  bs.open();
+  b.pointerdown(event(10));
+  b.pointermove(event(30));
+  bs.close();
+  b.pointerup(event(40));
+  b.pointerdown(event(50));
+  await tick();
+  assert.equal(broken.requests.length, 0);
+  assert.deepEqual(bs.sent.map(x => x.phase), [0, 1]);
+
+  // An absent release ACK cannot release queued HTTP controls or trigger replay.
+  const timeout = setup(true), th = timeout.handlers, ts = timeout.sockets[0];
+  ts.open();
+  th.pointerdown(event(10));
+  timeout.context.sendKey('home');
+  th.pointerup(event(30));
+  vm.runInNewContext('socketFailure()', timeout.context);
+  await tick();
+  assert.equal(timeout.requests.length, 0);
+  th.pointerdown(event(40));
+  assert.deepEqual(ts.sent.map(x => x.phase), [0, 2]);
+
+  // If the socket is not yet open the complete gesture uses HTTP.
+  const fallback = setup(true), fb = fallback.handlers;
+  fb.pointerdown(event(10));
+  fallback.sockets[0].open();
+  fb.pointermove(event(20));
+  fb.pointerup(event(30));
+  for (let n = 0; n < 3; n++) await finish(fallback);
+  assert.deepEqual(fallback.requests.map(r => r.body.phase), [0, 1, 2]);
+  assert.equal(fallback.sockets[0].sent.length, 0);
+
+  // A failed request clears queued input, cancels at the latest position and
+  // ignores the old pointer's release, rather than replaying stale moves.
+  const failed = setup(), f = failed.handlers;
+  await tick();
+  f.pointerdown(event(10));
+  f.pointermove(event(80));
+  f.pointerup(event(90));
+  await finish(failed, false);
+  assert.deepEqual(failed.requests.map(r => r.body.phase), [0, 3]);
+  assert.equal(failed.requests[1].body.x, .8);
+  f.pointerup(event(90));
+  await finish(failed);
+  assert.equal(failed.requests.length, 2);
+  assert.match(failed.meta.textContent, /Input failed/);
+})().catch(error => { console.error(error); process.exitCode = 1; });

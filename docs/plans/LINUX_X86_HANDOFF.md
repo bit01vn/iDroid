@@ -1,5 +1,31 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Persistent ordered web pointer transport (2026-12-29)
+
+Terra implemented an optional WebSocket pointer path at `/input`; Luna
+implemented the backend and protocol/socket tests. Moves no longer wait for
+one HTTP response each. A gesture selects its transport at down, preserves
+ordered edges, coalesces buffered moves and waits for a release ACK before
+HTTP controls. Uncertain socket failure stops input without replay. HTTP is
+retained when a socket is unavailable at gesture start. The backend validates
+origin, handshake, bounded masked text, exact fields and contact transitions,
+and cancels a held touch on disconnect. Nine socket tests, eight HTTP tests,
+the Node input regression and all 33 lifecycle tests passed after integration.
+
+Root tested a separate C++ panel on 8081 against the running NVIDIA guest:
+36 paced moves over 600 ms switched Home pages, visually confirmed; release
+ACK arrived in 0.610 s including the gesture. Reverse gesture ACK also passed.
+This was an API client, not physical touch or a browser presentation test.
+The reproducible synthetic localhost benchmark is
+`python3 scripts/benchmark_web_input_transport.py --moves 120 --trials 3`.
+Across three ABBA blocks with equal delivered events, median wall time was
+19.20 ms HTTP and 1.88 ms WebSocket; combined client/server process CPU was
+20.51 ms versus 2.29 ms. Connections were established before timing and moves
+were unpaced, so these results measure transport throughput/overhead only.
+They cannot establish native UI latency or guest rendering speedup.
+The earlier lifecycle startup failure did not reproduce after backend edits
+finished; all 33 tests now pass.
+
 ## Shared JIT pool capacity clarification (2026-12-29)
 
 Host inspection found `/home/bit01/idroid-ipad/cache/shared_tb.pool` at about
