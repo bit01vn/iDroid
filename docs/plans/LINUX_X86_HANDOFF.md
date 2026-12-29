@@ -1,5 +1,37 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P3 nearest-rank p99 and paired AB/BA boot comparison (2026-12-29)
+
+Extended `MetricSummary` (`tools/linux_x86/domain/value_objects/metric_summary.py`)
+and `SummarizePerformanceRun` (`tools/linux_x86/application/use_cases/summarize_performance_run.py`)
+to compute nearest-rank `p99` alongside `p50`, `p95`, `maximum`, and
+`over_100ms_ratio`. Added `ComparePairedBootRuns`
+(`tools/linux_x86/application/use_cases/compare_paired_boot_runs.py`) to
+validate matched `(cohort, scenario)` AB/BA boot pairs, compute deterministic-seed
+paired bootstrap 95% confidence intervals on `B - A`, flag insufficient P3
+sample counts (`< 5` boot pairs, `< 100` trials, `< 1000` frame intervals), and
+evaluate P5 acceptance gates (`>= 10%` primary improvement with `ci95_high < 0`,
+`<= 5%` regression on other metrics, zero functional failures). Unit suites
+passed: `tests/host/linux_x86/unit/application` (16/16),
+`tests/host/linux_x86/unit/domain` (16/16), and integration suites
+`test_performance_window.py` (3/3) and `test_linux_process_sample_source.py`
+(3/3). No live AB/BA boot pair has been executed yet.
+
+## P1c process identity and scenario-driven benchmark support (2026-12-29)
+
+Added `scripts/process_identity.py` with injectable `proc_root` to snapshot
+`{pid, start_time, exe, boot_id}` before and after scenarios and classify
+transitions as `resumed`, `new`, or `unknown`. Extended
+`scripts/scene_recognition.py` with configurable `crop_box` and `ScenarioSpec`,
+and updated `scripts/benchmark_linux_x86_ipad.py` with `default_p1c_scenarios()`
+(`home_ab`, `home_ba`, `settings_scroll`, `files_recents`, `switcher_toggle`)
+and injectable `process_snapshotter` recording `process_identity_before`,
+`process_identity_after`, and `process_transition` in schema 4 reports.
+Unit suites passed: `test_process_identity.py` (6/6),
+`test_scene_recognition.py` (5/5), `test_measure_panel_swipes.py` (16/16),
+`test_benchmark_linux_x86_ipad.py` (7/7), and `test_capture_linux_x86_control.py`
+(5/5). Live Settings/Files/Switcher reference fixtures and guest runs remain open.
+
 ## Non-Android DisplayOut stub alignment (2026-12-29)
 
 Updated the `#ifndef __ANDROID__` `DisplayOut` stub in

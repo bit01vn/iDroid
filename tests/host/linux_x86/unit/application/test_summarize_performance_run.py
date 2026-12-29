@@ -55,6 +55,7 @@ class SummarizePerformanceRunTest(unittest.TestCase):
         self.assertEqual(s.missing_count, 1)
         self.assertEqual(s.p50, 10.0)
         self.assertEqual(s.p95, 19.0)
+        self.assertEqual(s.p99, 120.0)
         self.assertEqual(s.maximum, 120.0)
         self.assertAlmostEqual(s.over_100ms_ratio or 0.0, 0.05)
         self.assertEqual(s.missing_reasons, ("stream_reconnecting",))

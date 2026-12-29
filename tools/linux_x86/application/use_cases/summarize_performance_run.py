@@ -46,6 +46,7 @@ class SummarizePerformanceRun:
             missing = grouped_missing.get(key, ())
             p50 = _percentile(values, 0.50)
             p95 = _percentile(values, 0.95)
+            p99 = _percentile(values, 0.99)
             maximum = values[-1] if values else None
             over_100ms_ratio: float | None = None
             if values and unit == "ms":
@@ -60,6 +61,7 @@ class SummarizePerformanceRun:
                     missing_count=len(missing),
                     p50=p50,
                     p95=p95,
+                    p99=p99,
                     maximum=maximum,
                     over_100ms_ratio=over_100ms_ratio,
                     missing_reasons=tuple(sorted(set(missing))),

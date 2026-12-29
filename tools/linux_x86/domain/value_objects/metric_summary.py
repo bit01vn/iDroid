@@ -19,4 +19,5 @@ class MetricSummary:
     maximum: float | None
     over_100ms_ratio: float | None
     missing_reasons: tuple[str, ...]
+    p99: float | None = None
 
