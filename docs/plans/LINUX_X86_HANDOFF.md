@@ -1,5 +1,30 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P0 inventory in restricted workspace (2026-12-29)
+
+P0 remains blocked: the sandbox cannot identify the host session, its executable,
+effective TB configuration, pool mappings or GPU. `scripts/idroid-x86 status`
+reported STOPPED in the sandbox namespace; this is not evidence that the host
+session is stopped. No session was restarted and no Data or defaults changed.
+The observed ASLR setting was 2. Repeat inventory with host process visibility
+before selecting a control. Do not enable the failed background cap.
+
+At `1901d3d92c244bfc465e415f856b5a199342eab8`, the previously local changes
+and untracked helper fixture remained present. Private evidence including the
+diff, fixture, candidate binary hashes, status, commands' output and exit codes
+is under `build/performance/p0-inventory.6jWv2r/` (ignored by Git).
+The local timeline has fixed 4096 swap and 256 touch limits and filters move
+events; it does not establish a fresh complete timeline. The helper fixture and
+runner add seven sibling translation/prehit checks, private and unavailable-store
+fallback, and SMC/fork/thread coverage; a clean build was not reproduced here.
+
+The benchmark (3), panel (8), summary (2), sample (3), window (2), and
+process-sample (3) tests passed. Swipes ran four tests with one socket error;
+all 16 bridge tests errored at socket setup because sandbox socket creation was
+denied. These are environment blockers, not passing integration results. Rerun
+the two suites with localhost access and perform the runtime inventory and clean
+build before relying on the control. No live latency measurement was performed.
+
 ## Linux x86 responsiveness and benchmark corrections (2026-12-29)
 
 This is the single handoff. Update it after each implementation, measurement,
