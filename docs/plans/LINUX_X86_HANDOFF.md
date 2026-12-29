@@ -1,5 +1,53 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Memory cap (64 MiB TB) & widget scheduling optimization (2026-12-29)
+
+- **Objective:** Reduce per-process QEMU TCG RAM overhead and diagnose/improve
+  slow Home widget loading on Linux `x86_64` (`i5-13500`, 32 GiB RAM, GTX 1660 Ti).
+- **Revision:** Baseline `d330decb`; milestone commits `cdd5b924`, `76f70157`,
+  `dbf6b207` (plus regression test alignment & handoff).
+- **Agents:** Hydrogen Medium (Coordinator), Hydrogen Low (Memory & QEMU),
+  Helium Low (Home & Widgets).
+- **Root Causes:**
+  1. `default_translation_cache_mib()` in `tools/linux_x86/linux_session.py`
+     defaulted to `128` MiB on `>= 24 GiB` hosts; with `MADV_HUGEPAGE` in
+     `tcg/region.c`, top processes (`SpringBoard`, `backboardd`, `chronod`,
+     etc.) committed `131,068 KiB` `Private_Dirty` each (`102,400 KiB`
+     `AnonHugePages`), driving total PSS to `16,196.7 MiB` across 138
+     processes (`9,391.7 MiB` `anon_exec_pss`) and `478–517 MiB` estimated
+     `CPUJumpCache` (`TB_JMP_CACHE_BITS=14`, 256 KiB/thread).
+  2. Host memory pressure dropped `MemAvailable / MemTotal` below 35%,
+     triggering `ikernel` `early_appex` jetsam sheds (`91` sheds post-Home,
+     repeatedly killing widget extensions).
+  3. `scripts/idroid-x86` pinned `chronod` (`IDROID_E_CORES`) and all widget
+     `.appex` / `WidgetRenderer_*` processes (`--e-cores-widgets`) to E-cores,
+     causing `6` `ChronodWidgetExtensionWatchdog` kills and delayed widget
+     spawns; `gpu-host` also logged `WidgetRenderer_` `primitive_color_fragment: status 1` pipeline refusals.
+- **Implementation:**
+  1. `tools/linux_x86/domain/widget_metrics.py`,
+     `tools/linux_x86/infrastructure/widget_log_parser.py`,
+     `tests/host/linux_x86/unit/test_widget_metrics.py` (`cdd5b924`): SOLID
+     T0–T7 widget lifecycle value object and log parser (0 errors/warnings in
+     CodingPlan `audit_solid_and_completeness.py`).
+  2. `tools/linux_x86/linux_session.py`,
+     `tests/host/linux_x86/integration/test_translation_cache_cap.py`,
+     `tests/host/linux_x86/integration/test_session_lifecycle.py` (`76f70157`):
+     capped `default_translation_cache_mib()` at `64` MiB on `>= 24 GiB` hosts
+     (verified via `probe_translation_cache.py` to avoid 16/32 MiB thrashing
+     with identical 131k-block speed to 128 MiB).
+  3. `scripts/idroid-x86`,
+     `tests/host/linux_x86/unit/test_idroid_x86_widget_scheduling.py` (`dbf6b207`):
+     removed `chronod` from default `IDROID_E_CORES` and removed
+     `--e-cores-widgets`.
+  4. Evaluated opt-in `IDROID_QEMU_NO_THP=1` (`QEMU_MADV_NOHUGEPAGE` in
+     `tcg/region.c`); live multi-process PSS was unchanged (`14,266.1 MiB` vs
+     `14,235.8 MiB`), so the QEMU patch was reverted cleanly.
+- **Measured Live Results (Matched Cold Boots, `~/idroid-ipad/root`, `--gpu`):**
+  - **75s checkpoint:** P0 (`128 MiB`) 138 procs, `16,196.7 MiB` PSS (`117.4 MiB/proc`), `9,391.7 MiB` `anon_exec_pss`, `24` jetsam sheds vs P2a (`64 MiB`) 147 procs, `14,746.5 MiB` PSS (`100.3 MiB/proc`, `-14.6%`/proc), `7,697.3 MiB` `anon_exec_pss` (`-18.0%`), `0` jetsam sheds; P3b (`64 MiB` + unpinned widgets) 151 procs, `15,125.4 MiB` PSS (`100.2 MiB/proc`), `0` jetsam sheds, widget `.appex` spawns 5–10 s earlier (`FindMyWidgetItems` `56.7s` vs `61.3s`, `WeatherWidget` `60.3s` vs `70.2s`, `StocksWidget` `63.6s` vs `75.0s`).
+  - **Post-Home checkpoint:** P0 `15,634.7 MiB` PSS (`119` procs), `91` jetsam sheds, `6` watchdogs, `T2=148.1s` vs P2a `13,298.5 MiB` PSS (`-14.9%`, `122` procs), `42` jetsam sheds (`-53.8%`), `T2=142.2s` vs P3b `14,235.8 MiB` PSS (`131` procs), `46` jetsam sheds, `T2=147.8s` (Clock/Calendar/Maps/Weather rendered by `170s`).
+- **Tests Executed (after final edit):** `test_widget_metrics.py` + `test_idroid_x86_widget_scheduling.py` + `test_translation_cache_cap.py` + `test_session_lifecycle.py` (42/42), `unit/application` (31/31), `unit/domain` (16/16), `test_measure_panel_swipes.py` (16/16), `test_benchmark_linux_x86_ipad.py` (7/7), `test_web_panel_bridge.py` (17/17), `test_web_panel.py` (8/8), and `./scripts/idroid-x86 smoke` (PASS).
+- **Known Limitations & Remaining Work:** `ChronodWidgetExtensionWatchdog` (`6` kills) and `WidgetRenderer_Default` `signal 9` kills still occur during heavy cold boot; `gpu-host` `WidgetRenderer_` `primitive_color_fragment: status 1` pipeline refusal remains open in `metal2vulkan`/`reims-vgpu`; `TB_JMP_CACHE_BITS` (`14 -> 12/13`, ~400 MiB potential savings) and `execve`-time per-role `-tb-size` remain future P2 candidates if `>= 20%` total PSS reduction is required.
+
 ## P5 soak and rollback rehearsal tooling (2026-12-29)
 
 Added `tools/linux_x86/application/use_cases/evaluate_p5_soak.py`
