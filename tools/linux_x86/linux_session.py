@@ -401,6 +401,8 @@ class LinuxSession:
                         panel_command += ["--location-socket", environment["IDROID_SESSION_LOCATION_SOCKET"]]
                     if state.get("network_home"):
                         panel_command += ["--network-home", state["network_home"]]
+                    if root is not None:
+                        panel_command += ["--peripheral-home", str(root.parent)]
                     native = panel.parent / "libidroid-panel-encoder.so"
                     if native.is_file():
                         panel_command += ["--native-encoder", str(native)]

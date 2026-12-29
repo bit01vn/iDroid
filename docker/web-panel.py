@@ -37,6 +37,8 @@ from idroid_web_panel.location_service import LocationService
 from idroid_web_panel.geoclue_location_source import GeoClueLocationSource
 from idroid_web_panel.battery_location_sink import BatteryLocationSink
 from idroid_web_panel.file_network_status_reader import FileNetworkStatusReader
+from idroid_web_panel.peripheral_device import DeviceType
+from idroid_web_panel.peripheral_manager import PeripheralManager
 
 def _host_matches(url_header: str, host_header: str) -> bool:
     parsed = urlparse(url_header)
@@ -87,10 +89,12 @@ def _read_websocket_frame(rfile):
             raise ValueError("invalid WebSocket length")
     if opcode >= 8 and (length > 125 or not fin):
         raise ValueError("invalid WebSocket control frame")
-    if opcode not in (1, 8, 9, 10):
+    if opcode not in (1, 2, 8, 9, 10):
         raise ValueError("unsupported WebSocket opcode")
     if opcode == 1 and length > MAX_CONTROL_BODY:
         raise ValueError("WebSocket input too large")
+    if opcode == 2 and length > (4 << 20):
+        raise ValueError("WebSocket binary input too large")
     mask = rfile.read(4)
     payload = rfile.read(length)
     if len(mask) != 4 or len(payload) != length:
@@ -98,7 +102,7 @@ def _read_websocket_frame(rfile):
     return opcode, bytes(value ^ mask[i & 3] for i, value in enumerate(payload))
 
 
-def make_handler(bridge: PanelBridge, location=None, network=None):
+def make_handler(bridge: PanelBridge, location=None, network=None, peripherals: PeripheralManager | None = None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         # Small JSON headers and bodies are separate writes. On keep-alive
@@ -149,6 +153,17 @@ def make_handler(bridge: PanelBridge, location=None, network=None):
         def do_GET(self):
             if self.path == "/input":
                 self._input_websocket()
+            elif self.path == "/api/peripherals":
+                if peripherals is None:
+                    self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "peripherals are unavailable")
+                    return
+                body = json.dumps(peripherals.get_all_statuses()).encode()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
             elif self.path == "/api/network":
                 if not self._host_access_allowed(network is not None):
                     self.send_error(HTTPStatus.FORBIDDEN, "host network status is unavailable for this viewer")
@@ -313,9 +328,61 @@ def make_handler(bridge: PanelBridge, location=None, network=None):
                         continue
                     if opcode == 10:
                         continue
+                    if opcode == 2:
+                        if peripherals is not None and len(payload) >= 1:
+                            tag = payload[0]
+                            if tag == 0x01:
+                                peripherals.write_mic_pcm(payload[1:])
+                            elif tag == 0x02 and len(payload) >= 9:
+                                width, height = struct.unpack("<II", payload[1:9])
+                                peripherals.write_camera_frame(width, height, payload[9:])
+                        continue
                     try:
                         data = json.loads(payload.decode("utf-8"), parse_constant=_reject_constant)
-                        if not isinstance(data, dict) or set(data) != {"phase", "x", "y"}:
+                        if not isinstance(data, dict):
+                            raise InvalidControl("input must be a JSON object")
+                        msg_type = data.get("type")
+                        if msg_type is not None:
+                            if peripherals is None:
+                                continue
+                            if msg_type == "peripheral_control":
+                                dev = DeviceType(data["device"])
+                                action = data["action"]
+                                if action == "connect":
+                                    st = peripherals.connect(dev)
+                                elif action == "disconnect":
+                                    st = peripherals.disconnect(dev)
+                                else:
+                                    raise InvalidControl("invalid peripheral action")
+                                _websocket_frame(
+                                    self.connection,
+                                    1,
+                                    json.dumps(
+                                        {"type": "peripheral_status", **st.to_dict()},
+                                        separators=(",", ":"),
+                                    ).encode("utf-8"),
+                                )
+                            elif msg_type == "hid_key":
+                                peripherals.send_key(
+                                    int(data["page"]),
+                                    int(data["usage"]),
+                                    bool(data["down"]),
+                                )
+                            elif msg_type == "hid_pointer":
+                                peripherals.send_pointer(
+                                    int(data["buttons"]),
+                                    float(data["x"]),
+                                    float(data["y"]),
+                                )
+                            elif msg_type == "hid_wheel":
+                                peripherals.send_wheel(
+                                    float(data["dx"]),
+                                    float(data["dy"]),
+                                )
+                            else:
+                                raise InvalidControl("unknown message type")
+                            continue
+                        if set(data) != {"phase", "x", "y"}:
                             raise InvalidControl("input needs exactly phase, x and y")
                         phase = control_number(data, "phase", 0, 0, 3)
                         if phase != int(phase):
@@ -350,6 +417,8 @@ def make_handler(bridge: PanelBridge, location=None, network=None):
             finally:
                 if active:
                     bridge.touch(3, x, y)
+                if peripherals is not None:
+                    peripherals.disconnect_all()
 
         def do_POST(self):
             if self.path == "/api/location" and not self._location_allowed():
@@ -380,6 +449,30 @@ def make_handler(bridge: PanelBridge, location=None, network=None):
                 self.send_error(HTTPStatus.BAD_REQUEST, "control body is not a JSON object")
                 return
             try:
+                if self.path == "/api/peripherals":
+                    if peripherals is None:
+                        self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "peripherals are unavailable")
+                        return
+                    try:
+                        dev = DeviceType(data["device"])
+                        action = data["action"]
+                        if action == "connect":
+                            st = peripherals.connect(dev)
+                        elif action == "disconnect":
+                            st = peripherals.disconnect(dev)
+                        else:
+                            raise InvalidControl("action must be connect or disconnect")
+                    except (InvalidControl, KeyError, ValueError, TypeError) as exc:
+                        self.send_error(HTTPStatus.BAD_REQUEST, str(exc))
+                        return
+                    body = json.dumps(st.to_dict()).encode()
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if self.path == "/api/location":
                     mode = data.get("source")
                     if mode == "manual":
@@ -440,18 +533,20 @@ def main():
     ap.add_argument("--native-encoder", help="path to the optional C++ JPEG encoder library")
     ap.add_argument("--location-socket", help="opt-in same-user battery/location Unix link (loopback viewer only)")
     ap.add_argument("--network-home", type=Path, help="read local Linux network status (loopback viewer only)")
+    ap.add_argument("--peripheral-home", type=Path, help="host directory for mic/camera peripheral links (loopback viewer only)")
     args = ap.parse_args()
-    if (args.location_socket or args.network_home) and args.listen_host not in ("127.0.0.1", "::1"):
+    if (args.location_socket or args.network_home or args.peripheral_home) and args.listen_host not in ("127.0.0.1", "::1"):
         ap.error("host peripherals require a literal loopback listen address")
 
     bridge = PanelBridge(args.panel_host, args.panel_port, FrameEncoder(args.native_encoder))
     bridge.start()
+    peripherals = PeripheralManager.from_panel_bridge(bridge, args.peripheral_home)
     location = (LocationService(GeoClueLocationSource(), BatteryLocationSink(args.location_socket))
                 if args.location_socket else None)
     if location is not None:
         location.start()
     network = FileNetworkStatusReader(args.network_home) if args.network_home else None
-    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge, location, network))
+    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge, location, network, peripherals))
     print(f"[web-panel] listening on http://{args.listen_host}:{args.listen_port} encoder={bridge.encoder.backend}", flush=True)
     try:
         srv.serve_forever()
