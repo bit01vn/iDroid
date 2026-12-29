@@ -86,10 +86,10 @@ index 7c20d9d..09f93bf 100644
  
 diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
 new file mode 100644
-index 0000000..0f0947e
+index 0000000..5e7124a
 --- /dev/null
 +++ b/accel/tcg/idroid-shared-tb.c
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,460 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "qemu/osdep.h"
 +#include "qemu/target-info.h"
@@ -100,6 +100,7 @@ index 0000000..0f0947e
 +#include "tcg/tcg.h"
 +#include "store.h"
 +#include <sys/mman.h>
++#include <sys/syscall.h>
 +#include <link.h>
 +
 +bool idroid_portable_tb;
@@ -502,6 +503,53 @@ index 0000000..0f0947e
 +    }
 +    return true;
 +}
++
++static bool idroid_name_in_list(const char *name, const char *csv)
++{
++    if (!name || !*name || !csv || !*csv) {
++        return false;
++    }
++    size_t nlen = strnlen(name, 16);
++    const char *p = csv;
++    while (*p) {
++        const char *comma = strchr(p, ',');
++        size_t len = comma ? (size_t)(comma - p) : strlen(p);
++        if (len > 0 && len == nlen && !strncmp(p, name, len)) {
++            return true;
++        }
++        if (!comma) {
++            break;
++        }
++        p = comma + 1;
++    }
++    return false;
++}
++
++void idroid_apply_process_tb_cap(const char *name)
++{
++    const char *bg = getenv("IDROID_QEMU_BG_TB_MIB");
++    if (!bg || !*bg || !name || !*name) {
++        return;
++    }
++    if ((pid_t)syscall(SYS_gettid) != getpid()) {
++        return;
++    }
++    unsigned long mib = strtoul(bg, NULL, 10);
++    if (mib < 4 || mib >= 128) {
++        return;
++    }
++    if (!strncmp(name, "ik-", 3)) {
++        return;
++    }
++    const char *fg = getenv("IDROID_QEMU_FG_APPS");
++    if (!fg || !*fg) {
++        fg = "launchd,SpringBoard,backboardd,Preferences,MobileSafari,Files,AppStore,com.apple.WebKit";
++    }
++    if (idroid_name_in_list(name, fg)) {
++        return;
++    }
++    idroid_tcg_region_cap((size_t)mib * 1024u * 1024u);
++}
 diff --git a/accel/tcg/meson.build b/accel/tcg/meson.build
 index 002aa8f..5fa9207 100644
 --- a/accel/tcg/meson.build
@@ -730,10 +778,10 @@ index fba4e9d..c4d8b6d 100644
          return existing_tb;
 diff --git a/include/exec/idroid-shared-tb.h b/include/exec/idroid-shared-tb.h
 new file mode 100644
-index 0000000..5099e24
+index 0000000..76f3919
 --- /dev/null
 +++ b/include/exec/idroid-shared-tb.h
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,22 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#ifndef IDROID_SHARED_TB_H
 +#define IDROID_SHARED_TB_H
@@ -751,6 +799,8 @@ index 0000000..5099e24
 +                       void *generated, int code_size, int search_size);
 +void idroid_note_translate(uint64_t pc);
 +void idroid_shared_summary(void);
++void idroid_tcg_region_cap(size_t cap_bytes);
++void idroid_apply_process_tb_cap(const char *name);
 +bool idroid_share_tb(TCGTBCPUState state, TranslationBlock *tb,
 +                     void *guest_code, void *generated, size_t total);
 +#endif
@@ -831,10 +881,18 @@ index 85e68ef..062f04c 100644
      /* Start time of task after system boot in clock ticks */
      uint64_t start_boottime;
 diff --git a/linux-user/syscall.c b/linux-user/syscall.c
-index 2060e56..393e89b 100644
+index 2060e56..a43b8cf 100644
 --- a/linux-user/syscall.c
 +++ b/linux-user/syscall.c
-@@ -3124,6 +3124,69 @@ static void unlock_iovec(struct iovec *vec, abi_ulong target_addr,
+@@ -143,6 +143,7 @@
+ #include "qemu/selfmap.h"
+ #include "user/syscall-trace.h"
+ #include "special-errno.h"
++#include "exec/idroid-shared-tb.h"
+ #include "qapi/error.h"
+ #include "fd-trans.h"
+ #include "user/cpu_loop.h"
+@@ -3124,6 +3125,69 @@ static void unlock_iovec(struct iovec *vec, abi_ulong target_addr,
      g_free(vec);
  }
  
@@ -904,7 +962,7 @@ index 2060e56..393e89b 100644
  static inline int target_to_host_sock_type(int *type)
  {
      int host_type = 0;
-@@ -6350,6 +6413,9 @@ abi_long do_arch_prctl(CPUX86State *env, int code, abi_ulong addr)
+@@ -6350,6 +6414,9 @@ abi_long do_arch_prctl(CPUX86State *env, int code, abi_ulong addr)
  # define SYSCALL_DISPATCH_FILTER_ALLOW 0
  # define SYSCALL_DISPATCH_FILTER_BLOCK 1
  #endif
@@ -914,7 +972,7 @@ index 2060e56..393e89b 100644
  #ifndef PR_SME_SET_VL
  # define PR_SME_SET_VL  63
  # define PR_SME_GET_VL  64
-@@ -6438,6 +6504,10 @@ static abi_long do_prctl_syscall_user_dispatch(CPUArchState *env,
+@@ -6438,6 +6505,10 @@ static abi_long do_prctl_syscall_user_dispatch(CPUArchState *env,
          ts->sys_dispatch_len = -1;
          return 0;
      case PR_SYS_DISPATCH_ON:
@@ -925,7 +983,7 @@ index 2060e56..393e89b 100644
          if (arg3 && arg3 + arg4 <= arg3) {
              return -TARGET_EINVAL;
          }
-@@ -6447,6 +6517,7 @@ static abi_long do_prctl_syscall_user_dispatch(CPUArchState *env,
+@@ -6447,6 +6518,7 @@ static abi_long do_prctl_syscall_user_dispatch(CPUArchState *env,
          ts->sys_dispatch = arg3;
          ts->sys_dispatch_len = arg4;
          ts->sys_dispatch_selector = arg5;
@@ -933,7 +991,17 @@ index 2060e56..393e89b 100644
          return 0;
      default:
          return -TARGET_EINVAL;
-@@ -11590,6 +11661,14 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+@@ -6492,6 +6564,9 @@ static abi_long do_prctl(CPUArchState *env, abi_long option, abi_long arg2,
+             }
+             ret = get_errno(prctl(PR_SET_NAME, (uintptr_t)name,
+                                   arg3, arg4, arg5));
++            if (ret == 0) {
++                idroid_apply_process_tb_cap((const char *)name);
++            }
+             unlock_user(name, arg2, 0);
+             return ret;
+         }
+@@ -11590,6 +11665,14 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
              }
          }
          return ret;
@@ -948,7 +1016,7 @@ index 2060e56..393e89b 100644
  #if defined(TARGET_NR_preadv)
      case TARGET_NR_preadv:
          {
-@@ -14137,13 +14216,15 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+@@ -14137,13 +14220,15 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
  static bool sys_dispatch(CPUState *cpu, TaskState *ts)
  {
      abi_ptr pc;
@@ -1147,7 +1215,7 @@ index ee27266..01300fd 100644
  
  static void tcg_out_tb_start(TCGContext *s)
 diff --git a/tcg/region.c b/tcg/region.c
-index 2181267..9c778d2 100644
+index 2181267..bc8d953 100644
 --- a/tcg/region.c
 +++ b/tcg/region.c
 @@ -23,6 +23,9 @@
@@ -1236,6 +1304,50 @@ index 2181267..9c778d2 100644
          struct tcg_region_tree *rt = region_trees + i * tree_size;
  
          /* Increment the refcount first so that destroy acts as a reset */
+@@ -422,6 +431,43 @@ void tcg_region_reset_all(void)
+     tcg_region_tree_reset_all();
+ }
+ 
++#ifdef CONFIG_USER_ONLY
++#include "exec/idroid-shared-tb.h"
++void idroid_tcg_region_cap(size_t cap_bytes)
++{
++    size_t page_size = qemu_real_host_page_size();
++    size_t aligned = QEMU_ALIGN_DOWN(cap_bytes, page_size);
++    if (aligned < 4 * MiB) {
++        aligned = 4 * MiB;
++    }
++    qemu_mutex_lock(&region.lock);
++    if (region.start_aligned && aligned < region.total_size) {
++        bool safe = true;
++        unsigned int n_ctxs = qatomic_read(&tcg_cur_ctxs);
++        char *new_hw = (char *)region.start_aligned + aligned - TCG_HIGHWATER;
++        for (unsigned int i = 0; i < n_ctxs; i++) {
++            TCGContext *s = qatomic_read(&tcg_ctxs[i]);
++            if (s && s->code_gen_buffer == region.start_aligned &&
++                (char *)s->code_gen_ptr >= new_hw) {
++                safe = false;
++                break;
++            }
++        }
++        if (safe) {
++            region.total_size = aligned;
++            for (unsigned int i = 0; i < n_ctxs; i++) {
++                TCGContext *s = qatomic_read(&tcg_ctxs[i]);
++                if (s && s->code_gen_buffer == region.start_aligned) {
++                    s->code_gen_buffer_size = aligned;
++                    s->code_gen_highwater = new_hw;
++                }
++            }
++        }
++    }
++    qemu_mutex_unlock(&region.lock);
++}
++#endif
++
+ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
+ {
+ #ifdef CONFIG_USER_ONLY
 diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
 index ab7b409..1a400a0 100644
 --- a/tcg/tcg-op.c
