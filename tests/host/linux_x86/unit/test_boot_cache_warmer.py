@@ -54,6 +54,14 @@ class TestBootCacheWarmer(unittest.TestCase):
             pool.parent.mkdir(parents=True)
             pool.write_bytes(b"p" * 64)
 
+            chronod_bin = root / "System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod"
+            chronod_bin.parent.mkdir(parents=True)
+            chronod_bin.write_bytes(b"d" * 40)
+
+            wr_bin = root / "Applications/WidgetRenderer_Default.app/WidgetRenderer_Default"
+            wr_bin.parent.mkdir(parents=True)
+            wr_bin.write_bytes(b"w" * 48)
+
             advisor = _RecordingPageCacheAdvisor()
             warmer = BootCacheWarmer(advisor)
             warmed = warmer.warm(root=root, shared_tb_store=pool)
@@ -64,6 +72,8 @@ class TestBootCacheWarmer(unittest.TestCase):
                     (cryptex_dsc, 24),
                     (dsc_main, 16),
                     (dsc_sub, 32),
+                    (chronod_bin, 40),
+                    (wr_bin, 48),
                     (pool, 64),
                 ],
             )

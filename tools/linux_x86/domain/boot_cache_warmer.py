@@ -10,6 +10,10 @@ _DYLD_CACHE_DIRS: tuple[str, ...] = (
     "System/Library/Caches/com.apple.dyld",
 )
 _DYLD_CACHE_GLOB = "dyld_shared_cache_arm64e*"
+_WIDGET_PREWARM_BINARIES: tuple[str, ...] = (
+    "System/Library/PrivateFrameworks/ChronoCore.framework/Support/chronod",
+    "Applications/WidgetRenderer_Default.app/WidgetRenderer_Default",
+)
 
 
 class BootCacheWarmer:
@@ -23,12 +27,14 @@ class BootCacheWarmer:
         root: Path,
         shared_tb_store: Path | None = None,
     ) -> list[tuple[Path, int]]:
-        """Warm dyld shared cache files and optional shared TB pool into page cache."""
+        """Warm dyld shared cache files, widget binaries, and optional shared TB pool."""
         candidates: list[Path] = []
         for rel_dir in _DYLD_CACHE_DIRS:
             dyld_dir = root / rel_dir
             if dyld_dir.is_dir():
                 candidates.extend(sorted(dyld_dir.glob(_DYLD_CACHE_GLOB)))
+        for rel_bin in _WIDGET_PREWARM_BINARIES:
+            candidates.append(root / rel_bin)
         if shared_tb_store is not None:
             candidates.append(shared_tb_store)
 
