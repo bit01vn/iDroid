@@ -88,6 +88,16 @@ class TestMultiFileTbCache(unittest.TestCase):
             self.assertEqual(prefs.name, "app_Preferences.tb")
             self.assertEqual(safari.name, "app_MobileSafari.tb")
 
+    def test_multi_tb_patch_guards_pc_normalization_with_cf_pcrel(self) -> None:
+        patch_path = (
+            Path(__file__).resolve().parents[4]
+            / "tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch"
+        )
+        text = patch_path.read_text(encoding="utf-8")
+        # Non-CF_PCREL TBs bake absolute guest PCs into generated host code;
+        # stripping ASLR slide from key->pc without CF_PCREL causes SIGSEGV on replay.
+        self.assertIn("state.cflags & CF_PCREL", text)
+
 
 if __name__ == "__main__":
     unittest.main()

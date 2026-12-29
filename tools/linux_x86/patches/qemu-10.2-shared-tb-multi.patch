@@ -205,13 +205,15 @@ Signed-off-by: iDroid Contributors <dev@idroid.run>
                                        shared_tb_open(&idroid_store, path);
          if (opened == 0 && idroid_precache) {
              struct stat st;
-@@ -224,6 +392,13 @@
+@@ -224,6 +392,15 @@
      memset(key, 0, sizeof *key);
      memcpy(key->tag, "IDPRE002", 8); memcpy(key->binary, idroid_binary_hash, 32);
      key->pc = state.pc; key->cs = state.cs_base; key->flags = state.flags;
 +    if (idroid_shared_tb_multi) {
 +        struct IdroidImageKey norm = idroid_normalize_pc(state.pc);
-+        key->pc = norm.image_offset;
++        if (state.cflags & CF_PCREL) {
++            key->pc = norm.image_offset;
++        }
 +        if (norm.image_id) {
 +            memcpy(key->binary, &norm.image_id, sizeof norm.image_id);
 +        }

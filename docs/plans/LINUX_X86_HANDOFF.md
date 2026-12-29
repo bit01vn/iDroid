@@ -1,5 +1,27 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## `shared-tb-multi` `SIGSEGV` (`signal 11`) RCA & `CF_PCREL` guard (2026-12-30)
+
+- **Root Cause:** In `tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch`,
+  `idroid_pre_key()` unconditionally overwrote `key->pc = norm.image_offset`
+  without checking `state.cflags & CF_PCREL`. In QEMU user-mode (`!CF_PCREL`),
+  generated x86_64 code embeds absolute guest `state.pc` constants (with the
+  recording boot's ASLR slide). Replaying a `shared_core.tb` hit on a second
+  boot with a different ASLR slide caused `launchd` to jump/read at the stale
+  slide (`signal 11`, status `0xb`).
+- **Fix (RED -> GREEN):**
+  1. Added `test_multi_tb_patch_guards_pc_normalization_with_cf_pcrel` in
+     `tests/host/linux_x86/integration/test_multi_file_tb_cache.py` (**RED**).
+  2. Guarded `key->pc = norm.image_offset` with `if (state.cflags & CF_PCREL)` in
+     `tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch` ->
+     `test_multi_file_tb_cache.py` **3/3 PASS** (`0.176 s`).
+  3. Rebuilt `build/host-kernel-tools/qemu-shared-multi-run/build/qemu-aarch64`
+     (`patch --fuzz=0`, `ninja` `[3/3]`), passed
+     `scripts/test-qemu-precache-experimental.py` (`precache_smc_fork_threads: "pass"`),
+     and verified two consecutive live `--gpu --shared-tb-multi` boots (Boot 1
+     populated `124 MiB` `shared_core.tb`; Boot 2 stayed `RUNNING` with
+     `backboardd` connected and `0` `signal 11`).
+
 ## Wallpaper ASTC format 204 RCA & `idroid-always` PNG fallback (2026-12-30)
 
 - **Root Cause:** `+[PUIImageOnDiskFormat defaultFormat]` (`0x1B409055C`) in
