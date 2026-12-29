@@ -62,6 +62,17 @@
   #location-panel input, #location-panel select { background: #222; color: #eee; padding: 6px; border: 1px solid #666; border-radius: 4px; }
   #location-panel input { width: 115px; user-select: text; -webkit-user-select: text; }
   #location-message { font-size: 13px; color: #bbb; margin: 8px; }
+  #peripherals-panel { width: 100%; padding: 10px; border: 1px solid #444; border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }
+  .peripheral-row { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid #2a2a2a; }
+  .peripheral-row:first-of-type { border-top: none; padding-top: 0; }
+  .peripheral-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+  .peripheral-info { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .peripheral-badge { font-size: 11px; padding: 2px 6px; border-radius: 999px; background: #2a2a2a; color: #bbb; border: 1px solid #444; white-space: nowrap; }
+  .peripheral-badge[data-state="connecting"] { background: #3b2f0b; color: #f6c957; border-color: #7a5c14; }
+  .peripheral-badge[data-state="connected"] { background: #10321d; color: #5ce08d; border-color: #1f6b3a; }
+  .peripheral-badge[data-state="error"] { background: #3b1414; color: #ff8080; border-color: #7a2626; }
+  .peripheral-row button { padding: 4px 10px; font-size: 12px; min-height: 28px; }
+  .peripheral-error { font-size: 11px; color: #ff8a8a; margin: 0; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -101,6 +112,37 @@
     <p id="location-message" role="status">Location sharing is off.</p>
     <p class="meta">Stopping sends no more updates. The guest may retain its last position. Apps still require location permission.</p>
   </details>
+  <section id="peripherals-panel" aria-label="Peripherals">
+    <strong>Peripherals</strong>
+    <div class="peripheral-row" data-device="keyboard">
+      <div class="peripheral-header">
+        <div class="peripheral-info"><span>Keyboard</span><span class="peripheral-badge" id="peripheral-keyboard-status" data-state="disconnected">Disconnected</span></div>
+        <button type="button" id="peripheral-keyboard-btn">Connect</button>
+      </div>
+      <p class="peripheral-error" id="peripheral-keyboard-error" role="alert" hidden></p>
+    </div>
+    <div class="peripheral-row" data-device="mouse">
+      <div class="peripheral-header">
+        <div class="peripheral-info"><span>Mouse</span><span class="peripheral-badge" id="peripheral-mouse-status" data-state="disconnected">Disconnected</span></div>
+        <button type="button" id="peripheral-mouse-btn">Connect</button>
+      </div>
+      <p class="peripheral-error" id="peripheral-mouse-error" role="alert" hidden></p>
+    </div>
+    <div class="peripheral-row" data-device="mic">
+      <div class="peripheral-header">
+        <div class="peripheral-info"><span>Microphone</span><span class="peripheral-badge" id="peripheral-mic-status" data-state="disconnected">Disconnected</span></div>
+        <button type="button" id="peripheral-mic-btn">Connect</button>
+      </div>
+      <p class="peripheral-error" id="peripheral-mic-error" role="alert" hidden></p>
+    </div>
+    <div class="peripheral-row" data-device="camera">
+      <div class="peripheral-header">
+        <div class="peripheral-info"><span>Camera</span><span class="peripheral-badge" id="peripheral-camera-status" data-state="disconnected">Disconnected</span></div>
+        <button type="button" id="peripheral-camera-btn">Connect</button>
+      </div>
+      <p class="peripheral-error" id="peripheral-camera-error" role="alert" hidden></p>
+    </div>
+  </section>
   </aside>
 </main>
 <script>
@@ -142,6 +184,10 @@ function connectInput() {
   socket.onmessage = event => {
     let message;
     try { message = JSON.parse(event.data); } catch (_) { return; }
+    if (message.type === 'peripheral_status' && typeof onPeripheralStatus === 'function') {
+      onPeripheralStatus(message);
+      return;
+    }
     if (!socketEndAwaitingAck || message.phase !== socketEndAwaitingAck || message.ok !== true) return;
     clearTimeout(socketTimer);
     socketTimer = null;
@@ -321,8 +367,9 @@ function post(path, body) {
   flushQueue();
 }
 
+let mouseConnected = false;
 img.addEventListener('pointerdown', (e) => {
-  if (socketUncertain || activePointer !== null || finishSocketGesture || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (mouseConnected || socketUncertain || activePointer !== null || finishSocketGesture || (e.pointerType === 'mouse' && e.button !== 0)) return;
   e.preventDefault();
   img.setPointerCapture(e.pointerId);
   activePointer = e.pointerId;
@@ -333,7 +380,7 @@ img.addEventListener('pointerdown', (e) => {
   else post('/api/touch', {phase: 0, x, y});
 });
 img.addEventListener('pointermove', (e) => {
-  if (activePointer !== e.pointerId) return;
+  if (mouseConnected || activePointer !== e.pointerId) return;
   const [x, y] = coords(e);
   lastCoordinates = [x, y];
   // Send immediately when idle; post() retains only the newest queued move
@@ -342,7 +389,7 @@ img.addEventListener('pointermove', (e) => {
   else post('/api/touch', {phase: 1, x, y});
 });
 function endPointer(e, phase, useLast = false) {
-  if (activePointer !== e.pointerId) return;
+  if (mouseConnected || activePointer !== e.pointerId) return;
   activePointer = null;
   const [x, y] = useLast ? lastCoordinates : coords(e);
   if (pointerTransport === 'ws') socketTouch({phase, x, y});
@@ -467,6 +514,516 @@ async function pollNetwork() {
   setTimeout(pollNetwork, 3000);
 }
 pollNetwork();
+</script>
+<script data-role="peripherals">
+const PERIPHERAL_DEVICES = ['keyboard', 'mouse', 'mic', 'camera'];
+const PERIPHERAL_LABELS = {
+  disconnected: 'Disconnected',
+  connecting: 'Connecting',
+  connected: 'Connected',
+  error: 'Error',
+};
+const HID_KEY_MAP = {
+  KeyA: 0x04, KeyB: 0x05, KeyC: 0x06, KeyD: 0x07, KeyE: 0x08, KeyF: 0x09,
+  KeyG: 0x0A, KeyH: 0x0B, KeyI: 0x0C, KeyJ: 0x0D, KeyK: 0x0E, KeyL: 0x0F,
+  KeyM: 0x10, KeyN: 0x11, KeyO: 0x12, KeyP: 0x13, KeyQ: 0x14, KeyR: 0x15,
+  KeyS: 0x16, KeyT: 0x17, KeyU: 0x18, KeyV: 0x19, KeyW: 0x1A, KeyX: 0x1B,
+  KeyY: 0x1C, KeyZ: 0x1D,
+  Digit1: 0x1E, Digit2: 0x1F, Digit3: 0x20, Digit4: 0x21, Digit5: 0x22,
+  Digit6: 0x23, Digit7: 0x24, Digit8: 0x25, Digit9: 0x26, Digit0: 0x27,
+  Enter: 0x28, Escape: 0x29, Backspace: 0x2A, Tab: 0x2B, Space: 0x2C,
+  Minus: 0x2D, Equal: 0x2E, BracketLeft: 0x2F, BracketRight: 0x30,
+  Backslash: 0x31, IntlHash: 0x32, Semicolon: 0x33, Quote: 0x34,
+  Backquote: 0x35, Comma: 0x36, Period: 0x37, Slash: 0x38, CapsLock: 0x39,
+  F1: 0x3A, F2: 0x3B, F3: 0x3C, F4: 0x3D, F5: 0x3E, F6: 0x3F,
+  F7: 0x40, F8: 0x41, F9: 0x42, F10: 0x43, F11: 0x44, F12: 0x45,
+  PrintScreen: 0x46, ScrollLock: 0x47, Pause: 0x48, Insert: 0x49,
+  Home: 0x4A, PageUp: 0x4B, Delete: 0x4C, End: 0x4D, PageDown: 0x4E,
+  ArrowRight: 0x4F, ArrowLeft: 0x50, ArrowDown: 0x51, ArrowUp: 0x52,
+  NumLock: 0x53,
+  ControlLeft: 0xE0, ShiftLeft: 0xE1, AltLeft: 0xE2, MetaLeft: 0xE3,
+  ControlRight: 0xE4, ShiftRight: 0xE5, AltRight: 0xE6, MetaRight: 0xE7,
+};
+
+const peripheralStates = {
+  keyboard: {state: 'disconnected', error: ''},
+  mouse: {state: 'disconnected', error: ''},
+  mic: {state: 'disconnected', error: ''},
+  camera: {state: 'disconnected', error: ''},
+};
+const heldHidKeys = new Set();
+let keyboardConnected = false;
+let micStream = null;
+let micAudioCtx = null;
+let micSourceNode = null;
+let micProcessorNode = null;
+let cameraStream = null;
+let cameraVideo = null;
+let cameraCanvas = null;
+let cameraTimer = null;
+
+function setPeripheralUI(device, state, error = '') {
+  if (!peripheralStates[device]) return;
+  const normalized = PERIPHERAL_LABELS[state] ? state : 'disconnected';
+  peripheralStates[device] = {state: normalized, error: error || ''};
+  const badge = document.getElementById(`peripheral-${device}-status`);
+  const btn = document.getElementById(`peripheral-${device}-btn`);
+  const errEl = document.getElementById(`peripheral-${device}-error`);
+  if (badge) {
+    badge.textContent = PERIPHERAL_LABELS[normalized];
+    if (badge.dataset) badge.dataset.state = normalized;
+    if (typeof badge.setAttribute === 'function') badge.setAttribute('data-state', normalized);
+  }
+  if (btn) {
+    btn.textContent = (normalized === 'connected' || normalized === 'connecting') ? 'Disconnect' : 'Connect';
+  }
+  if (errEl) {
+    errEl.textContent = error || '';
+    errEl.hidden = !error;
+  }
+}
+
+function sendPeripheralWs(payload) {
+  if (typeof inputSocket === 'undefined' || !inputSocket || inputSocket.readyState !== WebSocket.OPEN) {
+    return false;
+  }
+  try {
+    inputSocket.send(JSON.stringify(payload));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function sendPeripheralBinary(buffer) {
+  if (typeof inputSocket === 'undefined' || !inputSocket || inputSocket.readyState !== WebSocket.OPEN) {
+    return false;
+  }
+  try {
+    inputSocket.send(buffer);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function sendPeripheralControl(device, action) {
+  if (sendPeripheralWs({type: 'peripheral_control', device, action})) return true;
+  try {
+    await boundedFetch('/api/peripherals', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({device, action}),
+    });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function mediaErrorMessage(device, err) {
+  const label = device === 'mic' ? 'Microphone' : 'Camera';
+  const name = err && err.name ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return `${label} permission denied. Allow access in browser settings.`;
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return `No ${label.toLowerCase()} device found.`;
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return `${label} is busy or unavailable.`;
+  }
+  return (err && err.message) ? `${label} error: ${err.message}` : `Failed to access ${label.toLowerCase()}.`;
+}
+
+function isEditableTarget(target) {
+  if (!target || !target.tagName) return false;
+  const tag = String(target.tagName).toUpperCase();
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || Boolean(target.isContentEditable);
+}
+
+function releaseAllHidKeys() {
+  for (const usage of heldHidKeys) {
+    sendPeripheralWs({type: 'hid_key', page: 7, usage, down: 0});
+  }
+  heldHidKeys.clear();
+}
+
+function onPeripheralKeyDown(e) {
+  if (!keyboardConnected || isEditableTarget(e.target)) return;
+  const usage = HID_KEY_MAP[e.code];
+  if (!usage) return;
+  if (typeof e.preventDefault === 'function') e.preventDefault();
+  if (heldHidKeys.has(usage)) return;
+  heldHidKeys.add(usage);
+  sendPeripheralWs({type: 'hid_key', page: 7, usage, down: 1});
+}
+
+function onPeripheralKeyUp(e) {
+  if (!keyboardConnected || isEditableTarget(e.target)) return;
+  const usage = HID_KEY_MAP[e.code];
+  if (!usage) return;
+  if (typeof e.preventDefault === 'function') e.preventDefault();
+  heldHidKeys.delete(usage);
+  sendPeripheralWs({type: 'hid_key', page: 7, usage, down: 0});
+}
+
+function pointerButtonsMask(e) {
+  if (typeof e.buttons === 'number') return e.buttons;
+  if (e.button === 0) return 1;
+  if (e.button === 2) return 2;
+  if (e.button === 1) return 4;
+  return 0;
+}
+
+function sendMousePointer(e, overrideButtons) {
+  const [x, y] = coords(e);
+  lastCoordinates = [x, y];
+  const buttons = typeof overrideButtons === 'number' ? overrideButtons : pointerButtonsMask(e);
+  sendPeripheralWs({type: 'hid_pointer', buttons, x, y});
+}
+
+function releaseMouseButtons() {
+  if (!mouseConnected) return;
+  sendPeripheralWs({type: 'hid_pointer', buttons: 0, x: lastCoordinates[0], y: lastCoordinates[1]});
+}
+
+function onMousePointerDown(e) {
+  if (!mouseConnected) return;
+  if (typeof e.preventDefault === 'function') e.preventDefault();
+  sendMousePointer(e);
+}
+
+function onMousePointerMove(e) {
+  if (!mouseConnected) return;
+  sendMousePointer(e);
+}
+
+function onMousePointerUp(e) {
+  if (!mouseConnected) return;
+  if (typeof e.preventDefault === 'function') e.preventDefault();
+  sendMousePointer(e, typeof e.buttons === 'number' ? e.buttons : 0);
+}
+
+function onMouseContextMenu(e) {
+  if (!mouseConnected) return;
+  if (typeof e.preventDefault === 'function') e.preventDefault();
+}
+
+function onMouseWheel(e) {
+  if (!mouseConnected) return;
+  if (typeof e.preventDefault === 'function') e.preventDefault();
+  sendPeripheralWs({type: 'hid_wheel', dx: Number(e.deltaX) || 0, dy: Number(e.deltaY) || 0});
+}
+
+function encodeMicPcm16Frame(samples, inputRate) {
+  const targetRate = 48000;
+  let mono = samples;
+  if (inputRate && inputRate !== targetRate && samples.length > 0) {
+    const outLen = Math.max(1, Math.round(samples.length * targetRate / inputRate));
+    mono = new Float32Array(outLen);
+    const ratio = samples.length / outLen;
+    for (let i = 0; i < outLen; i++) {
+      mono[i] = samples[Math.min(samples.length - 1, Math.floor(i * ratio))];
+    }
+  }
+  const buf = new ArrayBuffer(1 + mono.length * 4);
+  const view = new DataView(buf);
+  view.setUint8(0, 0x01);
+  let offset = 1;
+  for (let i = 0; i < mono.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, mono[i]));
+    const pcm = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+    view.setInt16(offset, pcm, true);
+    view.setInt16(offset + 2, pcm, true);
+    offset += 4;
+  }
+  return buf;
+}
+
+function stopMicCapture() {
+  if (micProcessorNode) {
+    try { micProcessorNode.disconnect(); } catch (_) {}
+    micProcessorNode.onaudioprocess = null;
+    micProcessorNode = null;
+  }
+  if (micSourceNode) {
+    try { micSourceNode.disconnect(); } catch (_) {}
+    micSourceNode = null;
+  }
+  if (micStream) {
+    for (const track of micStream.getTracks()) {
+      try { track.stop(); } catch (_) {}
+    }
+    micStream = null;
+  }
+  if (micAudioCtx) {
+    try { micAudioCtx.close(); } catch (_) {}
+    micAudioCtx = null;
+  }
+}
+
+async function startMicCapture() {
+  if (!navigator || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+    const msg = 'Microphone capture is not supported in this browser.';
+    setPeripheralUI('mic', 'error', msg);
+    await sendPeripheralControl('mic', 'disconnect');
+    return false;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true},
+    });
+  } catch (err) {
+    setPeripheralUI('mic', 'error', mediaErrorMessage('mic', err));
+    await sendPeripheralControl('mic', 'disconnect');
+    return false;
+  }
+  micStream = stream;
+  try {
+    const AudioCtx = typeof AudioContext !== 'undefined' ? AudioContext : null;
+    if (!AudioCtx) throw new Error('AudioContext is unavailable');
+    let ctx;
+    try { ctx = new AudioCtx({sampleRate: 48000}); }
+    catch (_) { ctx = new AudioCtx(); }
+    micAudioCtx = ctx;
+    if (typeof ctx.resume === 'function' && ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    const source = ctx.createMediaStreamSource(stream);
+    const processor = ctx.createScriptProcessor(2048, 1, 1);
+    processor.onaudioprocess = (event) => {
+      if (peripheralStates.mic.state !== 'connected') return;
+      const input = event.inputBuffer.getChannelData(0);
+      sendPeripheralBinary(encodeMicPcm16Frame(input, ctx.sampleRate || 48000));
+    };
+    source.connect(processor);
+    processor.connect(ctx.destination);
+    micSourceNode = source;
+    micProcessorNode = processor;
+    return true;
+  } catch (err) {
+    stopMicCapture();
+    setPeripheralUI('mic', 'error', mediaErrorMessage('mic', err));
+    await sendPeripheralControl('mic', 'disconnect');
+    return false;
+  }
+}
+
+function rgbaToNv12Frame(rgba, width, height) {
+  const ySize = width * height;
+  const uvSize = ySize >> 1;
+  const buf = new ArrayBuffer(9 + ySize + uvSize);
+  const view = new DataView(buf);
+  const out = new Uint8Array(buf);
+  view.setUint8(0, 0x02);
+  view.setUint32(1, width, true);
+  view.setUint32(5, height, true);
+  let yIdx = 9;
+  let uvIdx = 9 + ySize;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = (y * width + x) * 4;
+      const r = rgba[p];
+      const g = rgba[p + 1];
+      const b = rgba[p + 2];
+      const yVal = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+      out[yIdx++] = Math.max(0, Math.min(255, yVal));
+      if ((y & 1) === 0 && (x & 1) === 0) {
+        const uVal = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+        const vVal = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+        out[uvIdx++] = Math.max(0, Math.min(255, uVal));
+        out[uvIdx++] = Math.max(0, Math.min(255, vVal));
+      }
+    }
+  }
+  return buf;
+}
+
+function stopCameraCapture() {
+  if (cameraTimer !== null) {
+    clearInterval(cameraTimer);
+    cameraTimer = null;
+  }
+  if (cameraStream) {
+    for (const track of cameraStream.getTracks()) {
+      try { track.stop(); } catch (_) {}
+    }
+    cameraStream = null;
+  }
+  if (cameraVideo) {
+    cameraVideo.srcObject = null;
+    cameraVideo = null;
+  }
+  cameraCanvas = null;
+}
+
+async function startCameraCapture() {
+  if (!navigator || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+    const msg = 'Camera capture is not supported in this browser.';
+    setPeripheralUI('camera', 'error', msg);
+    await sendPeripheralControl('camera', 'disconnect');
+    return false;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {width: {ideal: 1280}, height: {ideal: 720}, frameRate: {ideal: 30}},
+    });
+  } catch (err) {
+    setPeripheralUI('camera', 'error', mediaErrorMessage('camera', err));
+    await sendPeripheralControl('camera', 'disconnect');
+    return false;
+  }
+  cameraStream = stream;
+  try {
+    const video = document.createElement('video');
+    video.autoplay = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.srcObject = stream;
+    if (typeof video.play === 'function') await video.play().catch(() => {});
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', {willReadFrequently: true});
+    cameraVideo = video;
+    cameraCanvas = canvas;
+    cameraTimer = setInterval(() => {
+      if (peripheralStates.camera.state !== 'connected' || !cameraVideo) return;
+      const vw = cameraVideo.videoWidth || 640;
+      const vh = cameraVideo.videoHeight || 480;
+      const w = vw & ~1;
+      const h = vh & ~1;
+      if (w <= 0 || h <= 0) return;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      ctx.drawImage(cameraVideo, 0, 0, w, h);
+      const imageData = ctx.getImageData(0, 0, w, h);
+      sendPeripheralBinary(rgbaToNv12Frame(imageData.data, w, h));
+    }, 50);
+    return true;
+  } catch (err) {
+    stopCameraCapture();
+    setPeripheralUI('camera', 'error', mediaErrorMessage('camera', err));
+    await sendPeripheralControl('camera', 'disconnect');
+    return false;
+  }
+}
+
+function teardownDeviceLocal(device) {
+  if (device === 'keyboard') {
+    releaseAllHidKeys();
+    keyboardConnected = false;
+  } else if (device === 'mouse') {
+    releaseMouseButtons();
+    mouseConnected = false;
+  } else if (device === 'mic') {
+    stopMicCapture();
+  } else if (device === 'camera') {
+    stopCameraCapture();
+  }
+}
+
+function onPeripheralStatus(message) {
+  const {device, state, error} = message || {};
+  if (!PERIPHERAL_DEVICES.includes(device)) return;
+  if (state === 'disconnected' || state === 'error') {
+    teardownDeviceLocal(device);
+  }
+  setPeripheralUI(device, state, error || '');
+}
+
+async function togglePeripheral(device) {
+  const current = peripheralStates[device];
+  if (!current) return;
+  if (current.state === 'connected' || current.state === 'connecting') {
+    teardownDeviceLocal(device);
+    setPeripheralUI(device, 'disconnected', '');
+    await sendPeripheralControl(device, 'disconnect');
+    return;
+  }
+  setPeripheralUI(device, 'connecting', '');
+  if (device === 'mic') {
+    const ok = await startMicCapture();
+    if (!ok) return;
+    await sendPeripheralControl('mic', 'connect');
+    setPeripheralUI('mic', 'connected', '');
+  } else if (device === 'camera') {
+    const ok = await startCameraCapture();
+    if (!ok) return;
+    await sendPeripheralControl('camera', 'connect');
+    setPeripheralUI('camera', 'connected', '');
+  } else if (device === 'keyboard') {
+    keyboardConnected = true;
+    await sendPeripheralControl('keyboard', 'connect');
+    setPeripheralUI('keyboard', 'connected', '');
+  } else if (device === 'mouse') {
+    mouseConnected = true;
+    await sendPeripheralControl('mouse', 'connect');
+    setPeripheralUI('mouse', 'connected', '');
+  }
+}
+
+async function pollPeripherals() {
+  if (document.hidden) {
+    setTimeout(pollPeripherals, 5000);
+    return;
+  }
+  try {
+    const data = await boundedFetch('/api/peripherals', {}, true);
+    for (const device of PERIPHERAL_DEVICES) {
+      if (data && data[device]) {
+        const {state, error} = data[device];
+        const localState = peripheralStates[device].state;
+        if (state === 'disconnected' && (localState === 'error' || localState === 'connecting')) {
+          continue;
+        }
+        if (state === 'disconnected' || state === 'error') {
+          teardownDeviceLocal(device);
+        } else if (device === 'keyboard' && state === 'connected') {
+          keyboardConnected = true;
+        } else if (device === 'mouse' && state === 'connected') {
+          mouseConnected = true;
+        }
+        setPeripheralUI(device, state, error || '');
+      }
+    }
+  } catch (_) {}
+  setTimeout(pollPeripherals, 3000);
+}
+
+for (const device of PERIPHERAL_DEVICES) {
+  const btn = document.getElementById(`peripheral-${device}-btn`);
+  if (btn && typeof btn.addEventListener === 'function') {
+    btn.addEventListener('click', () => togglePeripheral(device));
+  }
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('keydown', onPeripheralKeyDown);
+  window.addEventListener('keyup', onPeripheralKeyUp);
+  window.addEventListener('blur', () => {
+    releaseAllHidKeys();
+    releaseMouseButtons();
+  });
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      releaseAllHidKeys();
+      releaseMouseButtons();
+    }
+  });
+}
+if (img && typeof img.addEventListener === 'function') {
+  img.addEventListener('pointerdown', onMousePointerDown);
+  img.addEventListener('pointermove', onMousePointerMove);
+  img.addEventListener('pointerup', onMousePointerUp);
+  img.addEventListener('contextmenu', onMouseContextMenu);
+  img.addEventListener('wheel', onMouseWheel);
+}
+pollPeripherals();
 </script>
 </body>
 </html>
