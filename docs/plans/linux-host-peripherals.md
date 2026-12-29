@@ -1,7 +1,5 @@
 # Linux host peripherals and ARM translation plan
 
-**English** | [Tiếng Việt](linux-host-peripherals.vi.md)
-
 ## Accepted requirements
 
 Keep the current guest resolution. Forward host-connected keyboard, mouse,
@@ -95,7 +93,7 @@ Linux policy; never edit its allowlist or impersonate another application.
    blocked until hardware exists. Validate iPad microphone compatibility first.
 5. Guest acceptance: coordinate an idle window before restart or injected input;
    verify CoreLocation permission and source switching, HID, camera and recording
-   independently. Record unsupported/untested paths explicitly in both handoffs.
+   independently. Record unsupported/untested paths explicitly in the handoff.
 
 ## ARM → x86 feasibility research
 

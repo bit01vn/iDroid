@@ -1,7 +1,5 @@
 # Linux network inheritance and viewer layout
 
-**English** | [Tiếng Việt](linux-network-inheritance.vi.md)
-
 ## Accepted scope and evidence
 
 The user chose automatic inheritance of Linux's active network; connection and
@@ -9,7 +7,7 @@ Wi-Fi association remain managed in Linux. Do not disconnect Ethernet, change
 routes, scan/pair/join networks, or add a guest Wi-Fi picker. Keep resolution.
 Separately, move viewer controls and Location beside the guest because the
 bottom controls are clipped. Commit each completed feature with Signed-off-by
-and update both handoffs.
+and update the handoff.
 
 The host currently has connected Ethernet and disconnected Wi-Fi; host DNS
 works. Guest sockets already use Linux networking. The prepared root lacks the

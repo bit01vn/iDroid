@@ -1,8 +1,6 @@
 # Linux branch synchronization
 
-**English** | [Tiếng Việt](LINUX_X86_BRANCH.vi.md)
-
-Update both language versions when changing this procedure or its validation results.
+Update this document when changing this procedure or its validation results.
 
 ## Branch ownership
 
@@ -79,7 +77,7 @@ git fetch origin
 git merge --ff-only origin/main
 git switch linux
 git merge --no-ff main
-# Resolve conflicts, build/test, and update both LINUX_X86_HANDOFF versions.
+# Resolve conflicts, build/test, and update LINUX_X86_HANDOFF.md.
 # Every commit requires git commit -s.
 git push fork linux:linux
 ```

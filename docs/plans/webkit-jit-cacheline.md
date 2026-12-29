@@ -1,7 +1,5 @@
 # WebKit JIT cache-line coherence investigation
 
-**English** | [Tiếng Việt](webkit-jit-cacheline.vi.md)
-
 ## Evidence and root-cause candidate
 
 WebContent first asserts in JSC::JITCode::dfg(), then a replacement process

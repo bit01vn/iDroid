@@ -1,11 +1,227 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
-## Linux x86 responsiveness plan (2026-12-29)
+## Linux x86 responsiveness and benchmark corrections (2026-12-29)
 
-[Plan and acceptance gates in Vietnamese](linux-x86-smoothness.vi.md).
-Planning only. First validate destinations and process identity, then capture
-a fresh touch-to-display window before selecting a bottleneck. Keep runtime
-defaults unchanged. See the [Vietnamese log](LINUX_X86_HANDOFF.vi.md) for checks.
+This is the single handoff. Update it after each implementation, measurement,
+blocker or rollback in the same signed-off commit as the change. Keep firmware,
+guest captures, logs and build artifacts out of Git. Earlier entries describe
+their own checkpoints. Verify the running configuration before relying on them.
+
+The [responsiveness plan](linux-x86-smoothness.md) starts with P1 destination
+and process identity checks, then P2 fresh touch-to-display traces. The previous
+4,096-swap window filled before input. Keep ASLR and runtime defaults unchanged.
+The planning pass reran four swipe and three benchmark tests successfully
+outside the sandbox because the local HTTP test needs a socket. No live retest.
+
+At `76aab695`, the benchmark switched to nearest-rank p50/p95, counted unchanged
+images and verified destinations, and renamed `settle_ms` to
+`last_observed_change_ms`. It records blocking HTTP action time. Polling starts
+after that action and can miss motion. Final difference uses the actual last
+image. Failed Home input stops the run. The change left the encoder untouched.
+
+**Runs v1–v7 below verified zero destinations.** Their server JPEG observations
+cannot establish launch success, readiness, FPS, input-to-glass latency or a
+speedup. Remeasure matched workloads. Classify PSS by mapping before attributing
+memory to the guest heap. Pool size alone cannot establish RAM savings.
+
+## Shared TB implementation and live history (2026-12-29)
+
+This consolidates the experimental records previously kept separately.
+See the [exported patch](../../tools/linux_x86/patches/qemu-10.2-shared-tb-experimental.patch)
+and [cache design](qemu-shared-translation-cache.md). Earlier posttranslation
+and unexported descriptions below are historical.
+
+- In `translate-all.c`, `cpu_restore_state` and `cpu_unwind_state_data`
+  recognize external host PCs via `idroid_external_contains`. A SIGSEGV
+  fixture with a faulting LDR at 0x1000 recovered at `fault_pc=0x400890`
+  with `recovered=1` both cold and on prehit. Precache and shared tests passed.
+  This covers one fault path. CPU-model isolation and broader signal/unwind
+  coverage remain open before another controlled comparison.
+- The patch added `idroid_map_lock`, page hashing and bounds checks to reuse
+  one mapping per 4 KiB store page. Immutable mappings survive ordinary flushes
+  until the page limit. Metadata validation moved to `idroid_validate_pre_meta`
+  with a reusable thread-local checksum. Indexed hits use pread. Misses check
+  file size against `indexed_until` before opening and locking another fd.
+  A 5,000-record packed-store test passed.
+- Eligibility expanded from integer operations and 128-byte windows to address
+  generation, selects, multiply, loads/stores with %gs guest base, conditional
+  branches, division, SIMD, FP and atomic helpers. The negative conditional
+  fixture uses yield. Indirect dispatch returned for RET/BLR, then private TBs
+  regained normal chaining and epilogues. Portable helper calls use an absolute
+  target via r10. Helper keys include the executable base for matching fork
+  layouts. Pure integer keys use zero across exec. Guest opcode screening widened
+  to exclude yield and svc while IR checks still apply.
+- The trace at `preexit_cleanup` with `IDROID_QEMU_SHARED_TB_TRACE=1` recorded
+  prehit/prepublish/translate counts of 0/217/1070 then 217/0/853. The static
+  GCC -O2 ARM64 workload progressed from 116 to 217/217 prehits with correct
+  output. The store, precache and shared RX tests passed at that checkpoint.
+- Session support added `--shared-tb` and `IDROID_SESSION_SHARED_TB=1`, enabling
+  portable TB and precache, selecting `qemu-shared-build/qemu-aarch64` when
+  available unless overridden by `IDROID_QEMU_AARCH64`. Cache tiers recorded
+  at the time were 128 MiB at ≥24 GiB RAM, 64 at ≥12 GiB and 16 below.
+  Lifecycle tests passed 27/27. NVIDIA boot reached Home at 1488×2266 with
+  the C++ encoder and 44 frames. A later boot had over 120 processes with
+  4–7 pool mappings each and an 18 MiB pool in the first minute.
+- Capacity grew from 32,768 to 65,536 then 262,144 records. The last version
+  used 2,048-byte records, 524,288 index slots, 131,072 mapped pages, 262,144
+  page hash slots and 256-byte guest windows. The 512 MiB maximum pool could
+  persist at `work/linux-x86/cache/shared_tb.pool`. The store fixture used
+  static allocation to avoid overflowing the 8 MiB stack.
+- **Failed experiments.** The opt-in PR_SET_NAME region cap
+  `IDROID_QEMU_BG_TB_MIB=24` preceded a launchd reboot 0xc00 and exit 0x5200
+  before display. Investigate post-fork region size before reuse. Disabling
+  ASLR changed the mapping layout and launchd received signal 11. That change
+  was removed. A separate placement experiment moved 18 background daemons
+  to E-cores to reduce contention on CPUs 0–11.
+
+### Archived NVIDIA sessions
+
+The original `ipad-real-benchmark-v*.json` observations used the shared build
+and 128 MiB translation cache. Values below retain the original timing labels
+and estimates for traceability. The benchmark correction above supersedes
+their interpretation. Memory columns use MiB.
+
+| Run | Context and first JPEG change (ms) | Total PSS | VRAM | Pool |
+| --- | --- | ---: | ---: | ---: |
+| v1 | Right 466.0, six server frames, idle → active | 18,688.2–19,457.3 | 615 | 30.5 |
+| v2 | Indirect dispatch, Settings action 189.2, left 2,318.7, right 1,366.5 | 19,153.6–19,348.3 | 677 | 24.6 |
+| v3 | Private chaining, left 482.7, right 1,768.6, Settings 989.2 during startup | 21,806.1–22,110.0 | 679 | 24.6 |
+| v4 | E-core placement at 200 s, left 1,375.6, right 1,291.0 | 19,334.3–19,350.3 | 808 | 29.1 |
+| v5 | Helper eligibility at 180 s, 153–161 processes | 18,646.9 idle | 615 | 20.0 |
+| v6 | 200 s, 25 ms polling, 4/6 changed, reported p50/p95 1,829.7/2,410.2, best 462.7 | 22,143.2–22,145.2 | 615–807 | 52.0–52.1 |
+| v7 | Persistent pool at 185 s, reported p50 1,344.0, old settle p50 1,738.5 | 19,197.0–19,500.6 | 677–807 | 62 |
+| Warm reuse | Settings 615.8, Files 4,883.9, old settle 5,347.7 with clock widget activity | 18,919.8–19,421.7 | 679–743 | 62–74.3 |
+
+v1 idle had 154 processes and 2,352 threads. PSS split into 18,132.4 MiB
+QEMU/guest, 503.2 gpu-host and 52.6 panel. RSS was 45,067.8 MiB, shared
+clean/dirty 20,572.8/6,833.7 MiB, swap zero. Pool mappings covered 150/154
+idle and 153/160 active processes. The sessions were stopped after measurement.
+
+An earlier separate 256 MiB NVIDIA run (ikernel 233980, gpu-host 233977)
+combined hybrid affinity, a latest-frame encoder queue and TCP_NODELAY.
+Settings spawned at 0.30 s and appeared at 3.82 s. Files animated at 0.68 s
+and appeared at 0.79 s. Ten Home swipes gave JPEG p50/p95 290.9/671.1 →
+286.5/643.9 ms and active interval p50/p95 20.6/84.1 → 20.5/81.1 ms.
+Mean server frames in one second rose from 27.0 to 28.8. SpringBoard CPU
+was a candidate bottleneck. The combined changes cannot isolate a cause.
+Panel and lifecycle suites each passed 18/18.
+
+## Precache eligibility regression and reproducible experimental patch
+
+- Added original `translated_precache_helpers.S`: two sequential fork siblings
+  independently execute checked FP division, NEON table lookup, scalar load,
+  SIMD load/add/store and LSE atomic addition. The parent never executes those
+  blocks. The precache runner requires an actual translation and sibling prehit
+  for each of seven named entries, plus correct private and unavailable-store
+  results. It also runs the existing SMC/fork/four-thread fixture with precache
+  explicitly enabled.
+- Fixed two eligibility mistakes: an absent x86 guest-base index is `-1`, not
+  `0`; and the TCG opcode interval from `ld8u` to `st` includes ALU operations.
+  Restrict the environment-pointer check to the separate load/store intervals.
+  Before these fixes the memory/atomic entries translated in both siblings;
+  afterward all seven entries recorded one translation and one prehit.
+- Re-exported the experimental patch relative to the builder's already patched
+  QEMU baseline, removing duplicate substrate/diagnostic changes. The builder
+  checks a forward-only, zero-fuzz application before copying sources.
+  A fresh `scripts/build-qemu-shared-experimental.sh` build succeeded; both
+  precache and shared RX runners passed against its independent binary at
+  `build/host-kernel-tools/qemu-shared-run.ruuAhf/build/qemu-aarch64`.
+- Existing shared RX tests passed (12 common executable pages, seven capacity
+  flushes with progressing siblings), as did the store test built with `-Werror`.
+  The normal translation suite still fails its two known shared-clone variants
+  and private-files test; other checks passed outside the sandbox, including
+  process-vm I/O. The sandbox itself blocks process-vm I/O.
+- Reports remain ignored under `build/performance/shared-tb/`:
+  `precache-helpers-review.json` and `shared-helpers-review.json`. These are
+  complemented by `precache-helpers-clean-build.json` and
+  `shared-helpers-clean-build.json` from the independent build. These are
+  synthetic correctness checks, not latency/RAM comparisons. No live iPad
+  restart or performance acceptance was performed. Next: validate CPU-model
+  isolation and signal/unwind before another controlled live comparison.
+
+## Cross-process QEMU translated-page prototype
+
+Design and acceptance criteria: [qemu-shared-translation-cache.md](qemu-shared-translation-cache.md).
+
+- **Pretranslation lookup, not exported:** two independent QEMU execs ran the
+  same ARM64 fixture: the first translated 13 blocks and published 11 records;
+  the second translated 2 and recorded 11 prehits. Both printed READY. The
+  counter is immediately before `setjmp_gen_code`. The subset accepts basic A64
+  integer instructions and IR without helpers, host addresses, guest memory
+  operations or constant pools; the key includes the code window, state, host
+  features and binary SHA-256. Result, corruption, runtime and RAM tests remain.
+
+- **Opt-in prototype:** the patch and separate builder are exported and an
+  independent build and runner passed. Two QEMU processes ran a synthetic ARM64
+  fixture after each translated locally, then mapped matching code and search
+  bytes RX with `MAP_SHARED` at their original local addresses. Each had 13
+  `r-xs` mappings; two sampled pages shared inode/offset and showed
+  `Shared_Dirty=4 KiB`, `Pss=2 KiB` in each process. This does not avoid
+  translation. Independent evidence is in ignored
+  `build/performance/shared-tb/review.json`. SMC/fork, four threads, invalid
+  store fallback, default/off modes and seven flushes with progressing siblings
+  passed synthetic checks. Safety and iPad impact remain unverified; it is not
+  enabled by default. A single 256-TB probe after indexing measured private PSS
+  6,279 KiB and cold 3.962 ms versus prototype 8,439 KiB and 6.909 ms. This is
+  a small synthetic sample. The translation suite still exits 1 for the two
+  previously known shared-clone variants and private-files; indirect dispatch
+  and the remaining checks pass. The earlier linear store lookup caused an
+  indirect-dispatch timeout, resolved in this run by the index.
+
+- Historical: an experimental store was started in `tools/linux_x86/shared_tb/`:
+  page-sized immutable records take caller-supplied keys and bytes and use a
+  separate open-file description for each flock operation. A synthetic host
+  test passed with eight forks and one independent exec. At that point it was
+  not connected to QEMU and did not map executable code.
+- Historical: in an isolated QEMU checkout under `build/`, a no-chain prototype returning
+  only an exit index with an inline epilogue compiled and ran a synthetic
+  1,000-TB ARM64 probe before the shared RX integration. The iPad session binary
+  is unchanged.
+
+- Shared executable TBs are not implemented or enabled in the product. Upstream `tcg_gen_exit_tb`
+  embeds a `TranslationBlock` address, which `cpu_tb_exec` treats as a metadata
+  pointer. The x86 backend also embeds helper/epilogue targets and patches
+  `goto_tb` branches; metadata contains process-local jump lists, locks and
+  addresses. `tb_flush__exclusive_or_serial` resets each process's allocator;
+  guest page protection and invalidation are also local. MAP_SHARED or a sealed
+  memfd alone does not address these conditions.
+- The next step is lookup before translation, rather than sharing pages only
+  after local compilation. It needs proven address and translation-state
+  compatibility, metadata/unwind, invalidation and lifetime handling, alongside
+  lower per-TB page overhead. The earlier fork-snapshot proposal is historical;
+  it is not the current prototype's mechanism.
+
+## Quick measurement on the running session
+
+- On the NVIDIA GPU session with a 128 MiB cache, four swipes using
+  `scripts/measure_panel_swipes.py` and two local Home reference images all
+  reached the expected page. The run collected 222 frames with no metrics
+  errors. First server JPEG change took 1308.0 / 557.3 / 232.6 / 333.7 ms;
+  destination confirmation took 2721.4 / 1338.0 / 673.5 / 1101.5 ms. The
+  session was not restarted.
+- This small single-session sample is neither input-to-glass nor an A/B test;
+  it does not identify the latency cause or cache effect. Results are in the
+  ignored `build/performance/current-swipes.json`. The isolated sandbox could
+  not see the host session or sockets, so the measurement ran outside it.
+- The enabled timeline recorded source-to-HID-queue-result times for the four
+  touch-downs of 1.343 / 0.132 / 0.245 / 0.119 ms, all `queued=1`. The swap
+  timeline had already exhausted its 4096-sample cap, so these touches cannot
+  be correlated with fresh present events or used to identify the remaining
+  delay. A new window with touch and swap on the same clock is needed; do not
+  change the cache setting on this sample alone.
+- A second run reached all four expected pages, collecting 177 frames without
+  metrics errors. First JPEG change took 549.8 / 442.3 / 229.5 / 334.5 ms and
+  page confirmation 658.9 / 1211.9 / 667.7 / 1210.8 ms. Across the full
+  6.685 s window (including pauses), the SpringBoard main thread consumed
+  4.84 s CPU with 0.003 s schedstat runnable wait; two backboardd threads used
+  2.60 and 1.53 s CPU. Only threads present at both ends were sampled; this
+  does not attribute work to individual swipes. Profile the main thread and
+  correlate touch → swap → panel in a fresh window before choosing an
+  optimization; no performance change was made from this measurement.
+- Host permissions rejected `perf record -e cpu-clock:u` on SpringBoard:
+  `perf_event_paranoid=4` and the process lacks the relevant perf capability.
+  No system permissions or sysctls were changed, and no profile separating
+  QEMU code from translated code was obtained.
 
 ## Reusable swipe probe and application transitions
 
@@ -118,18 +334,6 @@ defaults unchanged. See the [Vietnamese log](LINUX_X86_HANDOFF.vi.md) for checks
 - Controlled follow-up on the same guest state: a third `x86-64-v3` build attempt again exited before frames; a fresh `-O3 -march=native -mssse3` build also exited in the same way. The prior staged binary `055e4322…` stayed alive and reached its first 1488×2266 frame. A rebuild with modules disabled produced the same SHA256 as the v3 build, so that setting did not explain the difference. The cause lies in a build/source/configuration difference still to isolate; the CPU architecture flag alone does not explain it.
 - Rebuilding with `--disable-plugins` removed the new `libgmodule` dependency and avoided the immediate launchd restart. After a slow boot the final binary reached visible Home at 1488×2266. Files cold-launched, displayed Browse/On My iPad, and accepted a tap on Recents. Settings cold launch showed a black window and returned to Home; the log records Preferences killed by runningboardd with watchdog `0x8badf00d`. The panel reached 258 frames in this run, but no input-to-glass A/B or 30-minute endurance was measured. The session was stopped after testing. The plugin setting is an observed build compatibility requirement; the underlying reason for the plugin-enabled restart remains unproven.
 - Final no-plugin binary: smoke passed outside the sandbox. Translation suite still exits 1 for the same three clone/private-file-table cases; process_vm_rw and all other checks listed above passed. `CONFIG_PLUGIN` is undefined and the `vec_helper.c` compile command contains `-O3 -march=x86-64-v3 -mssse3`.
-
-**English** | [Tiếng Việt](LINUX_X86_HANDOFF.vi.md)
-
-> Update both language versions after each implementation or verification milestone.
-> Historical entries describe the state at the time of each experiment; they do
-> not confirm which processes or configuration are running now. Read the newest
-> entry first.
-
-**Working convention:** update both English and Vietnamese handoff documents
-together inside the same `Signed-off-by` feature/fix commit (do not split docs
-into separate commits). Never commit firmware, guest images/logs, or build
-artifacts.
 
 ## Fix 50% DNS failure from `dns_epoch` odd-nanosecond bitmask collision
 
@@ -335,7 +539,7 @@ substrate fix, not complete Safari stability. See the [RCA/test plan](webkit-jit
 
 **Objective:** fix WebContent crashes while loading Google, retain 1488×2266,
 then rerun the guest. Use CodingPlan's reproduce → regression → fix → verify
-sequence; update English/Vietnamese handoffs and create Signed-off-by commits
+sequence; update the handoff and create Signed-off-by commits
 at each completed milestone. Push only the separate fork/linux branch.
 
 **Already delivered:** responsive right sidebar (`f54e04e7`), automatic Linux
