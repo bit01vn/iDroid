@@ -1,5 +1,22 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P5 soak and rollback rehearsal tooling (2026-12-29)
+
+Added `tools/linux_x86/application/use_cases/evaluate_p5_soak.py`
+(`evaluate_soak` enforcing >= 30-minute duration, <= 5% PSS growth, bounded
+thread/FD growth, zero audiovisual defects, and final panel connectivity;
+`build_rollback_plan` emitting structured control restore commands and 10-trial
+reproduction metadata) and `scripts/run_linux_x86_p5_soak.py` (CLI sampling
+`/proc` resources and `/status`). All P5 checklist offline suites passed:
+`tests/host/linux_x86/unit/application` (31/31), `unit/domain` (16/16),
+`test_measure_panel_swipes.py` (16/16), `test_benchmark_linux_x86_ipad.py` (7/7),
+`test_web_panel.py` (8/8), `test_web_panel_bridge.py` (17/17),
+`test_native_panel_encoder.py` (6/6), `test_compare_linux_x86_p3.py` (2/2),
+`test_process_identity.py` (6/6), `test_scene_recognition.py` (5/5), and
+`test_capture_linux_x86_control.py` (5/5). Live 30-minute soak execution,
+matched AB/BA boot runs, and physical input-to-glass camera validation remain
+open (host guest session is currently stopped).
+
 ## P4 slow-client MJPEG non-blocking verification (2026-12-29)
 
 Audited `docker/idroid_web_panel/panel_bridge.py` and `docker/web-panel.py`:
