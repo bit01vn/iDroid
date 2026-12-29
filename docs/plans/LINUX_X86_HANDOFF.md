@@ -1,5 +1,20 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## P1b bounded action checkpoint with Terra (2026-12-29)
+
+`gpt-6.1-terra` implemented observer arming before dispatch, observation during
+the POST, dispatch/completion timestamps and one shared deadline for input and
+observation. Reports use schema 2 and preserve previous fields. An uncertain
+or unfinished worker ends the sequence; Python cannot revoke a dispatched HTTP
+action. Eight tests passed, including a transition during POST, a stuck input
+and a late frame. Root integration on the current NVIDIA/C++ guest confirmed
+two Home swipes at 0.667 s and 1.220 s server observation, with successful
+action completions and no input/metrics errors. The initial live attempt was
+rejected because Home page two was active; it sent no swipe. Shared gestures,
+durable outcomes, recovery, benchmark integration and interactivity coverage
+remain before full P1b acceptance. No browser latency A/B or native-smoothness
+acceptance was established.
+
 ## P1b pre-dispatch frame filter (2026-12-29)
 
 The swipe probe now excludes identified frames published before its dispatch

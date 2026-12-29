@@ -21,24 +21,24 @@ def published_before_dispatch(identity, dispatch_ns):
     return identity is not None and identity.published_ns < dispatch_ns
 
 
-def fetch_image(base):
-    with urllib.request.urlopen(base + '/frame.jpg', timeout=4) as response:
+def fetch_image(base, timeout=4):
+    with urllib.request.urlopen(base + '/frame.jpg', timeout=timeout) as response:
         identity = parse_identity(response.headers)
         with Image.open(io.BytesIO(response.read())) as image:
             return image.size, crop_image(image), identity
 
 
-def send_swipe(base, expected):
+def send_swipe(base, expected, timeout=8):
     payload = {'x0': .82 if expected else .18, 'y0': .81,
                'x1': .18 if expected else .82, 'y1': .81, 'duration': .6}
     request = urllib.request.Request(base + '/api/swipe', data=json.dumps(payload).encode(),
                                      headers={'Content-Type': 'application/json'})
-    with urllib.request.urlopen(request, timeout=8) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         if response.status != 204:
             raise RuntimeError(f'swipe returned HTTP {response.status}')
 
 
-def run(base, references, dimensions, count):
+def run(base, references, dimensions, count, trial_budget_s=8):
     size, before, identity = fetch_image(base)
     if size != dimensions or classify(before, references) != 0:
         raise RuntimeError('guest is not on reference page 1')
@@ -72,62 +72,109 @@ def run(base, references, dimensions, count):
                                 'expected_page': expected + 1, 'first_changed_server_s': None,
                                 'scene_ready_server_s': None, 'errors': [str(error)]})
                 break
-            started = time.monotonic_ns()
+            # The observer is armed before input dispatch. Both workers share one
+            # deadline; a timed-out worker makes the action state uncertain, so
+            # this run must stop even if the remote endpoint later completes it.
+            armed, dispatched, stop_observer = threading.Event(), threading.Event(), threading.Event()
+            action_done, observation_done = threading.Event(), threading.Event()
             failures = []
-            def worker():
+            confirmation = SceneConfirmation(expected, identity)
+            observation = {'first': None, 'ready': None, 'identity_missing': identity is None}
+            action = {'completed_ns': None, 'success': False}
+            started = None
+            deadline = None
+
+            def observe():
+                armed.set()
+                dispatched.wait()
                 try:
-                    send_swipe(base, expected)
+                    while not stop_observer.is_set():
+                        remaining = (deadline - time.monotonic_ns()) / 1e9
+                        if remaining <= 0:
+                            break
+                        size, frame, frame_identity = fetch_image(base, timeout=remaining)
+                        now = time.monotonic_ns()
+                        if now >= deadline or stop_observer.is_set():
+                            break
+                        observation['identity_missing'] |= frame_identity is None
+                        if size != dimensions:
+                            raise RuntimeError('frame dimensions changed')
+                        if not published_before_dispatch(frame_identity, started):
+                            elapsed = (now - started) / 1e9
+                            if observation['first'] is None and distance(frame, before) > 7:
+                                observation['first'] = elapsed
+                            if confirmation.observe(frame_identity, classify(frame, references), elapsed):
+                                observation['ready'] = elapsed
+                                break
+                        stop_observer.wait(min(.1, max(0, (deadline - time.monotonic_ns()) / 1e9)))
                 except Exception as error:
                     failures.append(str(error))
+                finally:
+                    observation_done.set()
+
+            def worker():
+                try:
+                    send_swipe(base, expected, timeout=max(.001, (deadline - time.monotonic_ns()) / 1e9))
+                    action['success'] = True
+                except Exception as error:
+                    failures.append(str(error))
+                finally:
+                    action['completed_ns'] = time.monotonic_ns()
+                    action_done.set()
+
+            started = time.monotonic_ns()
+            deadline = started + int(trial_budget_s * 1e9)
+            observer = threading.Thread(target=observe, daemon=True)
+            observer.start()
+            if (not armed.wait(max(0, (deadline - time.monotonic_ns()) / 1e9))
+                    or time.monotonic_ns() >= deadline):
+                stop_observer.set()
+                dispatched.set()
+                results.append({'iteration': i, 'started_ns': started, 'dispatch_ns': None,
+                                'action_completed_ns': None, 'action_success': False,
+                                'expected_page': expected + 1, 'first_changed_server_s': None,
+                                'scene_first_match_server_s': None, 'scene_ready_server_s': None,
+                                'errors': ['observer failed to arm before deadline']})
+                break
+            started = time.monotonic_ns()
             thread = threading.Thread(target=worker, daemon=True)
+            dispatched.set()
             thread.start()
-            first, ready = None, None
-            confirmation = SceneConfirmation(expected, identity)
-            identity_missing = identity is None
-            try:
-                while time.monotonic_ns() - started < 8_000_000_000:
-                    if failures and not thread.is_alive():
-                        break
-                    size, frame, frame_identity = fetch_image(base)
-                    identity_missing = identity_missing or frame_identity is None
-                    if size != dimensions:
-                        raise RuntimeError('frame dimensions changed')
-                    # A newer revision may still have been published before
-                    # dispatch; it cannot establish a response to this input.
-                    if published_before_dispatch(frame_identity, started):
-                        time.sleep(.1)
-                        continue
-                    elapsed = (time.monotonic_ns() - started) / 1e9
-                    if first is None and distance(frame, before) > 7:
-                        first = elapsed
-                    confirmed = confirmation.observe(frame_identity, classify(frame, references), elapsed)
-                    if not thread.is_alive() and confirmed:
-                        ready = elapsed
-                        break
-                    time.sleep(.1)
-            except Exception as error:
-                failures.append(str(error))
-            finally:
-                thread.join(timeout=9)
+            while time.monotonic_ns() < deadline:
+                if action_done.is_set() and (not action['success'] or observation_done.is_set()):
+                    break
+                stop_observer.wait(min(.01, max(0, (deadline - time.monotonic_ns()) / 1e9)))
+            stop_observer.set()
+            remaining = max(0, (deadline - time.monotonic_ns()) / 1e9)
+            observer.join(timeout=remaining)
+            remaining = max(0, (deadline - time.monotonic_ns()) / 1e9)
+            thread.join(timeout=remaining)
             if thread.is_alive():
-                failures.append('swipe worker did not finish')
-            results.append({'iteration': i, 'started_ns': started, 'expected_page': expected + 1,
-                            'first_changed_server_s': first, 'scene_first_match_server_s': confirmation.first_match,
+                failures.append('swipe worker did not finish; action state uncertain')
+            if observer.is_alive():
+                failures.append('observation worker did not finish')
+            ready = (observation['ready'] if action['success'] and action['completed_ns'] is not None
+                     and action['completed_ns'] <= deadline else None)
+            results.append({'iteration': i, 'started_ns': started, 'dispatch_ns': started,
+                            'action_completed_ns': action['completed_ns'], 'action_success': action['success'],
+                            'expected_page': expected + 1,
+                            'first_changed_server_s': observation['first'],
+                            'scene_first_match_server_s': confirmation.first_match,
                             'scene_ready_server_s': ready,
-                            'frame_identity_missing': identity_missing, 'errors': failures})
-            if thread.is_alive() or failures or ready is None:
+                            'frame_identity_missing': observation['identity_missing'], 'errors': list(failures)})
+            if thread.is_alive() or observer.is_alive() or failures or ready is None:
                 break
             time.sleep(.7)
     finally:
         ended_run = time.monotonic_ns()
         stop.set()
-        collector.join(timeout=4)
+        collector.join(timeout=.1)
     with lock:
         filtered = [v for k, v in frames.items() if started_run <= k <= ended_run]
         metric_errors = list(errors)
     if collector.is_alive():
         metric_errors.append('metrics worker did not finish')
-    return {'swipes': results, 'frames': filtered,
+    return {'schema_version': 2, 'swipes': results, 'frames': filtered,
             'metrics_errors': metric_errors, 'metrics_available': bool(filtered)}
 
 

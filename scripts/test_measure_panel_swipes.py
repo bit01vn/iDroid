@@ -26,11 +26,11 @@ class SwipeTest(unittest.TestCase):
         self.phases = []
         self.revision = 0
 
-    def frame(self, base):
+    def frame(self, base, timeout=4):
         self.revision += 1
         return (720, 1096), self.refs[self.scene], measure.parse_identity({'X-Frame-Stream': 'test', 'X-Frame-Revision': str(self.revision), 'X-Frame-Monotonic-Ns': str(time.monotonic_ns())})
 
-    def swipe(self, base, expected):
+    def swipe(self, base, expected, timeout=8):
         self.phases.append(expected)
         self.scene = expected
 
@@ -86,6 +86,68 @@ class SwipeTest(unittest.TestCase):
             thread.join()
             server.server_close()
 
+    def test_observes_transition_during_blocking_post(self):
+        observed = threading.Event()
+        def frame(base, timeout=4):
+            result = self.frame(base, timeout)
+            if self.scene == 1:
+                observed.set()
+            return result
+        def swipe(base, expected, timeout=8):
+            self.scene = expected
+            self.assertTrue(observed.wait(1))
+            time.sleep(.25)
+        with patch.object(measure, 'fetch_image', frame), \
+             patch.object(measure, 'send_swipe', swipe), \
+             patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+            result = measure.run('http://localhost', self.refs, (720, 1096), 1, trial_budget_s=2)
+        trial = result['swipes'][0]
+        self.assertTrue(trial['action_success'])
+        self.assertIsNotNone(trial['scene_ready_server_s'])
+        self.assertLess(trial['dispatch_ns'] + int(trial['scene_ready_server_s'] * 1e9), trial['action_completed_ns'])
+        self.assertEqual(result['schema_version'], 2)
+
+    def test_timed_out_input_stops_sequence(self):
+        release = threading.Event()
+        calls = []
+        def swipe(base, expected, timeout=8):
+            calls.append(expected)
+            release.wait(2)
+        try:
+            with patch.object(measure, 'fetch_image', self.frame), \
+                 patch.object(measure, 'send_swipe', swipe), \
+                 patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+                started = time.monotonic()
+                result = measure.run('http://localhost', self.refs, (720, 1096), 2, trial_budget_s=.15)
+                self.assertLess(time.monotonic() - started, .8)
+            self.assertEqual(calls, [1])
+            self.assertEqual(len(result['swipes']), 1)
+            self.assertIsNone(result['swipes'][0]['action_completed_ns'])
+            self.assertTrue(any('uncertain' in error for error in result['swipes'][0]['errors']))
+        finally:
+            release.set()
+
+    def test_late_frame_cannot_confirm_or_start_next_action(self):
+        release = threading.Event()
+        reads = 0
+        def frame(base, timeout=4):
+            nonlocal reads
+            reads += 1
+            if reads > 2:
+                release.wait(2)
+                self.scene = 1
+            return self.frame(base, timeout)
+        try:
+            with patch.object(measure, 'fetch_image', frame), \
+                 patch.object(measure, 'send_swipe', self.swipe), \
+                 patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')):
+                result = measure.run('http://localhost', self.refs, (720, 1096), 2, trial_budget_s=.15)
+            self.assertEqual(self.phases, [1])
+            self.assertEqual(len(result['swipes']), 1)
+            self.assertIsNone(result['swipes'][0]['scene_ready_server_s'])
+        finally:
+            release.set()
+
     def test_rejects_wrong_initial_scene(self):
         self.scene = 1
         with patch.object(measure, 'fetch_image', self.frame), patch.object(measure, 'send_swipe', self.swipe):
@@ -94,7 +156,7 @@ class SwipeTest(unittest.TestCase):
         self.assertEqual(self.phases, [])
 
     def test_failed_input_stops_sequence(self):
-        def fail(base, expected):
+        def fail(base, expected, timeout=8):
             raise OSError('offline')
         with patch.object(measure, 'fetch_image', self.frame), patch.object(measure, 'send_swipe', fail), \
              patch.object(measure.urllib.request, 'urlopen', side_effect=OSError('offline')), \
