@@ -1644,8 +1644,10 @@ func TestMacHFPDelay(t *testing.T) {
 }
 
 func TestPadCPUOverlayIncludesWallpaperAndAppFallbacks(t *testing.T) {
+	wantAlways := map[uint64]bool{
+		0x1B409055C: false, // +[PUIImageOnDiskFormat defaultFormat] -> PNG (CPU & non-ASTC GPUs)
+	}
 	wantCPU := map[uint64]bool{
-		0x1B409055C: false, // +[PUIImageOnDiskFormat defaultFormat] -> PNG
 		0x1843BA9B8: false, // -[CALayer setContentsFormat:] -> RGBA8
 		0x1843BA9D4: false,
 		0x1846BCAD0: false, // -[CAContext setContentsFormat:] -> RGBA8
@@ -1662,6 +1664,10 @@ func TestPadCPUOverlayIncludesWallpaperAndAppFallbacks(t *testing.T) {
 			continue
 		}
 		switch overlayFile(p) {
+		case alwaysFile:
+			if _, ok := wantAlways[p.addr]; ok {
+				wantAlways[p.addr] = true
+			}
 		case cpuFile:
 			if _, ok := wantCPU[p.addr]; ok {
 				wantCPU[p.addr] = true
@@ -1670,6 +1676,11 @@ func TestPadCPUOverlayIncludesWallpaperAndAppFallbacks(t *testing.T) {
 			if _, ok := wantApps[p.addr]; ok {
 				wantApps[p.addr] = true
 			}
+		}
+	}
+	for addr, seen := range wantAlways {
+		if !seen {
+			t.Errorf("padCPU overlay %s missing %#x", alwaysFile, addr)
 		}
 	}
 	for addr, seen := range wantCPU {

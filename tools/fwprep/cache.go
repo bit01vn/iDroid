@@ -210,8 +210,9 @@ var codePatches = []codePatch{
 	{addr: 0x1A88B49DC, phone: true, alsoPad: true, sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
 		words: []uint32{0x52800002}},
 	// +[PUIImageOnDiskFormat defaultFormat]: use the framework's png
-	// format. The software compositor cannot display ASTC snapshots.
-	{addr: 0x1B409055C, cpuSubcache: ".13", padCPU: true, sum: "bcd421e838a0c4da10dfe6fbc5722e0402ce81a3eac35dee0ded37210d008096",
+	// format. Neither the software compositor nor desktop Vulkan GPUs without
+	// ASTC (such as NVIDIA) can display ASTC snapshots.
+	{addr: 0x1B409055C, cpuSubcache: ".13", always: true, padCPU: true, sum: "bcd421e838a0c4da10dfe6fbc5722e0402ce81a3eac35dee0ded37210d008096",
 		words: []uint32{branch(0x1B409055C, 0x1B40E8F5C)}},
 	// PRSCodableImage: use UTTypePNG instead of UTTypeHEIC for a new bitmap.
 	// HEVC encoding fails with -12782, leaving Settings with no image to decode: "Unable to
