@@ -1,5 +1,63 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Multi-file TB cache foundation, `shared_tb.pool` >100 MiB RCA & GPU/widget diagnostics (2026-12-30)
+
+- **Objective:** Diagnose why `shared_tb.pool` plateaus above ~100 MiB, implement
+  the opt-in Multi-file TB Cache (`shared_core.tb` + `app_<name>.tb`) foundation,
+  and correlate post-boot widget/animation/Settings bottlenecks across QEMU,
+  `ikernel`, and `gpu-host`.
+- **Revision:** Baseline `737d9443`.
+- **Agents:** Hydrogen Medium (Coordinator), Hydrogen Low (`shared_tb` RCA &
+  Multi-file TB Cache), Helium Low (`gpu-host` / `reims-vgpu` / widget metrics).
+- **Root Causes Confirmed:**
+  1. **`shared_tb.pool` >100 MiB plateau (`store.c` + `qemu-10.2-shared-tb-experimental.patch`):**
+     `shared_tb_open_packed()` hardcodes `record_size = 2048` B (`HEADER_BYTES 16`
+     + `IdroidPreKey 328` + `IdroidPreMeta 48` + payload `<= 1656` B), while
+     `idroid_pre_record()` / `idroid_pre_key()` drop TBs with `tb->size > 256`,
+     `yield` (`0xd503203f`), `svc #0` (`0xd4000001`), cross-page
+     `(pc & 4095) > 3840`, or `PAGE_WRITE_ORG`, leaving ~55k–60k eligible TBs
+     (~109 MiB) out of `262,144` max records. `IdroidPreKey` also keys on raw
+     `state.pc` and `idroid_exe_base` (causing ASLR/PIE misses), and
+     `shared_tb_intern()` serializes all processes/threads on `flock(LOCK_EX)`.
+  2. **Widgets & post-boot contention (`/tmp/idroid-x86-session/ikernel.log`, `gpu-host.log`):**
+     Even with `chronod`/`WidgetRenderer_Default` on P-cores and 120s jetsam
+     grace, `runningboardd` still issues `ChronodWidgetExtensionWatchdog`
+     (`0x3e9`) kills and `WidgetRenderer_Default` signal 9 kills.
+     `gpu-host.log` shows `rt-pipeline-cache-misses: 1779` vs `hits: 1345`
+     (`55.89 s` `rt-pipeline-creation-ns`, `max 2.05 s`; `1773`
+     `pipeline-create-replies`, `51` `>16 ms`, `6.09 s` total), `56,334`
+     `rt-in-pass-barriers` (required for `!raster_order` correctness on GTX
+     1660 Ti), and `5.6 GiB` `rt-downloads-cache-view` (intentional discrete-GPU
+     staging per `work/src/reims-vgpu/docs/video/bugs.md:328`). `gpu/host/gpu_perf.hpp:486-493`
+     already suppresses repeated nice-13 render-priority refusal logs per thread.
+- **Implementation:**
+  1. `tools/linux_x86/shared_tb/store.h`, `tools/linux_x86/shared_tb/store.c`:
+     Added `SHARED_TB_LARGE_PACKED_RECORD_SIZE` (`4096` B), `shared_tb_open_packed_sized()`,
+     and in-process `pthread_mutex_t` serialization before `flock(LOCK_EX)`.
+  2. `tools/linux_x86/domain/tb_cache_policy.py`,
+     `tools/linux_x86/domain/boot_cache_warmer.py`,
+     `tools/linux_x86/linux_session.py`:
+     Added SOLID `TbCachePolicy` routing system/dyld binaries to `shared_core.tb`
+     and app bundles to `app_<name>.tb`, extended `BootCacheWarmer` to accept
+     multiple TB stores, and wired opt-in `--shared-tb-multi` /
+     `IDROID_SESSION_SHARED_TB_MULTI=1` (`IDROID_QEMU_SHARED_TB_MULTI=1`,
+     `IDROID_QEMU_SHARED_TB_DIR`).
+  3. `tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch`: Added initial
+     `translate-all.c` helper scaffolding (`idroid_helper_table`,
+     `idroid_normalize_pc`, `idroid_select_multi_store_path`,
+     `idroid_open_multi_store`); call-site wiring into `idroid_pre_key()` /
+     `idroid_store_init()` / TCG codegen and `qemu-aarch64` rebuild remain open.
+  4. `tools/linux_x86/domain/widget_metrics.py`,
+     `tools/linux_x86/infrastructure/widget_log_parser.py`,
+     `tests/host/linux_x86/unit/test_widget_metrics.py`:
+     Extended RED->GREEN to track `rt-refused-texture-format-204` and per-PID
+     `ChronodWidgetExtensionWatchdog` lifetimes.
+- **Tests Executed (after final edit):**
+  - `python3 -m unittest discover -s tests/host/linux_x86/unit -p "test_*.py" -v`: **57/57 PASS** (`1.054 s`)
+  - `python3 -m unittest discover -s tests/host/linux_x86/integration -p "test_*.py" -v`: **84/84 PASS** (`38.472 s`, including `test_multi_file_tb_cache.py` compiling `store.c` and verifying 4096 B / 3000 B payload intern & find)
+  - `ctest --test-dir build/linux-x86_64/platform-tests --output-on-failure`: **15/15 PASS** (`0.03 s`)
+- **Open / Next Steps:** Wire `qemu-10.2-shared-tb-multi.patch` into `idroid_pre_key()`/`idroid_store_init()` (passing guest binary path via `IDROID_GUEST_EXE` instead of host `/proc/self/exe`), rebuild `qemu-aarch64` via `scripts/build-qemu-shared-experimental.sh`, investigate `VkPipelineCache` persistence in `metal2vulkan`/`reims-vgpu` for the `55.89 s` pipeline-creation bottleneck, and run matched live A/B boots.
+
 ## `WidgetSheddingPolicy`, `libreims_vgpu.so` build check & render-pass analysis (2026-12-29)
 
 - **Objective:** Protect widget extensions and `WidgetRenderer_*` during heavy
