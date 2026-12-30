@@ -333,6 +333,36 @@ class UiRunnerTest(unittest.TestCase):
             self.assertEqual(result['home_verification']['connection_generation'], 2)
             self.assertGreaterEqual(result['home_response_ns'], result['home_appearance_ns'])
 
+    def test_home_observer_preserves_retry_poll_and_stability_settings(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            reference_a, reference_b = base / 'a.jpg', base / 'b.jpg'
+            Image.new('RGB', (8, 8), 'red').save(reference_a)
+            Image.new('RGB', (8, 8), 'blue').save(reference_b)
+            args = argparse.Namespace(reference_a=reference_a, reference_b=reference_b,
+                                      web_port=12345, output=base)
+            expected = {'outcome': 'timeout'}
+            with patch.object(runner.observe_private_home, 'HttpTransport') as transport, \
+                 patch.object(runner.observe_private_home, 'observe', return_value=expected) as observe, \
+                 patch.object(runner.time, 'monotonic', return_value=10.0):
+                transport.return_value = object()
+                result = runner.run_home_observer(args, base, 'cold', 100, 20)
+            self.assertEqual(result, (expected, None, None, None))
+            self.assertEqual(observe.call_args.kwargs, {
+                'timeout_s': 10.0, 'interval_s': 0.5, 'swipe': True,
+                'retry_swipe_seconds': 3.0, 'stable_scene_seconds': 1.0,
+            })
+
+    def test_home_observer_rejects_missing_reference_image(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            args = argparse.Namespace(reference_a=base / 'missing-a.jpg',
+                                      reference_b=base / 'missing-b.jpg',
+                                      web_port=12345, output=base)
+            with self.assertRaises(FileNotFoundError):
+                runner.run_home_observer(args, base, 'cold', 100, 20)
+
 
 @unittest.skipUnless(__import__('os').environ.get('IDROID_TEST_USERNS'), 'set IDROID_TEST_USERNS for namespace test')
 class UiNamespaceTest(unittest.TestCase):
