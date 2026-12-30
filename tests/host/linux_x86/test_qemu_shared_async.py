@@ -159,6 +159,24 @@ class AsyncQemuTest(unittest.TestCase):
         result = self.run_fixture('simple', 'OK', overrides=disabled)
         self.assertNotIn('idroid-shared-tb-profile', result.stderr)
 
+    def test_profile_reports_usable_tcg_capacity_for_requested_size(self):
+        self.start_writer()
+        env = self.environment()
+        env.update(IDROID_QEMU_SHARED_TB_TRACE='', IDROID_QEMU_SHARED_TB_PROFILE='1')
+        capacities = []
+        for mib in (16, 32):
+            result = subprocess.run([QEMU, '-tb-size', str(mib), str(self.root / 'simple')],
+                                    env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+            summaries = re.findall(r'idroid-shared-tb-profile pid=\d+ kind=exit .*', result.stderr)
+            self.assertTrue(summaries, result.stderr[-3000:])
+            capacity = int(re.search(r'tcg_thread_capacity_bytes=(\d+)', summaries[-1])[1])
+            self.assertGreater(capacity, (mib - 1) * 1024 * 1024)
+            self.assertLessEqual(capacity, mib * 1024 * 1024)
+            self.assertRegex(summaries[-1], r'tb_flush_count_inherited=\d+')
+            capacities.append(capacity)
+        self.assertGreater(capacities[1], capacities[0])
+
     def test_profile_fd_routes_summary_and_invalid_setting_uses_stderr(self):
         self.start_writer()
         summary_path = self.path / 'profile.log'

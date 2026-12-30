@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Report usable TCG region and inherited flush counter only in opt-in snapshots.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -7,6 +7,7 @@
+ #include "user/guest-host.h"
+ #include "exec/idroid-shared-tb.h"
+ #include "tcg/tcg.h"
++#include "tb-context.h"
+ #include "store.h"
+ #include "async_writer.h"
+ #include <sys/mman.h>
+@@ -533,7 +534,8 @@
+             "lookup_sampled_thread_ns=%llu "
+             "lookup_miss_samples=%llu lookup_miss_sampled_wall_ns=%llu "
+             "lookup_miss_thread_samples=%llu lookup_miss_sampled_thread_ns=%llu "
+-            "translate=%llu prehit=%llu prepublish=%llu sent=%llu dropped=%llu full=%llu private_links=%llu private_indirect_samples=%llu private_indirect_rejected=%llu\n",
++            "translate=%llu prehit=%llu prepublish=%llu sent=%llu dropped=%llu full=%llu private_links=%llu private_indirect_samples=%llu private_indirect_rejected=%llu "
++            "tcg_thread_capacity_bytes=%zu tb_flush_count_inherited=%u\n",
+             (long)getpid(), kind,
+             (unsigned long long)__atomic_load_n(&idroid_profile_key_calls, __ATOMIC_RELAXED),
+             (unsigned long long)__atomic_load_n(&idroid_profile_key_success, __ATOMIC_RELAXED),
+@@ -561,7 +563,11 @@
+             (unsigned long long)__atomic_load_n(&idroid_async_full, __ATOMIC_RELAXED),
+             (unsigned long long)__atomic_load_n(&idroid_private_links, __ATOMIC_RELAXED),
+             (unsigned long long)__atomic_load_n(&idroid_private_indirect_samples, __ATOMIC_RELAXED),
+-            (unsigned long long)__atomic_load_n(&idroid_private_indirect_rejected, __ATOMIC_RELAXED));
++            (unsigned long long)__atomic_load_n(&idroid_private_indirect_rejected, __ATOMIC_RELAXED),
++            /* This thread's usable region, not the shared-store file size.
++             * The process-wide flush counter includes its pre-fork history. */
++            tcg_ctx ? tcg_ctx->code_gen_buffer_size : 0,
++            qatomic_read(&tb_ctx.tb_flush_count));
+     if (length > 0 && (size_t)length < sizeof line) {
+         int fd = idroid_shared_profile_fd;
+         ssize_t written = write(fd, line, (size_t)length);

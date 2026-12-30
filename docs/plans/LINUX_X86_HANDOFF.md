@@ -1,5 +1,27 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 29: measure actual TCG capacity before changing limits
+
+Patch 12 adds `tcg_thread_capacity_bytes` and `tb_flush_count_inherited` to
+opt-in profiler snapshots only. The first reports the calling thread's usable
+TCG region, not cache-file size; the process-wide flush counter includes history
+inherited at fork and must be compared within one PID's observation window.
+This adds no per-TB clocks or counters and changes no capacity/foreground policy.
+The complete 12-patch series applies at fuzz=0 and matches the incremental build.
+
+Translated gates passed: mode 2 all 18; default 17 plus the intentional fallback
+skip. A new behavioral check requests 16 and 32 MiB, verifies usable capacity
+within the expected size and confirms the observed increase. Existing CPU-model,
+file-generation, SMC/remap and FD/fork gates remain intact.
+
+Replaying phase-28 metrics with frame compaction reduces JSONL from 16,767,437
+to 3,336,271 bytes while retaining all 528 fresh identified frames. Writer final
+counters for that failed-soak diagnostic were 22,004 stored, zero rejected/errors.
+A fresh protected 64 MiB mode-2 trial with capacity snapshots and bounded compacted
+metrics starts at `/tmp/idfc-xuuczhmt/async`; soak and UI acceptance are pending.
+No production option has been enabled. Luna and Terra exhausted their session
+credits; root continues validation without additional agents.
+
 ## Async writer phase 28: mode-2 guest interaction; collector bound found
 
 The protected mode-2 diagnostic `/tmp/idff-n4as39lj/async` reached its first

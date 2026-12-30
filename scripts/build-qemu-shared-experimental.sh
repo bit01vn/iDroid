@@ -36,6 +36,7 @@ fd_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-fd-lifecycle.pa
 profile_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-profile.patch"
 private_fallback_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-private-fallback.patch"
 private_indirect_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-private-indirect.patch"
+capacity_profile_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-capacity-profile.patch"
 store_source="$root/tools/linux_x86/shared_tb/store.c"
 store_header="$root/tools/linux_x86/shared_tb/store.h"
 workspace_root="${IDROID_QEMU_BUILD_ROOT:-$root/build/host-kernel-tools}"
@@ -87,6 +88,8 @@ patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$privat
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$private_fallback_patch_file"
 patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$private_indirect_patch_file"
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$private_indirect_patch_file"
+patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$capacity_profile_patch_file"
+patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$capacity_profile_patch_file"
 cp "$root/tools/linux_x86/shared_tb/async_writer.c" "$workspace/source/accel/tcg/idroid-async-writer.c"
 cp "$root/tools/linux_x86/shared_tb/async_writer.h" "$workspace/source/accel/tcg/async_writer.h"
 cp "$store_source" "$workspace/source/accel/tcg/idroid-shared-store.c"
@@ -104,6 +107,7 @@ fd_patch_sha=$(sha256sum "$fd_patch_file" | cut -d ' ' -f 1)
 profile_patch_sha=$(sha256sum "$profile_patch_file" | cut -d ' ' -f 1)
 private_fallback_patch_sha=$(sha256sum "$private_fallback_patch_file" | cut -d ' ' -f 1)
 private_indirect_patch_sha=$(sha256sum "$private_indirect_patch_file" | cut -d ' ' -f 1)
+capacity_profile_patch_sha=$(sha256sum "$capacity_profile_patch_file" | cut -d ' ' -f 1)
 async_source_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.c" | cut -d ' ' -f 1)
 async_header_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.h" | cut -d ' ' -f 1)
 store_sha=$(sha256sum "$store_source" | cut -d ' ' -f 1)
@@ -133,6 +137,8 @@ patch_10=qemu-10.2-shared-tb-private-fallback.patch
 patch_10_sha256=$private_fallback_patch_sha
 patch_11=qemu-10.2-shared-tb-private-indirect.patch
 patch_11_sha256=$private_indirect_patch_sha
+patch_12=qemu-10.2-shared-tb-capacity-profile.patch
+patch_12_sha256=$capacity_profile_patch_sha
 async_source_sha256=$async_source_sha
 async_header_sha256=$async_header_sha
 store_source_sha256=$store_sha
