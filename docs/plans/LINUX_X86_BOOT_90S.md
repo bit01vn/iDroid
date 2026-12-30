@@ -14,13 +14,17 @@ Tách riêng migration, resume, Android và WSL.
 - T03 chưa có baseline hợp lệ. Lượt đầu có frame poll ở 44,94 s nhưng observer
   không khớp A/B sau 264 poll; collector thoát 1 vì web port 19602 trùng cổng
   audio panel (`19601 + 1`). Validator và lệnh T03 đã chuyển web sang 19603;
-  cần chạy lại lượt cold/warm. Không dùng lượt sai cổng làm baseline.
+  cần chạy lại lượt cold/warm. Lượt 3 gặp race khi đọc `/proc/<pid>/stat`, đã
+  xử lý ở `f7f5e078`. Lượt 4 có collector exit 0 nhưng vẫn không khớp A/B:
+  frame cuối là Home A với wallpaper và widget, trong khi ảnh tham chiếu cũ
+  có nền đen. Đang lấy ảnh tham chiếu mới, độc lập. Không dùng các lượt này
+  làm baseline; chưa có kết quả hợp lệ nào đạt ≤90 s.
 - T04a chưa đo overhead khi chạy thật. Bộ lấy mẫu có test procfs giả; chưa có
-  profile cold/warm để xác nhận tác động của sampler lên A/B.
-- Tham chiếu A/B đã kiểm tra bằng mắt, kích thước 720×1096 và gắn với một
-  observation cũ có B xác nhận. Chưa có bằng chứng một phiên độc lập thứ hai.
+  profile cold/warm để xác nhận tác động của sampler lên A/B. Chưa có thay đổi
+  tối ưu hiệu năng runtime.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
-  `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`.
+  `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
+  `8b4d855d`.
 
 ## Cách giao việc cho GPT‑6 Luna
 
