@@ -155,6 +155,8 @@ let activePointer = null;
 let lastCoordinates = [0.5, 0.5];
 let pointerTransport = null;
 let inputSocket = null;
+let inputRetryTimer = null;
+let inputRetryDelay = 500;
 let socketMove = null;
 let socketDirty = false;
 let socketUncertain = false;
@@ -169,17 +171,31 @@ const SOCKET_BUFFER_LIMIT = 16384;
 const SOCKET_MOVE_INTERVAL_MS = 1000 / 60;
 let socketLastMoveAt = null;
 
+function retryInputWhenIdle() {
+  if (inputSocket || socketUncertain || document.hidden || inputRetryTimer !== null) return;
+  inputRetryTimer = setTimeout(() => {
+    inputRetryTimer = null;
+    if (!document.hidden && !socketUncertain) connectInput();
+  }, inputRetryDelay);
+  inputRetryDelay = Math.min(5000, inputRetryDelay * 2);
+}
 function connectInput() {
-  if (inputSocket || typeof WebSocket === 'undefined') return;
+  if (inputSocket || socketUncertain || typeof WebSocket === 'undefined') return;
+  if (inputRetryTimer !== null) clearTimeout(inputRetryTimer);
+  inputRetryTimer = null;
   let socket;
   try { socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/input`); }
-  catch (_) { return; }
+  catch (_) { retryInputWhenIdle(); return; }
   inputSocket = socket;
+  socket.onopen = () => {
+    if (inputSocket === socket) inputRetryDelay = 500;
+  };
   socket.onclose = () => {
     if (inputSocket !== socket) return;
     inputSocket = null;
     socketDirty = false;
     if (pointerTransport === 'ws' || finishSocketGesture) socketFailure();
+    else retryInputWhenIdle();
   };
   socket.onerror = () => socket.close();
   socket.onmessage = event => {
@@ -406,7 +422,11 @@ function cancelActivePointer() {
 }
 window.addEventListener('blur', cancelActivePointer);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) cancelActivePointer();
+  if (document.hidden) {
+    cancelActivePointer();
+    if (inputRetryTimer !== null) clearTimeout(inputRetryTimer);
+    inputRetryTimer = null;
+  } else connectInput();
 });
 
 function sendKey(name) { post('/api/key', {name}); }

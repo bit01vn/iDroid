@@ -55,7 +55,7 @@ function setup(socketEnabled = false) {
       constructor(url) { this.url = url; this.readyState = 0; this.bufferedAmount = 0; this.sent = []; sockets.push(this); }
       send(data) { this.sent.push(JSON.parse(data)); }
       close() { this.readyState = 3; if (this.onclose) this.onclose(); }
-      open() { this.readyState = 1; }
+      open() { this.readyState = 1; if (this.onopen) this.onopen(); }
       message(value) { this.onmessage({data: JSON.stringify(value)}); }
     };
   }
@@ -184,6 +184,46 @@ async function finish(env, ok = true) {
   assert.equal(sk.sent[1].x, .4);
   sk.message({phase: 2, ok: true});
 
+  // A clean idle close must restore WS before the next gesture, with backoff.
+  const idleClose = setup(true);
+  idleClose.sockets[0].open();
+  idleClose.sockets[0].close();
+  idleClose.advance(499);
+  assert.equal(idleClose.sockets.length, 1);
+  idleClose.advance(1);
+  assert.equal(idleClose.sockets.length, 2);
+  const reopened = idleClose.sockets[1];
+  reopened.open();
+  idleClose.handlers.pointerdown(event(10));
+  idleClose.handlers.pointerup(event(20));
+  assert.deepEqual(reopened.sent.map(x => x.phase), [0, 2]);
+  assert.equal(idleClose.requests.length, 0);
+  reopened.message({phase: 2, ok: true});
+
+  // A failing connection backs off; opening successfully resets that delay.
+  const retry = setup(true);
+  retry.sockets[0].close();
+  retry.advance(500);
+  retry.sockets[1].close();
+  retry.advance(999);
+  assert.equal(retry.sockets.length, 2);
+  retry.advance(1);
+  retry.sockets[2].open();
+  retry.sockets[2].close();
+  retry.advance(500);
+  assert.equal(retry.sockets.length, 4);
+
+  // Hidden tabs leave an idle closed connection alone until visible again.
+  const asleep = setup(true);
+  asleep.sockets[0].open();
+  asleep.context.document.hidden = true;
+  asleep.sockets[0].close();
+  asleep.advance(10000);
+  assert.equal(asleep.sockets.length, 1);
+  asleep.context.document.hidden = false;
+  asleep.documentHandlers.visibilitychange();
+  assert.equal(asleep.sockets.length, 2);
+
   // Closing mid-gesture clears it without replaying the input over HTTP.
   const broken = setup(true), b = broken.handlers, bs = broken.sockets[0];
   bs.open();
@@ -195,6 +235,8 @@ async function finish(env, ok = true) {
   await tick();
   assert.equal(broken.requests.length, 0);
   assert.deepEqual(bs.sent.map(x => x.phase), [0, 1]);
+  broken.advance(10000);
+  assert.equal(broken.sockets.length, 1, 'uncertain input must not reconnect or replay');
 
   // An absent release ACK cannot release queued HTTP controls or trigger replay.
   const timeout = setup(true), th = timeout.handlers, ts = timeout.sockets[0];

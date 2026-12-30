@@ -1,5 +1,32 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 24: restore ordered WebSocket input after idle close
+
+A separate frontend defect was reproduced in the production page script:
+the server closes an idle input WebSocket after 30 seconds, but a clean idle
+close did not reconnect it. The next gesture could use the sequential HTTP
+fallback until its queue drained, adding a request/response dependency per
+transmitted move. This is a concrete avoidable path difference, not proof
+that it explains all observed touch/animation delay.
+
+The page now reconnects after a clean idle close using one bounded retry
+timer, 0.5-to-5-second exponential backoff, resetting on successful open.
+Hidden tabs suspend retries and reconnect when visible. A connection lost
+mid-gesture or without release acknowledgement still becomes uncertain and
+does NOT reconnect/replay input; existing contact ownership and HTTP fencing
+are preserved. No heartbeat protocol, per-move ACK, guest switch, or backend
+wire-format change was introduced.
+
+A new JS regression failed on the old code (no socket created after clean
+close), then passed after the fix. It verifies the next gesture uses WS,
+backoff/reset, hidden-tab behavior and no replay/reconnect after uncertain
+input. All six frontend test scripts passed, including ownership, recovery,
+peripherals, location and network. This is script/transport validation;
+physical browser-pointer-to-glass acceptance is still open. Installed Firefox
+could not run here: snap launcher lacks its required capability in the tool
+context, and its direct binary requires GLIBC_2.42. No browser sandbox/system
+policy was weakened and no new browser or driver was downloaded.
+
 ## Async writer phase 23: correct web Home-page gesture region
 
 The protected private input diagnostic completed its 120-second same-stream
