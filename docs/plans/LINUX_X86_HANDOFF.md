@@ -1,5 +1,51 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 25: cache-policy CPU cost and daemon FD loss identified
+
+Luna supplied separate opt-in profile patch 9, applied after the existing
+series at fuzz=0 with a manifest hash. Root reviewed/built it and added a
+translated fork regression. Profiling is default OFF, samples 1/1024 key and
+lookup calls, and separates monotonic elapsed from thread CPU nanoseconds
+with independent sample counts. Inclusive key timing covers normalization
+and generation checks; it is not standalone generation cost. Up to 20
+power-of-two snapshots plus an exit summary are emitted per process; relaxed
+loads/writes may be noncoherent or out of order. Child counters reset at fork,
+lookup errno is preserved, and no compatibility or eligibility gate changed.
+
+An original 20-million-iteration ARM64 two-block loop isolated an important
+cost WITHOUT firmware or a running writer (AB/BA): private 0.030/0.034 CPU s,
+private `-d nochain` 0.319/0.309 s, async writer absent 0.556/0.556 s. This
+shows writer I/O is not necessary for the slowdown. Source confirms portable
+mode globally sets CF_NO_GOTO_TB and CF_NO_GOTO_PTR; the feature also enables
+PC-relative translation. The probe does not isolate every flag or quantify
+their contribution to full boot. Evidence: `/tmp/idroid-chain-probe-kznofdeh`.
+Do NOT simply restore indirect chaining: imported-code exits have special
+return semantics and shared mappings must remain immutable/unpatched.
+
+The first profile guest (`/tmp/idp-a8qkkj0w/async`) reached Home, passed its
+120-second same-stream observation and cleaned up (both exits zero; scope
+inactive). Preferences-specific trap/os_log showed startup making progress,
+then runningboardd killed Preferences with watchdog; no single blocking cause
+is yet established. This logging run is not a timing acceptance cohort.
+Only launchd/one short child profile appeared. Targeted `/proc` inspection
+showed daemon stderr at `/dev/null` (launchd fd 2 had also been reused), while
+kernel log fd 1000 stayed valid. Launchd retained `shared_core.tb`, but
+SpringBoard/backboardd/audiomxd did not. Kernel CLOEXEC_DEFAULT scans both low
+and high descriptors and excludes only known internal ones, so merely moving
+cache FDs high is NOT a complete lifetime fix. The existing cache invalidation
+hooks intentionally fail closed when descriptors are reused; do not remove them.
+
+The profiler now supports an explicitly supplied writable log FD via
+`IDROID_QEMU_SHARED_TB_PROFILE_FD` (default stderr). It borrows, never owns or
+duplicates that FD; output uses one bounded formatted write, preserves errno,
+and falls back only on EBADF. This lets a test wrapper use existing protected
+ikernel log fd 1000. Root fixed a DEVNULL test-helper assumption and a compile
+warning. All 16 translated tests now pass, including FD routing/fallback,
+CPU-model/file-generation/map/fork/FD lifecycle; synthetic ikernel also passed.
+Prepared source: `/tmp/idroid-profile-final/qemu-shared-run.SALFNP/source`.
+The updated routed-FD candidate still needs a full guest profile. Production
+async is OFF; store recovery/chaining behavior remains unchanged at this stage.
+
 ## Async writer phase 24: restore ordered WebSocket input after idle close
 
 A separate frontend defect was reproduced in the production page script:

@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Opt-in low-volume sampled async shared-TB CPU diagnostics.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -15,12 +15,15 @@
+ #include <sys/stat.h>
+ #include <sys/sysmacros.h>
+ #include <link.h>
++#include <time.h>
+ 
+ bool idroid_portable_tb;
+ __thread bool idroid_tcg_cacheable;
+ __thread bool idroid_tb_has_helper;
+ const char *idroid_shared_store_path;
+ static bool idroid_shared_trace;
++static bool idroid_shared_profile;
++static int idroid_shared_profile_fd = STDERR_FILENO;
+ bool idroid_precache;
+ static bool idroid_identity_ok;
+ static uint64_t idroid_exe_base;
+@@ -357,6 +360,19 @@
+     if (map_pc) idroid_map_trace_pc = strtoull(map_pc, NULL, 0);
+     const char *trace = getenv("IDROID_QEMU_SHARED_TB_TRACE");
+     idroid_shared_trace = trace && !strcmp(trace, "1");
++    const char *profile = getenv("IDROID_QEMU_SHARED_TB_PROFILE");
++    idroid_shared_profile = profile && !strcmp(profile, "1");
++    const char *profile_fd = getenv("IDROID_QEMU_SHARED_TB_PROFILE_FD");
++    if (profile_fd && *profile_fd) {
++        char *end;
++        int saved_errno = errno;
++        errno = 0;
++        long fd = strtol(profile_fd, &end, 10);
++        if (!errno && end != profile_fd && !*end && fd >= 3 && fd <= INT_MAX) {
++            idroid_shared_profile_fd = fd;
++        }
++        errno = saved_errno;
++    }
+     const char *pre = getenv("IDROID_QEMU_PRECACHE");
+     idroid_precache = pre && !strcmp(pre, "1");
+ #if !defined(__x86_64__)
+@@ -431,6 +447,71 @@
+ static uint64_t idroid_stat_prepublish;
+ static uint64_t idroid_stat_translate;
+ static uint64_t idroid_async_sent, idroid_async_dropped, idroid_async_full;
++static uint64_t idroid_profile_key_calls, idroid_profile_key_success;
++static uint64_t idroid_profile_key_samples, idroid_profile_key_wall_ns;
++static uint64_t idroid_profile_key_thread_samples, idroid_profile_key_thread_ns;
++static uint64_t idroid_profile_lookup_calls, idroid_profile_lookup_hits;
++static uint64_t idroid_profile_lookup_misses, idroid_profile_lookup_other;
++static uint64_t idroid_profile_lookup_samples, idroid_profile_lookup_wall_ns;
++static uint64_t idroid_profile_lookup_thread_samples, idroid_profile_lookup_thread_ns;
++static uint64_t idroid_profile_lookup_miss_samples, idroid_profile_lookup_miss_wall_ns;
++static uint64_t idroid_profile_lookup_miss_thread_samples, idroid_profile_lookup_miss_thread_ns;
++static uint64_t idroid_profile_snapshots;
++
++static uint64_t idroid_profile_now_ns(clockid_t clock_id)
++{
++    struct timespec now;
++    if (clock_gettime(clock_id, &now) != 0) return 0;
++    return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
++}
++
++static void idroid_profile_emit(const char *kind)
++{
++    int saved_errno = errno;
++    char line[2048];
++    int length = snprintf(line, sizeof line,
++            "idroid-shared-tb-profile pid=%ld kind=%s key_calls=%llu key_success=%llu "
++            "key_samples=%llu key_sampled_wall_ns=%llu key_thread_samples=%llu key_sampled_thread_ns=%llu "
++            "lookup_calls=%llu lookup_hits=%llu lookup_misses=%llu lookup_other=%llu "
++            "lookup_samples=%llu lookup_sampled_wall_ns=%llu lookup_thread_samples=%llu "
++            "lookup_sampled_thread_ns=%llu "
++            "lookup_miss_samples=%llu lookup_miss_sampled_wall_ns=%llu "
++            "lookup_miss_thread_samples=%llu lookup_miss_sampled_thread_ns=%llu "
++            "translate=%llu prehit=%llu prepublish=%llu sent=%llu dropped=%llu full=%llu\n",
++            (long)getpid(), kind,
++            (unsigned long long)__atomic_load_n(&idroid_profile_key_calls, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_key_success, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_key_samples, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_key_wall_ns, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_key_thread_samples, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_key_thread_ns, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_calls, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_hits, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_misses, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_other, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_samples, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_wall_ns, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_thread_samples, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_thread_ns, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_miss_samples, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_miss_wall_ns, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_miss_thread_samples, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_profile_lookup_miss_thread_ns, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_stat_translate, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_stat_prehit, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_stat_prepublish, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_async_sent, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_async_dropped, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_async_full, __ATOMIC_RELAXED));
++    if (length > 0 && (size_t)length < sizeof line) {
++        int fd = idroid_shared_profile_fd;
++        ssize_t written = write(fd, line, (size_t)length);
++        if (fd != STDERR_FILENO && written < 0 && errno == EBADF) {
++            written = write(STDERR_FILENO, line, (size_t)length);
++        }
++    }
++    errno = saved_errno;
++}
+ 
+ void idroid_shared_summary(void)
+ {
+@@ -438,20 +519,21 @@
+     if (__atomic_exchange_n(&printed, 1, __ATOMIC_ACQ_REL)) {
+         return;
+     }
+-    if (!idroid_shared_trace) {
++    if (!idroid_shared_trace && !idroid_shared_profile) {
+         return;
+     }
+     unsigned long long prehit = __atomic_load_n(&idroid_stat_prehit, __ATOMIC_RELAXED);
+     unsigned long long prepublish = __atomic_load_n(&idroid_stat_prepublish, __ATOMIC_RELAXED);
+     unsigned long long translate = __atomic_load_n(&idroid_stat_translate, __ATOMIC_RELAXED);
+-    if (idroid_async_requested) {
++    if (idroid_shared_profile) idroid_profile_emit("exit");
++    if (idroid_async_requested && !idroid_shared_profile) {
+         fprintf(stderr, "idroid-async-tb pid=%ld sent=%llu dropped=%llu full=%llu\n",
+                 (long)getpid(),
+                 (unsigned long long)__atomic_load_n(&idroid_async_sent, __ATOMIC_RELAXED),
+                 (unsigned long long)__atomic_load_n(&idroid_async_dropped, __ATOMIC_RELAXED),
+                 (unsigned long long)__atomic_load_n(&idroid_async_full, __ATOMIC_RELAXED));
+     }
+-    if (prehit || prepublish || translate) {
++    if (idroid_shared_trace && (prehit || prepublish || translate)) {
+         fprintf(stderr, "idroid-shared-tb summary prehit=%llu prepublish=%llu translate=%llu\n",
+                 prehit, prepublish, translate);
+     }
+@@ -642,6 +724,28 @@
+         __atomic_store_n(&idroid_async_sent, 0, __ATOMIC_RELAXED);
+         __atomic_store_n(&idroid_async_dropped, 0, __ATOMIC_RELAXED);
+         __atomic_store_n(&idroid_async_full, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_stat_prehit, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_stat_prepublish, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_stat_translate, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_key_calls, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_key_success, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_key_samples, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_key_wall_ns, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_key_thread_samples, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_key_thread_ns, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_calls, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_hits, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_misses, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_other, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_samples, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_wall_ns, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_thread_samples, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_thread_ns, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_miss_samples, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_miss_wall_ns, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_miss_thread_samples, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_lookup_miss_thread_ns, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_profile_snapshots, 0, __ATOMIC_RELAXED);
+     } else {
+         if (idroid_fork_store_locked) pthread_mutex_unlock(&idroid_store.lock);
+         pthread_mutex_unlock(&idroid_map_lock);
+@@ -677,7 +781,7 @@
+     uint32_t code_size, search_size, guest_size, insns;
+     unsigned char checksum[32];
+ };
+-static bool idroid_pre_key(TCGTBCPUState state, void *guest, struct IdroidPreKey *key)
++static bool idroid_pre_key_impl(TCGTBCPUState state, void *guest, struct IdroidPreKey *key)
+ {
+     if (idroid_fdtable_lost || !idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
+         !guest || (state.pc & 4095) > 4096 - 256) return false;
+@@ -734,6 +838,34 @@
+     key->page_flags = flags & (PAGE_READ | PAGE_EXEC | PAGE_WRITE_ORG | PAGE_WRITE);
+     return true;
+ }
++/* Sampled wall and thread CPU time includes normalization and generation checks. */
++static bool idroid_pre_key(TCGTBCPUState state, void *guest, struct IdroidPreKey *key)
++{
++    if (!idroid_shared_profile) return idroid_pre_key_impl(state, guest, key);
++    uint64_t call = __atomic_add_fetch(&idroid_profile_key_calls, 1, __ATOMIC_RELAXED);
++    bool sampled = (call & 1023u) == 0;
++    uint64_t wall_start = sampled ? idroid_profile_now_ns(CLOCK_MONOTONIC) : 0;
++    uint64_t cpu_start = sampled ? idroid_profile_now_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
++    bool result = idroid_pre_key_impl(state, guest, key);
++    if (result) __atomic_add_fetch(&idroid_profile_key_success, 1, __ATOMIC_RELAXED);
++    if (sampled) {
++        uint64_t wall_end = idroid_profile_now_ns(CLOCK_MONOTONIC);
++        uint64_t cpu_end = idroid_profile_now_ns(CLOCK_THREAD_CPUTIME_ID);
++        if (wall_start && wall_end >= wall_start) {
++            __atomic_add_fetch(&idroid_profile_key_samples, 1, __ATOMIC_RELAXED);
++            __atomic_add_fetch(&idroid_profile_key_wall_ns, wall_end - wall_start, __ATOMIC_RELAXED);
++        }
++        if (cpu_start && cpu_end >= cpu_start) {
++            __atomic_add_fetch(&idroid_profile_key_thread_samples, 1, __ATOMIC_RELAXED);
++            __atomic_add_fetch(&idroid_profile_key_thread_ns, cpu_end - cpu_start, __ATOMIC_RELAXED);
++        }
++    }
++    if (call >= 1024 && !(call & (call - 1))) {
++        uint64_t emitted = __atomic_add_fetch(&idroid_profile_snapshots, 1, __ATOMIC_RELAXED);
++        if (emitted <= 20) idroid_profile_emit("snapshot");
++    }
++    return result;
++}
+ static void idroid_pre_checksum(const void *data, size_t size,
+                                 const struct IdroidPreMeta *meta, unsigned char out[32])
+ {
+@@ -768,8 +900,40 @@
+ static int idroid_find(SharedTbStore *store, const void *key, size_t key_length,
+                        void *data, size_t capacity, size_t *length, off_t *offset)
+ {
+-    return idroid_async_requested ? shared_tb_try_find(store, key, key_length, data, capacity, length, offset) :
+-                                    shared_tb_find(store, key, key_length, data, capacity, length, offset);
++    if (!idroid_async_requested) return shared_tb_find(store, key, key_length, data, capacity, length, offset);
++    if (!idroid_shared_profile) return shared_tb_try_find(store, key, key_length, data, capacity, length, offset);
++    uint64_t call = __atomic_add_fetch(&idroid_profile_lookup_calls, 1, __ATOMIC_RELAXED);
++    bool sampled = (call & 1023u) == 0;
++    uint64_t wall_start = sampled ? idroid_profile_now_ns(CLOCK_MONOTONIC) : 0;
++    uint64_t cpu_start = sampled ? idroid_profile_now_ns(CLOCK_THREAD_CPUTIME_ID) : 0;
++    int result = shared_tb_try_find(store, key, key_length, data, capacity, length, offset);
++    int saved_errno = errno;
++    if (result == 0) __atomic_add_fetch(&idroid_profile_lookup_hits, 1, __ATOMIC_RELAXED);
++    else if (saved_errno == ENOENT) __atomic_add_fetch(&idroid_profile_lookup_misses, 1, __ATOMIC_RELAXED);
++    else __atomic_add_fetch(&idroid_profile_lookup_other, 1, __ATOMIC_RELAXED);
++    if (sampled) {
++        uint64_t wall_end = idroid_profile_now_ns(CLOCK_MONOTONIC);
++        uint64_t cpu_end = idroid_profile_now_ns(CLOCK_THREAD_CPUTIME_ID);
++        if (wall_start && wall_end >= wall_start) {
++            __atomic_add_fetch(&idroid_profile_lookup_samples, 1, __ATOMIC_RELAXED);
++            __atomic_add_fetch(&idroid_profile_lookup_wall_ns, wall_end - wall_start, __ATOMIC_RELAXED);
++            if (result != 0 && saved_errno == ENOENT) {
++                __atomic_add_fetch(&idroid_profile_lookup_miss_samples, 1, __ATOMIC_RELAXED);
++                __atomic_add_fetch(&idroid_profile_lookup_miss_wall_ns, wall_end - wall_start, __ATOMIC_RELAXED);
++            }
++        }
++        if (cpu_start && cpu_end >= cpu_start) {
++            __atomic_add_fetch(&idroid_profile_lookup_thread_samples, 1, __ATOMIC_RELAXED);
++            __atomic_add_fetch(&idroid_profile_lookup_thread_ns, cpu_end - cpu_start, __ATOMIC_RELAXED);
++            if (result != 0 && saved_errno == ENOENT) {
++                __atomic_add_fetch(&idroid_profile_lookup_miss_thread_samples, 1, __ATOMIC_RELAXED);
++                __atomic_add_fetch(&idroid_profile_lookup_miss_thread_ns, cpu_end - cpu_start,
++                                   __ATOMIC_RELAXED);
++            }
++        }
++    }
++    errno = saved_errno;
++    return result;
+ }
+ static bool idroid_pre_map_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
+                               void *generated, int *code_size, int *search_size, bool report)
+@@ -877,7 +1041,7 @@
+     if (idroid_async_requested) {
+         int submitted = idroid_async_fd < 0 ? -1 :
+             tb_async_submit(idroid_async_fd, 0, &key, sizeof key, data, total + sizeof meta);
+-        if (idroid_shared_trace) {
++        if (idroid_shared_trace || idroid_shared_profile) {
+             __atomic_add_fetch(submitted == 0 ? &idroid_async_sent : &idroid_async_dropped, 1, __ATOMIC_RELAXED);
+             if (submitted < 0 && idroid_async_fd >= 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+                 __atomic_add_fetch(&idroid_async_full, 1, __ATOMIC_RELAXED);

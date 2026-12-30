@@ -33,6 +33,7 @@ cpu_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-cpu-identity.p
 generation_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-file-generation.patch"
 child_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-child-reconnect.patch"
 fd_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-fd-lifecycle.patch"
+profile_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-profile.patch"
 store_source="$root/tools/linux_x86/shared_tb/store.c"
 store_header="$root/tools/linux_x86/shared_tb/store.h"
 workspace_root="${IDROID_QEMU_BUILD_ROOT:-$root/build/host-kernel-tools}"
@@ -78,6 +79,8 @@ patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$child_
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$child_patch_file"
 patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$fd_patch_file"
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$fd_patch_file"
+patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$profile_patch_file"
+patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$profile_patch_file"
 cp "$root/tools/linux_x86/shared_tb/async_writer.c" "$workspace/source/accel/tcg/idroid-async-writer.c"
 cp "$root/tools/linux_x86/shared_tb/async_writer.h" "$workspace/source/accel/tcg/async_writer.h"
 cp "$store_source" "$workspace/source/accel/tcg/idroid-shared-store.c"
@@ -92,6 +95,7 @@ cpu_patch_sha=$(sha256sum "$cpu_patch_file" | cut -d ' ' -f 1)
 generation_patch_sha=$(sha256sum "$generation_patch_file" | cut -d ' ' -f 1)
 child_patch_sha=$(sha256sum "$child_patch_file" | cut -d ' ' -f 1)
 fd_patch_sha=$(sha256sum "$fd_patch_file" | cut -d ' ' -f 1)
+profile_patch_sha=$(sha256sum "$profile_patch_file" | cut -d ' ' -f 1)
 async_source_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.c" | cut -d ' ' -f 1)
 async_header_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.h" | cut -d ' ' -f 1)
 store_sha=$(sha256sum "$store_source" | cut -d ' ' -f 1)
@@ -115,6 +119,8 @@ patch_7=qemu-10.2-shared-tb-child-reconnect.patch
 patch_7_sha256=$child_patch_sha
 patch_8=qemu-10.2-shared-tb-fd-lifecycle.patch
 patch_8_sha256=$fd_patch_sha
+patch_9=qemu-10.2-shared-tb-profile.patch
+patch_9_sha256=$profile_patch_sha
 async_source_sha256=$async_source_sha
 async_header_sha256=$async_header_sha
 store_source_sha256=$store_sha

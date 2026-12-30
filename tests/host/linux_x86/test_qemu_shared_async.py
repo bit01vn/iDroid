@@ -71,15 +71,16 @@ class AsyncQemuTest(unittest.TestCase):
                    IDROID_QEMU_PORTABLE_TB='1', IDROID_QEMU_PRECACHE='1', IDROID_QEMU_SHARED_TB_TRACE='1')
         return env
 
-    def run_fixture(self, name, expected, trace=False, overrides=None):
+    def run_fixture(self, name, expected, trace=False, overrides=None, pass_fds=(), stderr_devnull=False):
         log = self.path / ('strace-' + name)
         cmd = [QEMU, str(self.root / name)]
         if trace:
             cmd = ['strace', '-f', '-e', 'trace=pwrite64,ftruncate', '-o', str(log)] + cmd
         env = self.environment()
         if overrides: env.update(overrides)
-        process = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   text=True, start_new_session=True)
+        process = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL if stderr_devnull else subprocess.PIPE,
+                                   text=True, start_new_session=True, pass_fds=pass_fds)
         try:
             stdout, stderr = process.communicate(timeout=30)
         except subprocess.TimeoutExpired:
@@ -87,7 +88,7 @@ class AsyncQemuTest(unittest.TestCase):
             process.communicate(timeout=5)
             raise
         result = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
-        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        self.assertEqual(result.returncode, 0, (result.stderr or '')[-3000:])
         self.assertEqual(result.stdout.strip(), expected)
         if trace:
             self.assertNotRegex(log.read_text(), r'\b(?:pwrite64|ftruncate)\(')
@@ -135,6 +136,77 @@ class AsyncQemuTest(unittest.TestCase):
         self.assertEqual(len({x[0] for x in counters}), len(counters))
         self.assertGreater(int(counters[-1][1]), 0, 'parent must retain its producer')
         self.run_fixture('smc', 'SHARED_TB_SMC_FORK_OK')
+
+    def test_profile_is_opt_in_and_emits_summary_without_trace_logs(self):
+        self.start_writer()
+        profile = self.environment()
+        profile.update(IDROID_QEMU_SHARED_TB_TRACE='', IDROID_QEMU_SHARED_TB_PROFILE='1')
+        result = self.run_fixture('simple', 'OK', overrides=profile)
+        summaries = re.findall(r'idroid-shared-tb-profile pid=\d+ kind=exit .*', result.stderr)
+        self.assertTrue(summaries, result.stderr[-3000:])
+        self.assertRegex(summaries[-1], r'key_calls=[1-9]\d*')
+        self.assertRegex(summaries[-1], r'lookup_calls=[1-9]\d*')
+        self.assertRegex(summaries[-1], r'key_thread_samples=\d+')
+        self.assertRegex(summaries[-1], r'lookup_thread_samples=\d+')
+        self.assertRegex(summaries[-1], r'lookup_miss_thread_samples=\d+')
+        self.assertNotRegex(result.stderr, r'idroid-shared-tb (?:translate|prehit) pc=')
+
+        disabled = self.environment()
+        disabled.update(IDROID_QEMU_SHARED_TB_TRACE='', IDROID_QEMU_SHARED_TB_PROFILE='')
+        result = self.run_fixture('simple', 'OK', overrides=disabled)
+        self.assertNotIn('idroid-shared-tb-profile', result.stderr)
+
+    def test_profile_fd_routes_summary_and_invalid_setting_uses_stderr(self):
+        self.start_writer()
+        summary_path = self.path / 'profile.log'
+        fd = os.open(summary_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            routed = self.environment()
+            routed.update(IDROID_QEMU_SHARED_TB_TRACE='', IDROID_QEMU_SHARED_TB_PROFILE='1',
+                          IDROID_QEMU_SHARED_TB_PROFILE_FD=str(fd))
+            result = self.run_fixture('simple', 'OK', overrides=routed,
+                                      pass_fds=(fd,), stderr_devnull=True)
+            self.assertIsNone(result.stderr)
+            self.assertRegex(summary_path.read_text(), r'idroid-shared-tb-profile pid=\d+ kind=exit ')
+        finally:
+            os.close(fd)
+
+        invalid = self.environment()
+        invalid.update(IDROID_QEMU_SHARED_TB_TRACE='', IDROID_QEMU_SHARED_TB_PROFILE='1',
+                       IDROID_QEMU_SHARED_TB_PROFILE_FD='not-an-integer')
+        result = self.run_fixture('simple', 'OK', overrides=invalid)
+        self.assertRegex(result.stderr, r'idroid-shared-tb-profile pid=\d+ kind=exit ')
+
+        closed_fd = self.environment()
+        closed_fd.update(IDROID_QEMU_SHARED_TB_TRACE='', IDROID_QEMU_SHARED_TB_PROFILE='1',
+                         IDROID_QEMU_SHARED_TB_PROFILE_FD='500000')
+        result = self.run_fixture('simple', 'OK', overrides=closed_fd)
+        self.assertRegex(result.stderr, r'idroid-shared-tb-profile pid=\d+ kind=exit ')
+
+    def test_profile_snapshots_and_fork_counters_are_process_local(self):
+        self.start_writer()
+        result = self.run_fixture('fork', 'ASYNC_FORK_THREADS_OK', overrides={
+            'IDROID_QEMU_SHARED_TB_TRACE': '', 'IDROID_QEMU_SHARED_TB_PROFILE': '1'})
+        rows = [dict(re.findall(r'(\w+)=([^ ]+)', line))
+                for line in result.stderr.splitlines()
+                if line.startswith('idroid-shared-tb-profile ')]
+        exits = [row for row in rows if row['kind'] == 'exit']
+        snapshots = [row for row in rows if row['kind'] == 'snapshot']
+        self.assertGreaterEqual(len(exits), 21, result.stderr[-3000:])
+        self.assertTrue(snapshots, result.stderr[-3000:])
+        parent = exits[-1]
+        self.assertGreaterEqual(int(parent['key_calls']), 1024)
+        self.assertTrue(all(int(row['key_calls']) < 1024 for row in exits[:-1]),
+                        'short-lived fork children must not inherit parent counters')
+        counts = {}
+        for row in snapshots:
+            call = int(row['key_calls'])
+            self.assertGreaterEqual(call, 1024)
+            # Relaxed cumulative loads may advance after the trigger;
+            # concurrent emitters can also write snapshots out of order.
+            counts[row['pid']] = counts.get(row['pid'], 0) + 1
+        self.assertTrue(all(count <= 20 for count in counts.values()))
+        self.assertNotRegex(result.stderr, r'idroid-shared-tb (?:translate|prehit) pc=')
 
     def test_reader_reopen_observes_warm_async_records(self):
         self.start_writer()
