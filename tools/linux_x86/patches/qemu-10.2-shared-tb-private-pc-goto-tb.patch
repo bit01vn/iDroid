@@ -1,0 +1,71 @@
+--- a/include/exec/idroid-shared-tb.h
++++ b/include/exec/idroid-shared-tb.h
+@@ -9,6 +9,7 @@
+ bool idroid_can_chain_indirect_private(void);
+ bool idroid_private_indirect_target(const TranslationBlock *tb);
+ void idroid_note_private_link(void);
++uint32_t idroid_cflags_for_pc(CPUState *cpu, vaddr pc, uint32_t cflags);
+ extern __thread bool idroid_tcg_cacheable;
+ extern __thread bool idroid_tb_has_helper;
+ bool idroid_external_contains(const void *ptr);
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -518,6 +518,24 @@
+     return allowed;
+ }
+ 
++uint32_t idroid_cflags_for_pc(CPUState *cpu, vaddr pc, uint32_t cflags)
++{
++    (void)cpu;
++    if (!idroid_portable_tb || !idroid_precache || !idroid_private_fallback_indirect) {
++        return cflags;
++    }
++    if (idroid_can_chain_private() || idroid_fdtable_lost || !idroid_shared_store_path ||
++        (pc & 4095) > 4096 - 256) {
++        return cflags & ~(CF_PCREL | CF_NO_GOTO_TB | CF_NO_GOTO_PTR);
++    }
++    int flags = page_get_flags(pc);
++    if ((flags & PAGE_WRITE_ORG) || !(flags & PAGE_READ) || !(flags & PAGE_EXEC) ||
++        (idroid_shared_tb_multi && (flags & PAGE_ANON))) {
++        return cflags & ~(CF_PCREL | CF_NO_GOTO_TB | CF_NO_GOTO_PTR);
++    }
++    return cflags;
++}
++
+ void idroid_note_private_link(void)
+ {
+     if (idroid_shared_profile && idroid_can_chain_private())
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -389,7 +389,7 @@
+     cpu->neg.can_do_io = true;
+ 
+     TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
+-    s.cflags = curr_cflags(cpu);
++    s.cflags = idroid_cflags_for_pc(cpu, s.pc, curr_cflags(cpu));
+ 
+     if (check_for_breakpoints(cpu, s.pc, &s.cflags)) {
+         cpu_loop_exit(cpu);
+@@ -981,6 +981,8 @@
+ #ifdef CONFIG_USER_ONLY
+             if (idroid_portable_tb && !idroid_precache) {
+                 s.cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR;
++            } else {
++                s.cflags = idroid_cflags_for_pc(cpu, s.pc, s.cflags);
+             }
+ #endif
+ 
+@@ -1022,8 +1024,11 @@
+             if (last_tb
+ #ifdef CONFIG_USER_ONLY
+                 && (!idroid_portable_tb ||
+-                    (idroid_precache && !(tb_cflags(last_tb) & CF_NO_GOTO_TB) &&
+-                     !(tb_cflags(tb) & CF_NO_GOTO_TB) &&
++                    (idroid_precache &&
++                     !(tb_cflags(last_tb) & CF_NO_GOTO_TB) &&
++                     !(tb_cflags(tb) & CF_NO_GOTO_TB) &&
++                     (!idroid_private_fallback_indirect ||
++                      !((tb_cflags(last_tb) | tb_cflags(tb)) & CF_PCREL)) &&
+                      !idroid_external_contains(last_tb->tc.ptr) &&
+                      !idroid_external_contains(tb->tc.ptr)))
+ #endif
