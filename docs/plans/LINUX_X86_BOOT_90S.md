@@ -10,10 +10,12 @@ Tách riêng migration, resume, Android và WSL.
 
 - T00, T01, T02a, T02b và phần triển khai/kiểm thử giả procfs của T04a đã xong.
   Bộ kiểm thử tích hợp gần nhất: 72 pass, 1 skip.
-- T03 có một cold hợp lệ tại `/tmp/b90.s4Ncrk/run/cold`: frame poll 44,893 s,
-  A đầu tiên 129,388 s, A xác nhận 129,633 s, B xác nhận 142,832 s, cận trên
-  B 143,540 s. Soak sau B hoàn tất; start, stop và collector đều thoát 0.
-  Cold chưa đạt mốc 90 s và warm chưa chạy xong; chưa đủ ba cặp cold/warm.
+- T03 hoàn tất với ba cặp cold/warm và sáu phase report hợp lệ. CSV đầy đủ ở
+  `build/boot90/T03-baseline-all.csv`; thống kê ở
+  `build/boot90/T03-baseline-summary.md`. Median A xác nhận là 129,633 s cold
+  và 125,989 s warm; median B xác nhận là 138,597 s cold và 135,561 s warm.
+  Cả sáu A/B đều quá 90 s; mục tiêu chưa đạt. Các lượt dùng web port 19603,
+  references-current, soak sau B và profile tắt.
 - Tham chiếu hiện tại ở `build/boot90/references-current/`, từ phiên riêng
   `/tmp/b90-ref4.hraYb7/run`, có `source_read_only=true`, kích thước 720×1096,
   stream `361e4ad5c65847f9b1af100942fc6994`, generation 12, revisions 693/756.
@@ -24,12 +26,15 @@ Tách riêng migration, resume, Android và WSL.
   `/proc/<pid>/stat` exit race; fixes are in `eef731ca` and `f7f5e078`.
   The stale black-background references from the failed fourth attempt were
   replaced by the current independently captured pair.
-- T04a chưa đo overhead khi chạy thật. Bộ lấy mẫu có test procfs giả; chưa có
-  profile cold/warm để xác nhận tác động của sampler lên A/B. Chưa có thay đổi
-  tối ưu hiệu năng runtime; mục tiêu ≤90 s chưa đạt.
+- `memory.events.max` tăng trong cả ba lượt cold (+1577, +2375, +1257) và
+  không tăng ở lượt warm; `oom`, `oom_kill` và `oom_group_kill` đều bằng 0.
+  Đỉnh memory là 16 GiB. Giữ thông tin này khi so sánh tiếp theo.
+- T04a chưa đo overhead khi chạy thật. Baseline T03 tắt profile; cần profile
+  cold/warm để xác nhận tác động của sampler lên A/B. Chưa có thay đổi tối ưu
+  hiệu năng runtime; mục tiêu ≤90 s chưa đạt.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
-  `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`.
+  `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`, `9c139fdc`.
 
 ## Cách giao việc cho GPT‑6 Luna
 
@@ -134,7 +139,7 @@ PY
   kiểm tra frame 45, B 140, soak 30 thì dừng sớm nhất 170. Test B timeout,
   đổi stream khi soak, tiến trình chết, cleanup và đường mặc định. Ghi thời
   điểm bắt đầu/kết thúc soak. Giữ kiểm tra giới hạn log và tài nguyên.
-- [ ] **T03 · Baseline mới.** Sau T02b, chạy lệnh sau 3 lần độc lập, mỗi
+- [x] **T03 · Baseline mới.** Sau T02b, chạy lệnh sau 3 lần độc lập, mỗi
   lần tạo out mới trong cùng shell đã khai báo T00. Cold là overlay mới,
   warm là boot thứ hai cùng overlay. Không xóa page cache máy. Không dùng
   session đang chạy. Nếu systemd hoặc namespace lỗi, lưu stderr và sửa
