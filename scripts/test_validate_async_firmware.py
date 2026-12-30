@@ -60,10 +60,34 @@ class FirmwareRunnerTest(unittest.TestCase):
 
     def test_file_limit_causes_failure(self):
         with tempfile.TemporaryDirectory() as temp:
-            status = runner.run_program(['/usr/bin/head', '-c', '1000000', '/dev/zero'], {},
+            target = Path(temp) / 'limited-file'
+            code = 'p=__import__("sys").argv[1]; open(p,"wb").write(b"x"*1000000)'
+            status = runner.run_program(['/usr/bin/python3', '-c', code, str(target)], {},
                                         Path(temp) / 'log', 5, 4096)
             self.assertNotEqual(status, 0)
-            self.assertLessEqual((Path(temp) / 'log').stat().st_size, 4096)
+            self.assertLessEqual(target.stat().st_size, 4096)
+
+    def test_sparse_arena_can_exceed_artifact_limit(self):
+        import sys
+        with tempfile.TemporaryDirectory() as temp:
+            code = 'import os; f=os.memfd_create("arena"); os.ftruncate(f,8*1024**3); print("SPARSE_OK")'
+            log = Path(temp) / 'log'
+            status = runner.run_program([sys.executable, '-c', code], {}, log, 5, 4096,
+                                        sparse_arena=True)
+            self.assertEqual(status, 0)
+            self.assertEqual(log.read_text().strip(), 'SPARSE_OK')
+
+    def test_sparse_arena_mode_stops_runaway_artifact_log(self):
+        import sys
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / 'log'
+            code = 'import os; chunk=b"x"*65536\nwhile True: os.write(1,chunk)'
+            started = time.monotonic()
+            with self.assertRaisesRegex(runner.ArtifactLogLimitExceeded, 'exceeded 4096 bytes'):
+                runner.run_program([sys.executable, '-c', code], {}, log, 5, 4096,
+                                   sparse_arena=True, log_limit=4096)
+            self.assertLess(time.monotonic() - started, 5)
+            self.assertEqual(log.stat().st_size, 4096)
 
 @unittest.skipUnless(__import__('os').environ.get('IDROID_TEST_USERNS'), 'set IDROID_TEST_USERNS for namespace test')
 class FirmwareNamespaceTest(unittest.TestCase):
@@ -89,8 +113,13 @@ except OSError:
  pass
 root = pathlib.Path(sys.argv[sys.argv.index('--root') + 1])
 (root / 'value').write_text('overlay')
-print('idroid-async-tb pid=1 sent=1 dropped=0 full=0', file=sys.stderr)
-print('idroid-shared-tb summary prehit=1 prepublish=0 translate=0', file=sys.stderr)
+if os.environ.get('IDROID_QEMU_ASYNC_TB') == '1':
+ print('idroid-async-tb pid=1 sent=1 dropped=0 full=0', file=sys.stderr)
+ print('idroid-shared-tb summary prehit=1 prepublish=0 translate=0', file=sys.stderr)
+else:
+ assert not any(key.startswith('IDROID_QEMU_') for key in os.environ)
+ print('PRIVATE_CONTROL', file=sys.stderr)
+sys.exit(int(os.environ.get('IDROID_TEST_EXIT', '0')))
 ''')
             fake_writer = base / 'writer'
             fake_writer.write_text('''#!/usr/bin/python3
@@ -105,11 +134,20 @@ while True: time.sleep(1)
             command = ['/usr/bin/python3', str(Path(runner.__file__)), '--source', str(source),
                        '--output', str(base / 'output'), '--qemu', str(fake_qemu), '--writer', str(fake_writer),
                        '--ikernel', '/bin/true', '--helper', '/bin/true', '--overlay-mib', '64', '--timeout', '5']
-            result = subprocess.run(command, env=dict(os.environ, IDROID_TEST_SOURCE=str(source)),
+            result = subprocess.run(command, env=dict(os.environ, IDROID_TEST_SOURCE=str(source), IDROID_TEST_EXIT='1'),
                                     capture_output=True, text=True, timeout=40)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((source / 'value').read_text(), 'original')
             self.assertTrue((base / 'output/result.json').is_file())
+            result_data = __import__('json').loads((base / 'output/result.json').read_text())
+            self.assertEqual(result_data['returncodes'], {'control': 1, 'cold': 1, 'warm': 1, 'writer-down': 1})
+            self.assertEqual(result_data['baseline_returncode'], 1)
+            self.assertEqual(result_data['counts']['control'], {'sent': 0, 'prehits': 0})
+            self.assertEqual(result_data['cache_quiescence']['durability_ack'], False)
+            control_log = (base / 'output/control.log').read_text()
+            self.assertIn('PRIVATE_CONTROL', control_log)
+            self.assertNotIn('idroid-async-tb', control_log)
+            self.assertEqual(result_data['limits']['ikernel_fsize_bytes'], 8 * 1024**3)
             self.assertFalse((base / 'output/overlay/upper').exists())
 
 

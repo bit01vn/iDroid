@@ -1,5 +1,54 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 10: protected firmware command validation
+
+Root ran actual firmware `/bin/ps` and `/bin/df` through the final candidate
+in disposable read-only-source overlays, under a 4 GiB/two-core scope. Both
+probes matched their private controls in cold, warm and writer-down phases:
+
+| Firmware command | Control/cold/warm/writer-down exits | Cold sent / prehits | Warm sent / prehits | Writer-down sent / prehits | Store bytes |
+| --- | --- | --- | --- | --- | --- |
+| `/bin/ps` | 1 / 1 / 1 / 1 | 10,791 / 140 | 4,894 / 7,218 | 0 / 7,134 | 64,065,536 |
+| `/bin/df` | 0 / 0 / 0 / 0 | 10,982 / 140 | 5,052 / 7,256 | 0 / 7,175 | 65,503,232 |
+
+`ps` printed its header but selected no processes in this standalone setup;
+matching exit 1 is not a claim that a booted system's process listing works.
+`df` exited successfully. Cold can hit records written earlier in the same
+process; these are diagnostic counts, not an A/B latency or native-smoothness
+result. Store occupancies reflect these workloads, not a 77 MiB capacity cap.
+Each writer-down run left the drained cache byte-identical, and no source
+firmware/Data or normal runtime binary was modified.
+
+Disposable evidence is `/tmp/idroid-firmware-final-55urq32b/{ps,df}/result.json`
+with bounded logs/cache files alongside it. Root verified no candidate/writer
+processes remained, overlay upper directories disappeared with their namespaces,
+and the largest logs were 248,279/250,518 bytes. No extracted firmware content
+or raw logs are committed.
+
+Harness corrections made before acceptance:
+
+- The first attempt hit SIGXFSZ because the old 256 MiB file-size limit also
+  rejected ikernel's documented 8 GiB sparse memfd arena. The ikernel tree now
+  permits that logical length with core dumps disabled; the writer retains its
+  separate configured 256 MiB bound and the overlay remains capped at 1 GiB.
+- A parent-side pipe pump caps each log at 16 MiB in these runs, independently
+  of the sparse-arena limit. Root passed all nine runner tests, including real
+  namespace isolation, sparse memfd creation, excessive logging, deadlines and
+  orphan cleanup.
+- The runner now records a private-control phase, rejects signal-terminated
+  controls and compares each async exit against that baseline. Positive
+  nonzero baselines are reported explicitly rather than called utility success.
+- Warm startup observes 250 ms of unchanged cache size (261/262 ms observed),
+  bounded by three seconds. This is a quiescence heuristic, not a durability
+  acknowledgment; writer shutdown can still lose queued persistence.
+
+CPU compatibility and ordinary file-generation gates are accepted for the
+reviewed pinned-QEMU/EL0 subset and tested filesystem model. Full firmware UI
+boot/soak, GPU frames/input, app-launch watchdogs, matched CPU/I/O/latency A/B,
+and blocking-close serialization cost remain open. Cache coverage after guest
+closefrom is conservative/private; do not infer full app reuse from these
+command probes. Normal runtime async stays OFF pending that broader acceptance.
+
 ## Async writer phase 9: generation, child reconnect and FD ownership accepted
 
 Root's final isolated candidate passes 17 focused tests: generation (3),
