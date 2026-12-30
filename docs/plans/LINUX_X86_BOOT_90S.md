@@ -29,9 +29,14 @@ Tách riêng migration, resume, Android và WSL.
 - `memory.events.max` tăng trong cả ba lượt cold (+1577, +2375, +1257) và
   không tăng ở lượt warm; `oom`, `oom_kill` và `oom_group_kill` đều bằng 0.
   Đỉnh memory là 16 GiB. Giữ thông tin này khi so sánh tiếp theo.
-- T04a chưa đo overhead khi chạy thật. Baseline T03 tắt profile; cần profile
-  cold/warm để xác nhận tác động của sampler lên A/B. Chưa có thay đổi tối ưu
-  hiệu năng runtime; mục tiêu ≤90 s chưa đạt.
+- T04b hoàn tất một cặp profile cold/warm; bảng chi tiết ở
+  `build/boot90/T04b-profile-summary.md`. So với median T03, A cold chậm
+  0,346 s (0,267%), A warm nhanh 3,299 s (2,62%). Không pha nào có hồi quy A
+  quá 3%, nhưng một cặp chưa đủ kết luận sampler trung tính.
+- T05 còn pending. TID SpringBoard bận nhất ở frame→A dùng 50,5% thời gian
+  cửa sổ, thấp hơn ngưỡng nhánh 80%. `perf` không chạy được: `perf_event_paranoid`
+  là 4 và không có event khả dụng kể cả khi chạy elevated. Không đổi sysctl.
+  Chưa có runtime optimization; mục tiêu ≤90 s chưa đạt.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
   `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`, `9c139fdc`.
@@ -179,7 +184,7 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   (runtime, runqueue wait), nice, CPU và Cpus_allowed_list. Bỏ qua PID vừa
   thoát, đánh dấu số mẫu thiếu. Giới hạn file 16 MiB và dừng cùng collector.
   Không cộng CPU toàn process với CPU từng thread.
-- [ ] **T04b · Phân tích.** Chạy profile cold/warm, chia cửa sổ t0→connect,
+- [x] **T04b · Phân tích.** Chạy profile cold/warm, chia cửa sổ t0→connect,
   connect→frame, frame→A, A→B. In top 5 TID, CPU/s, chờ runnable, số lần
   restart và delta throttled_usec từng đoạn. Đối chiếu một cặp không profile.
   Nếu A lệch >3% lặp lại và giảm tần suất. Pha 45 ghi 82,83 CPU-s trong
