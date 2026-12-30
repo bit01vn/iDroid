@@ -50,6 +50,12 @@
     background: rgba(0,0,0,0.75); font-size: 15px; padding: 24px; text-align: center;
     pointer-events: none;
   }
+  #run-timer {
+    position: absolute; top: 10px; right: 10px; z-index: 5;
+    background: rgba(0,0,0,0.68); color: #eee; font-family: monospace;
+    font-size: 13px; padding: 4px 8px; border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.2); pointer-events: none;
+  }
   .bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
   button {
     background: #222; color: #eee; border: 1px solid #444; border-radius: 8px;
@@ -81,6 +87,7 @@
   <section class="display-column" aria-label="Guest screen">
   <div id="stage">
     <img id="screen" src="/stream.mjpg" alt="iOS screen" draggable="false">
+    <div id="run-timer" aria-label="Run timer">00:00.0</div>
     <div id="status">Booting iOS... waiting for backboardd framebuffer</div>
   </div>
   </section>
@@ -149,6 +156,17 @@
 <script>
 const img = document.getElementById('screen');
 const statusEl = document.getElementById('status');
+const runTimerEl = document.getElementById('run-timer');
+const timerStartMs = performance.now();
+function formatRunTimer(sec) {
+  const s = Math.max(0, sec);
+  const mins = Math.floor(s / 60);
+  const rem = (s - mins * 60).toFixed(1).padStart(4, '0');
+  return `${String(mins).padStart(2, '0')}:${rem}`;
+}
+setInterval(() => {
+  if (runTimerEl) runTimerEl.textContent = formatRunTimer((performance.now() - timerStartMs) / 1000);
+}, 100);
 const metaEl = document.getElementById('meta');
 
 let activePointer = null;
