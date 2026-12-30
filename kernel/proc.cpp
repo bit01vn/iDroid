@@ -625,7 +625,10 @@ void exec_affinity(const char* path) {
   const auto& topo = cpu_topo::info();
   if (!topo.heterogeneous) return;
   const bool p_matched = g_p_core_programs && program_matches(path, g_p_core_programs);
-  const bool e_matched = g_e_core_programs && program_matches(path, g_e_core_programs);
+  const bool demote_chronod =
+      g_e_core_programs && !p_matched && !spawned_as_app() && path && strstr(path, "/chronod");
+  const bool e_matched =
+      (g_e_core_programs && program_matches(path, g_e_core_programs)) || demote_chronod;
   const auto cluster = launch_boost::select_exec_cluster(
       path, spawned_as_app(), p_matched, e_matched, g_p_core_apps, g_e_core_widgets);
   const cpu_set_t* selected =
@@ -633,7 +636,7 @@ void exec_affinity(const char* path) {
       : cluster == launch_boost::ExecCluster::kEfficiency ? &topo.e_mask
       : nullptr;
   if (threads::g_qos_nice &&
-      (cluster == launch_boost::ExecCluster::kEfficiency ||
+      (cluster == launch_boost::ExecCluster::kEfficiency || demote_chronod ||
        (!p_matched && !spawned_as_app() && path && strstr(path, ".appex/")))) {
     const int saved_err = errno;
     (void)setpriority(PRIO_PROCESS, 0, 15);
