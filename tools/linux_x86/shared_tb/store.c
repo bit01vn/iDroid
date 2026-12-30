@@ -500,7 +500,13 @@ static int shared_tb_find_locked(SharedTbStore *store, const void *key, size_t k
      * the key directly via pread without taking flock or calling fstat. */
     int rc = find_in_index(store, hash, key, key_length, bytes, capacity, length, offset, record);
     if (rc <= 0) return rc;
-    if (!nonblocking) {
+    if (nonblocking) {
+        /* Avoid opening/flocking a second fd for the common unchanged-store miss.
+         * A changed size still goes through LOCK_NB before validation because a
+         * writer may currently be appending an uncommitted tail. */
+        if (fstat(store->fd, &st) < 0) return -1;
+        if (st.st_size == store->indexed_until) { errno = ENOENT; return -1; }
+    } else {
         if (fstat(store->fd, &st) < 0 || validate_store_size(store, st.st_size) < 0) {
             errno = EINVAL; return -1;
         }

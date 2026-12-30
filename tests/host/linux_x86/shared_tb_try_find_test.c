@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,28 @@
 #include <unistd.h>
 
 typedef struct { char path[64]; SharedTbStore *store; } Fixture;
+
+static unsigned wrapped_open_count;
+static unsigned wrapped_flock_count;
+
+int __real_open(const char *path, int flags, ...);
+int __wrap_open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = (mode_t)va_arg(args, int);
+        va_end(args);
+    }
+    wrapped_open_count++;
+    return (flags & O_CREAT) ? __real_open(path, flags, mode) : __real_open(path, flags);
+}
+
+int __real_flock(int fd, int operation);
+int __wrap_flock(int fd, int operation) {
+    wrapped_flock_count++;
+    return __real_flock(fd, operation);
+}
 
 static Fixture fixture_open(void) {
     Fixture fixture = {{0}, calloc(1, sizeof(SharedTbStore))};
@@ -61,6 +84,19 @@ static void test_mutex_busy_and_unlock_on_error(void) {
     assert(shared_tb_try_find(fixture.store, "key", 3, value, sizeof value,
                               &length, &offset) == 0);
     assert(length == 5 && !memcmp(value, "value", length));
+    fixture_close(&fixture);
+}
+
+static void test_unchanged_store_miss_skips_proc_fd_open_and_flock(void) {
+    Fixture fixture = fixture_open();
+    publish(&fixture, "present", "value");
+    wrapped_open_count = wrapped_flock_count = 0;
+    char value[32]; size_t length; off_t offset;
+    errno = 0;
+    assert(shared_tb_try_find(fixture.store, "absent", 6, value, sizeof value,
+                              &length, &offset) == -1 && errno == ENOENT);
+    assert(wrapped_open_count == 0);
+    assert(wrapped_flock_count == 0);
     fixture_close(&fixture);
 }
 
@@ -159,6 +195,7 @@ static void test_forked_reader_never_waits_for_parent_file_lock(void) {
 
 int main(void) {
     test_mutex_busy_and_unlock_on_error();
+    test_unchanged_store_miss_skips_proc_fd_open_and_flock();
     test_file_lock_busy_then_release();
     test_partial_record_is_never_visible();
     test_forked_reader_never_waits_for_parent_file_lock();

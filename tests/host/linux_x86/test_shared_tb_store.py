@@ -34,6 +34,8 @@ class SharedTbStoreTest(unittest.TestCase):
                     extra = []
                     if name == 'async_writer':
                         sources.append(str(ROOT / 'tools/linux_x86/shared_tb/async_writer.c'))
+                    if name == 'try_find':
+                        extra += ['-Wl,--wrap=open', '-Wl,--wrap=flock']
                     if name == 'recovery':
                         extra.append('-Wl,--wrap=pwrite')
                     subprocess.run(compiler + flags + sources + extra + ['-o', binary],

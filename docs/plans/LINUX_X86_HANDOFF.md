@@ -1,5 +1,28 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 19: host-tested unchanged-store miss fast path
+
+Luna implemented and root reviewed a small store-reader optimization. After
+an index miss, `shared_tb_try_find()` now fstats the existing FD and returns
+ENOENT when its size still equals the indexed prefix. It avoids reopening
+`/proc/self/fd/N`, flock/unlock and close in that common case. If size changes,
+the existing nonblocking shared lock still precedes validation/index refresh,
+so an in-progress partial append is not misclassified as committed data.
+Process mutex, generation/CPU compatibility gates and payload checks remain.
+
+A link-wrapped regression proves unchanged misses call neither open nor
+flock. Root passed all six native suites (store, concurrency, try_find,
+reader_open, recovery, async_writer), then all six with ASan/UBSan. These
+socket/fork suites require host permissions; sandbox SO_SNDBUF denial is not
+a code failure. A standalone empty-store 200,000-miss CPU-time microbenchmark
+ran before/after/after/before: 0.386/0.038/0.035/0.764 seconds. This is a narrow
+host microbenchmark under concurrent guest load, not a guest/UI speedup.
+Evidence: `/tmp/idroid-miss-bench-w8lcil5p`.
+
+No QEMU/writer binary was rebuilt during A/B; the ongoing async warm uses the
+original pinned candidate. The optimization is host-tested source only until
+a separate rebuilt candidate passes compatibility/fork gates and guest tests.
+
 ## Async writer phase 18: isolated async cold reaches Home; writer drains cleanly
 
 Both `private16` boots completed their 30-second same-stream observation and
