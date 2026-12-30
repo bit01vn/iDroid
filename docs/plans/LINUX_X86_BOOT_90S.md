@@ -90,8 +90,15 @@ Tách riêng migration, resume, Android và WSL.
   còn các file effective cpuset/quota/memory không thấy được trong namespace.
   Vì mask hiệu lực chưa được chứng minh, loại phép đo này khỏi so sánh CPU
   placement. Không đổi cgroup delegation hay host sysctl.
-- Pha thử nghiệm memory64 mới được staging, chưa chạy; chưa có kết quả
-  hay bằng chứng đạt 90 s. Giữ T11 nghiệm thu độc lập ở trạng thái pending.
+- T11 nghiệm thu độc lập vẫn pending; T12 là một phép thử 64 MiB khác và
+  không thay thế 5 overlay mỗi nhánh theo yêu cầu nghiệm thu.
+- T12 `--bg-tb-mib 64` profile-on cặp chi tiết ở
+  `build/boot90/T12-bg64-summary.md` và
+  `build/boot90/T12-bg64-report.csv`. So với T09 profile-on cùng pad-13,
+  `A_confirmed` chậm 5,174 s cold (+5,2%) và 3,508 s warm (+4,0%); cold/warm
+  là 104,564/91,540 s, cả hai đều quá 90 s. B confirmed là 117,287/102,102 s.
+  Mức 64 MiB giảm anon/swap được lấy mẫu nhưng làm latency xấu hơn; giữ đây
+  là phép thử bộ nhớ, không dùng làm tối ưu boot. Không đổi runtime mặc định.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
   `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`, `9c139fdc`.
