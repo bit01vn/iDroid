@@ -9,7 +9,8 @@ Tách riêng migration, resume, Android và WSL.
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
 - T00, T01, T02a, T02b và phần triển khai/kiểm thử giả procfs của T04a đã xong.
-  Bộ kiểm thử tích hợp gần nhất: 72 pass, 1 skip.
+  Bộ validator/observer/collector/TCG gần nhất: 78 pass, 2 skip trong 8,636 s
+  với `PYTHONPATH=scripts python3 -m unittest scripts.test_validate_async_ui scripts.test_validate_async_firmware scripts.test_report_boot90 scripts.test_boot90_sampler scripts.test_collect_linux_x86_ui_soak scripts.test_qemu_tcg_diagnostics`.
 - T03 hoàn tất với ba cặp cold/warm và sáu phase report hợp lệ. CSV đầy đủ ở
   `build/boot90/T03-baseline-all.csv`; thống kê ở
   `build/boot90/T03-baseline-summary.md`. Median A xác nhận là 129,633 s cold
@@ -99,6 +100,14 @@ Tách riêng migration, resume, Android và WSL.
   là 104,564/91,540 s, cả hai đều quá 90 s. B confirmed là 117,287/102,102 s.
   Mức 64 MiB giảm anon/swap được lấy mẫu nhưng làm latency xấu hơn; giữ đây
   là phép thử bộ nhớ, không dùng làm tối ưu boot. Không đổi runtime mặc định.
+- T13 `--gpu-host-any-core` không cải thiện latency: report ở
+  `build/boot90/T13-gpuany-report.csv`, tóm tắt ở
+  `build/boot90/T13-gpuany-summary.md`. So với T09 profile-on cùng pad-13,
+  `A_confirmed` muộn 0,269 s cold và 0,873 s warm; `B_confirmed` muộn
+  1,888/5,745 s. GPU-host leader thực sự có mask `0-19` trong mọi mẫu,
+  SpringBoard leader vẫn `0-11`. Loại `--gpu-host-any-core` như treatment
+  tăng tốc boot; giữ cờ opt-in để đo affinity trong thí nghiệm riêng. T13 là
+  một cặp profile-on, không đủ làm kết luận hiệu năng lặp lại.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
   `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`, `9c139fdc`.
