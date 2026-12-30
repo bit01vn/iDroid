@@ -1,5 +1,36 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 18: isolated async cold reaches Home; writer drains cleanly
+
+Both `private16` boots completed their 30-second same-stream observation and
+clean shutdown. Warm first connection/frame were 12.80/46.93 s. Warm visually
+reached Home, but a blank-area swipe did not visibly prove page navigation.
+A Settings-icon tap changed the screen to black with the status bar; content
+was not verified before observation ended. This is short boot/stream soak,
+not full app/input acceptance or a native-smoothness result.
+
+The separate `async16` cold boot also reached visually verified Home and
+passed the 30-second same-stream gate. First connection/frame: 24.87/75.16 s.
+Manual Home verification: 282.85 s after launch (human observation time, not
+precise readiness). Stop and collector exited zero. Writer final counters:
+21,699 received and stored, zero rejected/errors. Datagram producer loss
+remains possible; these counters alone cannot prove zero dropped TBs.
+The core store grew beyond 77 MiB to about 85 MiB. Current async publication
+is deliberately core-only; a 1 GiB limit does not preallocate 1 GiB of useful
+translations. Async warm is now running on the same overlay/store.
+
+In matched approximately 180-second boot windows, private cold consumed
+1,558.78 CPU seconds and async cold 2,198.11 CPU seconds. This is a single
+sequential whole-feature-vs-private pilot, not isolated writer causality or
+a repeated performance benchmark. Async cold had zero memory.max/OOM events;
+private cold had pressure. Do not claim a speedup: cold first frame and CPU
+were worse here. Whole-run I/O accounting remains unknown on this cgroup.
+
+Luna identified synchronous cold-miss work in `shared_tb_try_find()` and
+repeated safe file-generation checks as profiling candidates. A host-only
+unchanged-store miss optimization is under review/test, without changing the
+immutable candidate used for the ongoing A/B. Production async remains OFF.
+
 ## Async writer phase 17: private cold reaches Home and passes short soak
 
 The new `private16` control reached visually verified Home (wallpaper, app
