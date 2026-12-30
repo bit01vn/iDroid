@@ -136,8 +136,13 @@ errno and treats errors or unexpected results as unowned. Exec housekeeping
 uses this in its existing internal-FD predicate. This does not change ordinary
 close/dup/close_range behavior: the translator must forget ownership after a
 successful close/replacement and invalidate its registry on split FD tables.
-CLOSE_RANGE_CLOEXEC alone does not relinquish ownership. Fork children retain
-the reader, reset backing leases and reconnect their own producer as before.
+CLOSE_RANGE_CLOEXEC alone does not relinquish ownership. With the extension
+enabled and no split FD table, fork children retain the reader and backing-file
+lease references inherited from their parent, and reconnect their own producer.
+The child's map-key snapshots and per-process counters are still reset. Every
+use still verifies the exact backing object's generation; no stat result is
+inherited as a substitute for validation. Legacy/split-table mode retains the
+conservative lease reset.
 
 The experimental QEMU option `IDROID_QEMU_FD_OWNERSHIP=1` relocates owned FDs
 to available slots >= 2000 with F_DUPFD_CLOEXEC. Numeric range alone NEVER means

@@ -1,5 +1,39 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 36: retain exact backing leases across negotiated fork
+
+The ownership-only firmware control `/tmp/idown-_9lhy16d/async` confirms that
+SpringBoard, backboardd and Preferences keep their shared_core reader at FD
+2002. However, the parent has an ikernel backing lease at FD 2000 and those
+children do not. The fork callback explicitly closed all leases, making inherited
+code mappings ineligible even though the reader/socket survived. Early sampled
+profiles showed only three sending processes among 286 observed PIDs. CPU over
+the ~180-second control window was 2,353.38 CPU seconds, and Settings ended in
+watchdog. Its full observation is still in progress; do not call it a UI pass.
+
+Patch 15 retains the child's exact inherited backing-object references ONLY
+with negotiated ownership and an unsplit FD table. Linux fork preserves these
+open-file descriptions and mappings. Map-key caches and per-PID counters are
+still reset, producer reconnect stays separate, and every key still verifies
+the backing generation before/after reading code. Legacy/split-table behavior
+keeps the previous conservative lease reset. No CPU/file-generation guard,
+external-TB chaining fence, or close/reuse invalidation is relaxed.
+
+A strengthened regression fails against immutable patch-14 QEMU (two child
+lease-preservation failures, child sent=0) and passes after patch 15. It checks
+child TB submission BEFORE any fresh file mapping, retained lease CLOEXEC,
+new-object lease creation, close/reuse, dup replacement, range/split/CLOEXEC,
+and 1024/2001 FD limits. Timeouts now kill the complete fixture process group
+and core dumps are disabled. All 20 mode-2 translated gates passed; default
+19 plus opt-in skip passed. Ownership-enabled warm/file-metadata mutation
+generation test passed; ownership-enabled synthetic ikernel cold/warm/writer-
+down passed. Full 15-patch source applies at fuzz=0 and matches the build.
+
+Next gate: a fresh protected firmware overlay using patch 15, compared with
+the ownership-only control. Retained cache resources can still expose portable
+dispatch costs; correctness does not establish launch/animation performance.
+All experimental normal-runtime defaults remain OFF.
+
 ## Async writer phase 35: explicit live FD ownership, host gates passed
 
 Patch 14 introduces an optional read-only, versioned substrate FD query, with

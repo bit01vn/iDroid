@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <cstdio>
+#include <cstdlib>
 
 static std::vector<int> owned() {
   std::vector<int> all, result;
@@ -60,16 +61,22 @@ int main(int argc, char** argv) {
   assert(high >= 2500 && !idroid::substrate_fds::owns(high));
   close(high);
   close(ordinary);
-  if (!strcmp(argv[1], "fork")) {
+  if (!strcmp(argv[1], "fork") || !strcmp(argv[1], "inherit")) {
     pid_t child = fork();
     assert(child >= 0);
     if (!child) {
       auto child_owned = owned();
-      assert(child_owned.size() >= 2);
+      assert(child_owned.size() >= before.size());
       sweep();
       for (int fd : child_owned) assert(idroid::substrate_fds::owns(fd));
-      int self = open("/proc/self/exe", O_RDONLY);
+      assert(child_work(1) != child_work(2));
+      if (!strcmp(argv[1], "inherit")) _exit(0);
+      char name[] = "/tmp/idroid-owned-lease-XXXXXX";
+      int self = mkstemp(name);
       assert(self >= 0);
+      unlink(name);
+      char data[4096] = {};
+      assert(write(self, data, sizeof data) == sizeof data);
       void* map = mmap(nullptr, 4096, PROT_READ | PROT_EXEC, MAP_PRIVATE, self, 0);
       assert(map != MAP_FAILED);
       close(self);
@@ -77,7 +84,6 @@ int main(int argc, char** argv) {
       assert(with_lease.size() > child_owned.size());
       sweep();
       for (int fd : with_lease) assert(fcntl(fd, F_GETFD) >= 0);
-      assert(child_work(1) != child_work(2));
       munmap(map, 4096);
       _exit(0);
     }

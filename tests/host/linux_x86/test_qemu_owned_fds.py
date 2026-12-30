@@ -2,6 +2,8 @@
 """Live translator ownership with the production kernel adapter and real fork."""
 import resource
 import re
+import os
+import signal
 import subprocess
 import unittest
 
@@ -25,7 +27,7 @@ class OwnedFdTest(unittest.TestCase):
         cls.fixture.tearDownClass()
 
     def test_fork_sweep_lease_and_close_reuse(self):
-        for mode in ('fork', 'reuse', 'dup', 'range', 'split', 'cloexec', 'unsupported',
+        for mode in ('fork', 'inherit', 'reuse', 'dup', 'range', 'split', 'cloexec', 'unsupported',
                      'low-limit', 'partial-limit'):
             with self.subTest(mode=mode):
                 self.fixture.setUp()
@@ -33,22 +35,31 @@ class OwnedFdTest(unittest.TestCase):
                     self.fixture.start_writer()
                     env = self.fixture.environment()
                     env.update(IDROID_QEMU_FD_OWNERSHIP='0' if mode == 'unsupported' else '1')
-                    result = subprocess.run([support.QEMU, str(self.binary), mode], env=env,
-                                            capture_output=True, text=True, timeout=20,
-                                            preexec_fn=(lambda: resource.setrlimit(
-                                                resource.RLIMIT_NOFILE,
-                                                (1024, 1024) if mode == 'low-limit' else (2001, 2001)))
-                                            if mode in ('low-limit', 'partial-limit') else None)
+                    def limits():
+                        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+                        if mode in ('low-limit', 'partial-limit'):
+                            limit = 1024 if mode == 'low-limit' else 2001
+                            resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))
+                    process = subprocess.Popen([support.QEMU, str(self.binary), mode], env=env,
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                               text=True, start_new_session=True, preexec_fn=limits)
+                    try:
+                        out, err = process.communicate(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.communicate(timeout=5)
+                        raise
+                    result = subprocess.CompletedProcess(process.args, process.returncode, out, err)
                     self.assertEqual(result.returncode, 0, result.stderr[-2500:])
                     self.assertEqual(result.stdout.strip(),
                                      'OWNED_FDS_UNSUPPORTED_OK' if mode == 'unsupported'
                                      else 'OWNED_FDS_OK')
-                    if mode == 'fork':
+                    if mode in ('fork', 'inherit'):
                         child = re.search(r'OWNED_CHILD_PID=(\d+)', result.stderr)
                         self.assertIsNotNone(child, result.stderr[-2500:])
                         sent = dict(re.findall(r'idroid-async-tb pid=(\d+) sent=(\d+)', result.stderr))
                         self.assertGreater(int(sent.get(child[1], '0')), 0,
-                                           'child must publish after sweep and fresh backing lease')
+                                           'child must publish using its inherited backing lease')
                 finally:
                     self.fixture.tearDown()
 

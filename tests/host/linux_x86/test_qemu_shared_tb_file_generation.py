@@ -70,6 +70,8 @@ class FileGenerationTest(unittest.TestCase):
                    IDROID_QEMU_SHARED_TB_MULTI='1', IDROID_QEMU_SHARED_TB_DIR=str(self.path),
                    IDROID_QEMU_PORTABLE_TB='1', IDROID_QEMU_PRECACHE='1',
                    IDROID_QEMU_SHARED_TB_TRACE='1', IDROID_QEMU_MAP_TRACE_PC=trace_pc)
+        if os.environ.get('IDROID_TEST_FD_OWNERSHIP') == '1':
+            env['IDROID_QEMU_FD_OWNERSHIP'] = '1'
         return env
 
     def run_fixture(self, paths, trace_pc='0x1000000000', nofile=None):

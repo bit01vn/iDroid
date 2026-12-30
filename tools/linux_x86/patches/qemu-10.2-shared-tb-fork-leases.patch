@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Retain inherited backing references only under negotiated FD ownership.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -812,11 +812,17 @@
+         idroid_map_cache_count = 0;
+         memset(idroid_anon_pages, 0, sizeof idroid_anon_pages);
+         idroid_anon_cursor = 0;
+-        for (size_t i = 0; i < idroid_file_lease_count; i++) {
+-            if (idroid_file_leases[i].fd >= 0) close(idroid_file_leases[i].fd);
+-            idroid_file_leases[i].fd = -1;
+-        }
+-        idroid_file_lease_count = 0;
++        /* fork preserves the exact backing objects and mappings. With live
++         * ownership negotiation, retain those child references too. Map keys
++         * still refresh above; generation checks still fstat before/after use.
++         * Legacy or split-table mode keeps its conservative lease reset. */
++        if (!idroid_fd_ownership || idroid_fdtable_lost) {
++            for (size_t i = 0; i < idroid_file_lease_count; i++) {
++                if (idroid_file_leases[i].fd >= 0) close(idroid_file_leases[i].fd);
++                idroid_file_leases[i].fd = -1;
++            }
++            idroid_file_lease_count = 0;
++        }
+         if (idroid_async_fd >= 0) close(idroid_async_fd);
+         idroid_async_fd = -1;
+         /* If initialization has not run, it will perform the first connect. */
