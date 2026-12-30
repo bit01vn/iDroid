@@ -258,6 +258,94 @@ def disk_source(source, overlay_mib):
     return image, info
 
 
+REGISTRY_RELATIVE = Path('System/Library/Caches/idroid')
+REGISTRY_FILES = ('registry.version', 'registry.bin', 'DeviceTree')
+UNSERVED_DISPLAY_PIPE = b'ext-display-subsystem'
+
+
+def registry_snapshot(root):
+    """Capture registry stamp/tree content hashes without copying firmware data."""
+    directory = Path(root) / REGISTRY_RELATIVE
+    snapshot = {}
+    for name in REGISTRY_FILES:
+        path = directory / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            snapshot[name] = None
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(f'registry input is not a regular file: {path}')
+        item = {'size_bytes': info.st_size, 'sha256': safety.hash_file(path)}
+        if name == 'registry.version':
+            item['stamp'] = path.read_text(errors='replace')[:128]
+        snapshot[name] = item
+    return snapshot
+
+
+def registry_has_unserved_display_pipe(root):
+    path = Path(root) / REGISTRY_RELATIVE / 'registry.bin'
+    overlap = b''
+    try:
+        source = path.open('rb')
+    except FileNotFoundError:
+        return False
+    with source:
+        while chunk := source.read(65536):
+            data = overlap + chunk
+            if UNSERVED_DISPLAY_PIPE in data:
+                return True
+            overlap = data[-(len(UNSERVED_DISPLAY_PIPE) - 1):]
+    return False
+
+
+def refresh_registry_overlay(args, merged):
+    """Run fwprep only on the writable merged root and prove the lower root stayed intact."""
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
+    source_before = registry_snapshot(args.source)
+    merged_before = registry_snapshot(merged)
+    if source_before != merged_before:
+        raise RuntimeError('overlay registry does not initially match the read-only source root')
+    command = [str(args.fwprep), 'registry', '-root', str(merged)]
+    record = {'command': command, 'source_before': source_before,
+              'merged_before': merged_before, 'source_read_only': True,
+              'unserved_display_pipe': {'source_before': registry_has_unserved_display_pipe(args.source),
+                                        'merged_before': registry_has_unserved_display_pipe(merged)}}
+    log_path = args.output / 'registry-refresh.log'
+    try:
+        completed = subprocess.run(command, env=filtered_session_environment(os.environ),
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+                                   check=False)
+        output = completed.stdout + completed.stderr
+        log_path.write_bytes(output[:1024 * 1024])
+        record['return_code'] = completed.returncode
+        record['output_bytes'] = len(output)
+        if len(output) > 1024 * 1024:
+            raise RuntimeError('fwprep registry output exceeded the 1 MiB artifact limit')
+        merged_after = registry_snapshot(merged)
+        source_after = registry_snapshot(args.source)
+        record['merged_after'] = merged_after
+        record['source_after'] = source_after
+        record['unserved_display_pipe']['source_after'] = registry_has_unserved_display_pipe(args.source)
+        record['unserved_display_pipe']['merged_after'] = registry_has_unserved_display_pipe(merged)
+        if source_after != source_before:
+            raise RuntimeError('fwprep changed registry files in the protected source root')
+        if completed.returncode != 0:
+            raise RuntimeError(f'fwprep registry refresh failed with exit {completed.returncode}')
+        if not merged_after.get('registry.version') or not merged_after.get('registry.bin'):
+            raise RuntimeError('fwprep did not leave a stamped registry in the overlay root')
+        record['verified'] = True
+        return record
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+        record['verified'] = False
+        record['error'] = str(exc)
+        if not log_path.exists():
+            log_path.write_text(str(exc) + '\n')
+        raise
+    finally:
+        (args.output / 'registry-refresh.json').write_text(json.dumps(record, indent=2) + '\n')
+
+
 def stage_disk(args, image, info):
     base = args.output
     directory = image.parent
@@ -657,6 +745,8 @@ def inner(args):
         (base / 'overlay' / name).mkdir(mode=0o700)
     opts = f'lowerdir={base}/lower,upperdir={base}/overlay/upper,workdir={base}/overlay/work,userxattr'
     safety.checked(['mount', '-t', 'overlay', 'overlay', '-o', opts, str(base / 'merged')])
+    if getattr(args, 'refresh_registry', False):
+        refresh_registry_overlay(args, base / 'merged')
     stage_disk(args, image, image_info)
     env = filtered_session_environment(os.environ)
     home = base / 'overlay/home'
@@ -695,6 +785,8 @@ def inner(args):
         'mode': args.mode, 'boots': results, 'same_overlay_for_boots': True,
         'cache_limit_mib': args.cache_mib, 'overlay_limit_mib': args.overlay_mib,
         'log_limit_mib': args.log_mib, 'frame_counter_only_not_ui_acceptance': True,
+        'registry_refresh': ('registry-refresh.json'
+                             if getattr(args, 'refresh_registry', False) else None),
     }, indent=2) + '\n')
 
 
@@ -718,6 +810,10 @@ def main():
                         help='enable bounded per-thread and cgroup profiling in collector')
     parser.add_argument('--tcg-diagnostics', action='store_true',
                         help='enable bounded per-process QEMU TCG diagnostics in phase logs')
+    parser.add_argument('--refresh-registry', action='store_true',
+                        help='run fwprep registry refresh only against the disposable merged overlay root')
+    parser.add_argument('--fwprep', type=Path,
+                        help='fwprep executable required with --refresh-registry')
     parser.add_argument('--reference-a', type=Path,
                         help='reference image for Home page A (used with --observe-home)')
     parser.add_argument('--reference-b', type=Path,
@@ -737,6 +833,8 @@ def main():
                         help='opt-in IDROID_QEMU_FD_OWNERSHIP=1 for async mode')
     parser.add_argument('--inside-namespace', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.refresh_registry != (args.fwprep is not None):
+        parser.error('--refresh-registry and --fwprep must be supplied together')
     if not (1 <= args.boot_seconds <= 600 and 1 <= args.soak_seconds <= 300 and
             64 <= args.overlay_mib <= 2048 and 1 <= args.log_mib <= 64 and 16 <= args.cache_mib <= 1024 and
             1 <= args.surface_mib <= 1024 and 1 <= args.tb_mib <= 1024):
@@ -746,6 +844,11 @@ def main():
         if not path.is_file() or not os.access(path, os.X_OK):
             parser.error(f'{name} must be an executable file')
         setattr(args, name, path)
+    if args.fwprep is not None:
+        path = args.fwprep.resolve(strict=True)
+        if not path.is_file() or not os.access(path, os.X_OK):
+            parser.error('fwprep must be an executable file')
+        args.fwprep = path
     args.panel_encoder = args.panel_encoder.resolve(strict=True)
     if not args.panel_encoder.is_file():
         parser.error('panel encoder must be a file')

@@ -251,6 +251,75 @@ class UiRunnerTest(unittest.TestCase):
             self.assertIn('--boot90-profile', captured['command'])
             self.assertIsNotNone(process)
 
+    def test_registry_refresh_targets_merged_root_and_records_hash_proof(self):
+        import subprocess
+        with tempfile.TemporaryDirectory(prefix='idroid-ui-registry-refresh-') as temp:
+            base = Path(temp)
+            source, merged = base / 'source', base / 'merged'
+            output = base / 'output'
+            for root in (source, merged):
+                registry = root / runner.REGISTRY_RELATIVE
+                registry.mkdir(parents=True)
+                (registry / 'registry.version').write_text('pad-12\n')
+                (registry / 'registry.bin').write_bytes(b'old registry with ext-display-subsystem')
+                (registry / 'DeviceTree').write_bytes(b'device tree')
+            fwprep = base / 'fwprep'
+            fwprep.write_bytes(b'fixture')
+            args = argparse.Namespace(source=source, output=output, fwprep=fwprep)
+            def refresh(command, **kwargs):
+                self.assertEqual(command, [str(fwprep), 'registry', '-root', str(merged)])
+                self.assertEqual(kwargs['timeout'], 120)
+                registry = merged / runner.REGISTRY_RELATIVE
+                (registry / 'registry.version').write_text('pad-13\n')
+                (registry / 'registry.bin').write_bytes(b'refreshed registry pruned')
+                return subprocess.CompletedProcess(command, 0, b'registry: made again\n', b'')
+            with patch.object(runner.subprocess, 'run', side_effect=refresh):
+                result = runner.refresh_registry_overlay(args, merged)
+            self.assertTrue(result['verified'])
+            self.assertEqual(result['source_before'], result['source_after'])
+            self.assertEqual(result['source_after']['registry.version']['stamp'], 'pad-12\n')
+            self.assertEqual(result['merged_after']['registry.version']['stamp'], 'pad-13\n')
+            self.assertNotEqual(result['merged_before']['registry.bin']['sha256'],
+                                result['merged_after']['registry.bin']['sha256'])
+            self.assertTrue(result['unserved_display_pipe']['source_before'])
+            self.assertFalse(result['unserved_display_pipe']['merged_after'])
+            saved = json.loads((output / 'registry-refresh.json').read_text())
+            self.assertEqual(saved, result)
+            self.assertEqual((output / 'registry-refresh.log').read_bytes(), b'registry: made again\n')
+
+    def test_registry_refresh_rejects_source_root_mutation(self):
+        import subprocess
+        with tempfile.TemporaryDirectory(prefix='idroid-ui-registry-source-guard-') as temp:
+            base = Path(temp)
+            source, merged, output = base / 'source', base / 'merged', base / 'output'
+            for root in (source, merged):
+                registry = root / runner.REGISTRY_RELATIVE
+                registry.mkdir(parents=True)
+                (registry / 'registry.version').write_text('pad-12\n')
+                (registry / 'registry.bin').write_bytes(b'registry')
+            args = argparse.Namespace(source=source, output=output, fwprep=base / 'fwprep')
+            def mutate_source(command, **_kwargs):
+                (source / runner.REGISTRY_RELATIVE / 'registry.bin').write_bytes(b'changed lower')
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+            with patch.object(runner.subprocess, 'run', side_effect=mutate_source):
+                with self.assertRaisesRegex(RuntimeError, 'protected source root'):
+                    runner.refresh_registry_overlay(args, merged)
+            saved = json.loads((output / 'registry-refresh.json').read_text())
+            self.assertFalse(saved['verified'])
+            self.assertNotEqual(saved['source_before'], saved['source_after'])
+
+    def test_refresh_registry_and_fwprep_must_be_paired(self):
+        import sys
+        required = ['--source', '/source', '--output', '/output', '--qemu', '/qemu',
+                    '--ikernel', '/ikernel', '--helper', '/helper', '--gpu-host', '/gpu-host',
+                    '--gpu-bundle', '/bundle', '--panel-encoder', '/panel', '--writer', '/writer',
+                    '--mode', 'private', '--panel-port', '19601', '--web-port', '19603']
+        for extra in (['--refresh-registry'], ['--fwprep', '/fwprep']):
+            with self.subTest(extra=extra), patch.object(sys, 'argv', ['validate_async_ui.py', *required, *extra]):
+                with self.assertRaises(SystemExit) as raised:
+                    runner.main()
+                self.assertEqual(raised.exception.code, 2)
+
     def test_log_pump_caps_each_stream(self):
         import os
         import time
