@@ -111,6 +111,18 @@ class AsyncSessionLifecycleTest(unittest.TestCase):
         self.assertFalse(Path(writer["directory"]).exists())
         self.assertTrue(store.exists(), "persistent async cache must survive session stop")
 
+    def test_async_start_with_shared_tb_dir_isolates_cache(self):
+        custom_dir = self.directory / "custom-tb-cache"
+        result = self.start("--shared-tb-dir", str(custom_dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = json.loads((self.state / "session.json").read_text())
+        self.assertEqual(Path(state["shared_tb_dir"]), custom_dir.resolve())
+        store = Path(state["shared_tb_store"])
+        self.assertEqual(store, custom_dir.resolve() / "shared_core.tb")
+        self.assertTrue(store.is_file())
+        self.assertFalse((self.root.parent / "cache").exists())
+        self.assertIn(f"1|{store}|", self.log.read_text())
+
     def test_missing_daemon_keeps_async_private_intent_and_cleans_runtime_dir(self):
         self.environment["IDROID_SESSION_TB_WRITER"] = str(self.directory / "missing-writer")
         result = self.start()

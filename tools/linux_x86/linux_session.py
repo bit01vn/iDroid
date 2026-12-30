@@ -345,19 +345,27 @@ class LinuxSession:
                     environment["IDROID_QEMU_AARCH64"] = str(shared_qemu)
                 state["shared_tb"] = True
                 state["shared_tb_store"] = str(shared_tb_store)
+            custom_shared_tb_dir = getattr(arguments, "shared_tb_dir", None)
             if async_requested:
+                async_tb_dir = (
+                    Path(custom_shared_tb_dir).resolve()
+                    if custom_shared_tb_dir
+                    else root.parent / "cache" / "tb_multi" / "async-v1"
+                )
                 environment["IDROID_QEMU_ASYNC_TB"] = "1"
-                environment["IDROID_QEMU_ASYNC_CORE_STORE"] = str(root.parent / "cache" / "tb_multi" / "async-v1" / "shared_core.tb")
+                environment["IDROID_QEMU_ASYNC_CORE_STORE"] = str(async_tb_dir / "shared_core.tb")
                 environment["IDROID_QEMU_SHARED_TB_MULTI"] = "1"
                 environment["IDROID_QEMU_PORTABLE_TB"] = "1"
                 environment["IDROID_QEMU_PRECACHE"] = "1"
-                environment["IDROID_QEMU_SHARED_TB_DIR"] = str(root.parent / "cache" / "tb_multi" / "async-v1")
+                environment["IDROID_QEMU_SHARED_TB_DIR"] = str(async_tb_dir)
                 state["shared_tb_async_requested"] = True
                 state["shared_tb_multi"] = True
                 state["shared_tb_dir"] = environment["IDROID_QEMU_SHARED_TB_DIR"]
                 state["shared_tb_store"] = environment["IDROID_QEMU_ASYNC_CORE_STORE"]
             elif getattr(arguments, "shared_tb_multi", False) or environment.get("IDROID_SESSION_SHARED_TB_MULTI") == "1":
-                if "IDROID_QEMU_SHARED_TB_DIR" in environment:
+                if custom_shared_tb_dir:
+                    shared_tb_dir = Path(custom_shared_tb_dir).resolve()
+                elif "IDROID_QEMU_SHARED_TB_DIR" in environment:
                     shared_tb_dir = Path(environment["IDROID_QEMU_SHARED_TB_DIR"]).resolve()
                 else:
                     shared_tb_dir = (root.parent / "cache" / "tb_multi").resolve()
@@ -463,7 +471,7 @@ class LinuxSession:
                     runtime = None
                     try:
                         require_pidfd_support()
-                        store_path = prepare_store_path(root.parent)
+                        store_path = prepare_store_path(root.parent, async_tb_dir)
                         runtime = create_runtime_directory(self.directory)
                         environment["IDROID_QEMU_ASYNC_CORE_STORE"] = str(store_path)
                         environment["IDROID_QEMU_ASYNC_DIR"] = runtime["directory"]
@@ -593,6 +601,8 @@ def main():
                         help="enable experimental shared-TB QEMU binary and portable TB pool")
     parser.add_argument("--shared-tb-multi", action="store_true",
                         help="enable opt-in multi-file TB cache (shared_core.tb + app_<name>.tb)")
+    parser.add_argument("--shared-tb-dir",
+                        help="custom directory for multi-file or async shared-TB cache")
     parser.add_argument("--shared-tb-async", action="store_true",
                         help="enable experimental core-only asynchronous TB persistence (requires --shared-tb-multi)")
     parser.add_argument("--gpu", action="store_true",

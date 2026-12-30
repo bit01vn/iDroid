@@ -47,9 +47,9 @@ def probe_qemu(translator: Path, timeout: float = 3.0) -> None:
         raise RuntimeError(f"QEMU lacks async shared TB protocol {PROBE_PROTOCOL}: {detail}")
 
 
-def prepare_store_path(root_parent: Path) -> Path:
+def prepare_store_path(root_parent: Path, directory: Path | None = None) -> Path:
     """Create the isolated persistent cache directory without changing old caches."""
-    directory = root_parent / "cache" / "tb_multi" / "async-v1"
+    directory = directory.resolve() if directory is not None else root_parent / "cache" / "tb_multi" / "async-v1"
     try:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = directory.lstat()

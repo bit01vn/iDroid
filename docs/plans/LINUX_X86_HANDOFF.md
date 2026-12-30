@@ -1,5 +1,24 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 12: binary staging & `--shared-tb-dir` session cache isolation
+
+Staged the updated async runtime binaries into `build/host-kernel-tools/` and added explicit `--shared-tb-dir` cache isolation to `linux_session.py`:
+
+- **Staged binaries:**
+  - `build/host-kernel-tools/shared-tb-writer` (`scripts/build-shared-tb-writer.sh`), SHA256 `b47f110d04c728f66e7c90fdbdd67e652f4cbcff9aa920be0cd62c0021c2bc55`.
+  - `build/host-kernel-tools/qemu-shared-build/qemu-aarch64` (rebuilt from `b37cb221`, QEMU `10.2.0`), SHA256 `bdbf40067a4589dc4d1ad50c8e96682af4fe06cc40ec52c168ff4d25ddd59428`.
+- **Session cache isolation (`tools/linux_x86/linux_session.py`, `tools/linux_x86/shared_tb/session_async.py`):**
+  - Added `--shared-tb-dir DIR` CLI option so `--shared-tb-async` (and `--shared-tb-multi`) can store `shared_core.tb` and `app_*.tb` in an explicit isolated directory instead of `root.parent/cache/tb_multi/async-v1`, while keeping inherited `IDROID_QEMU_ASYNC_*` environment clearing intact.
+  - Added `test_async_start_with_shared_tb_dir_isolates_cache` in `tests/host/linux_x86/test_session_async_tb.py`.
+- **Verification (after final edit):**
+  - `python3 -m unittest tests.host.linux_x86.test_session_async_tb`: **10/10 PASS** (5.681 s).
+  - `IDROID_ASYNC_QEMU=.../build/host-kernel-tools/qemu-shared-build/qemu-aarch64 python3 tests/host/linux_x86/test_qemu_shared_async.py`: **8/8 PASS**.
+  - `IDROID_ASYNC_QEMU=.../build/host-kernel-tools/qemu-shared-build/qemu-aarch64 python3 -m unittest tests.host.linux_x86.integration.test_async_ikernel_smoke`: **1/1 PASS**.
+  - `python3 -m unittest discover -s tests/host/linux_x86/unit -p "test_*.py"`: **63/63 PASS**.
+  - `python3 -m unittest discover -s tests/host/linux_x86/integration -p "test_*.py"`: **92/92 PASS** (`skipped=1`).
+
+Ready for opt-in iPadOS `--shared-tb-async --shared-tb-dir <isolated_dir>` boot/soak and sequential A/B benchmarking once pointed at a firmware rootfs; normal runtime async remains OFF.
+
 ## Async writer phase 11: pre-close `mmap_lock` release & blocking-close serialization fix
 
 Measured the blocking-close serialization cost of `tools/linux_x86/patches/qemu-10.2-shared-tb-fd-lifecycle.patch` on `/tmp/idroid-cpu-key-work/sourcebuild/qemu-aarch64` with `IDROID_QEMU_ASYNC_TB=1` active:
