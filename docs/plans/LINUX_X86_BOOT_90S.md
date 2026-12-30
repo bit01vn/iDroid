@@ -74,8 +74,16 @@ Tách riêng migration, resume, Android và WSL.
   của một cặp profile-on dưới 90 s; không phải nghiệm thu. So với cặp
   profile-off T09, A cold muộn 2,407 s và A warm sớm 0,971 s; một cặp không
   đủ tách nhiễu hay kết luận về profile.
-- T10 đang chạy các phép X/Y và Y/X; chưa chọn treatment hoặc tuyên bố đạt
-  mục tiêu.
+- T10 X/Y và Y/X hoàn tất theo thứ tự X1,Y1,Y2,X2. Tổng hợp chuẩn ở
+  `build/boot90/T10-all.csv` và `build/boot90/T10-summary.md`. Y là refresh
+  registry sang `pad-13` cộng cache MobileGestalt clear; hai lần Y xác nhận
+  registry nguồn không đổi và chuỗi `ext-display-subsystem` vắng trong merged.
+  Median `A_confirmed` cold X/Y là 130,262/98,502 s (Y−X −31,759 s); warm
+  124,788/88,119 s (−36,669 s). Median `B_confirmed` Y vẫn là 113,176 s cold
+  và 102,677 s warm, đều quá 90 s; cả hai Y warm A đều dưới 90 s. Y cải
+  thiện A cùng chiều ở cả hai cặp,
+  nhưng treatment gộp hai tác động, cold A còn quá 90 s và đây chưa phải
+  nghiệm thu độc lập; tiếp tục T11 lặp lại 5 overlay mỗi nhánh.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
   `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`, `9c139fdc`.
@@ -284,7 +292,7 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
 
 ## T10–T11 · Quyết định giữ, loại và nghiệm thu
 
-- [ ] **T10 · Mỗi thay đổi một phép so sánh.** X là baseline gần nhất,
+- [x] **T10 · Mỗi thay đổi một phép so sánh.** X là baseline gần nhất,
   Y chỉ khác một biến. Chạy X,Y rồi Y,X, mỗi ký hiệu là một lệnh T03
   đủ cold/warm, tắt profile. So riêng từng pha, lấy delta Y−X trong mỗi
   cặp. Chỉ đưa vào vòng dài nếu A giảm cùng chiều cả hai cặp và median
@@ -293,7 +301,9 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   đảo thứ tự. Loại khi vẫn chưa rõ. Giữ manifest X để rollback bằng cách
   chọn lại binary/cờ cũ. Đo lại tổ hợp đã giữ, không cộng số giây từng thử nghiệm.
   Không quay lại async Patch 22, LTO, PGO hoặc thay compiler nếu thiếu bằng
-  chứng mới. Pha 46 async chỉ có một frame trong 180 s.
+  chứng mới. Pha 46 async chỉ có một frame trong 180 s. X/Y/Y/X hoàn tất;
+  treatment Y là registry refresh cộng MobileGestalt cache clear. A cải thiện
+  nhất quán, nhưng cold median 98,502 s và B median >90 s ở cả hai pha.
 - [ ] **T11 · Nghiệm thu độc lập.** Chạy scripts/build-linux-x86.sh nếu
   sửa kernel/launcher, test T00–T02 và nếu sửa QEMU chạy
   `PYTHONPATH=scripts python3 -m unittest discover -s scripts -p 'test_qemu_*.py'`
