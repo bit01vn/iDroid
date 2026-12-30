@@ -391,6 +391,7 @@ class UiRunnerTest(unittest.TestCase):
             self.assertEqual(observe.call_args.kwargs, {
                 'timeout_s': 10.0, 'interval_s': 0.5, 'swipe': True,
                 'retry_swipe_seconds': 3.0, 'stable_scene_seconds': 1.0,
+                'reference_sha256': runner.observe_private_home.sha256_files((reference_a, reference_b)),
             })
 
     def test_home_observer_rejects_missing_reference_image(self):
