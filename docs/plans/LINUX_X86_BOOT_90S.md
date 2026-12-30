@@ -84,6 +84,14 @@ Tách riêng migration, resume, Android và WSL.
   thiện A cùng chiều ở cả hai cặp,
   nhưng treatment gộp hai tác động, cold A còn quá 90 s và đây chưa phải
   nghiệm thu độc lập; tiếp tục T11 lặp lại 5 overlay mỗi nhánh.
+- T06 mask probe được lưu với tên artifact `T11-mask-*`, nhưng không phải
+  nghiệm thu T11. Scope báo `AllowedCPUs=0-15`, quota 16 CPU và memory 16 GiB;
+  guest process thực tế vẫn có `Cpus_allowed_list=0-19`, GPU-host giữ `0-11`,
+  còn các file effective cpuset/quota/memory không thấy được trong namespace.
+  Vì mask hiệu lực chưa được chứng minh, loại phép đo này khỏi so sánh CPU
+  placement. Không đổi cgroup delegation hay host sysctl.
+- Pha thử nghiệm memory64 mới được staging, chưa chạy; chưa có kết quả
+  hay bằng chứng đạt 90 s. Giữ T11 nghiệm thu độc lập ở trạng thái pending.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
   `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`, `9c139fdc`.
