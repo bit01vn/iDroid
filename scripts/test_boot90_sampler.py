@@ -51,6 +51,7 @@ class FakeTree:
         write(base / "task" / str(self.tid) / "schedstat",
               f"{self.runtime} {self.wait} 9\n")
         write(base / "task" / str(self.tid) / "status", "Name:\tSpringBoard\nCpus_allowed_list:\t0-3\n")
+        write(base / "task" / str(self.tid) / "wchan", "futex_wait_queue\n")
 
     def make_cgroup(self):
         write(self.cgroup / "cpu.stat", "usage_usec 123\nthrottled_usec 8\n")
@@ -86,6 +87,9 @@ class Boot90SamplerTests(unittest.TestCase):
             self.assertEqual(thread["nice"], 3)
             self.assertEqual(thread["cpu"], 5)
             self.assertEqual(thread["cpus_allowed_list"], "0-3")
+            self.assertEqual(thread["state"], "S")
+            self.assertEqual(thread["wchan"], "futex_wait_queue")
+            self.assertEqual(thread["wchan_status"], "observed")
             self.assertEqual(lines[1]["cgroup"]["memory_current_bytes"], 4096)
             self.assertEqual(lines[1]["cgroup"]["memory_events"]["oom"], 0)
             self.assertEqual(lines[1]["cgroup"]["cpu_stat"]["throttled_usec"], 8)
@@ -93,6 +97,27 @@ class Boot90SamplerTests(unittest.TestCase):
                              {"anon": 8192, "file": 1024, "shmem": 512, "slab": 64})
             self.assertEqual(lines[1]["cgroup"]["memory_pressure"],
                              "some avg10=0.25 total=45\nfull avg10=0.01 total=3")
+
+    def test_wchan_permission_error_is_marked_unavailable_without_dropping_thread(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = FakeTree(tmp)
+            out = Path(tmp) / "samples.jsonl"
+            sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc)
+            self.assertTrue(sample.register_exec("SpringBoard", tree.pid))
+            original_read = sampler._read
+            def deny_wchan(path):
+                if Path(path).name == "wchan":
+                    raise PermissionError("not readable")
+                return original_read(path)
+            with patch.object(sampler, "_read", side_effect=deny_wchan):
+                self.assertTrue(sample.sample())
+            sample.close()
+            row = json.loads(out.read_text().splitlines()[0])
+            thread = row["processes"]["SpringBoard"]["threads"][0]
+            self.assertEqual(thread["state"], "S")
+            self.assertIsNone(thread["wchan"])
+            self.assertEqual(thread["wchan_status"], "unavailable")
 
     def test_exec_registration_checks_cmdline_and_starttime(self):
         with tempfile.TemporaryDirectory() as tmp:

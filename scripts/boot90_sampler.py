@@ -184,7 +184,15 @@ class Boot90Sampler:
                 k, sep, val = line.partition(":")
                 if sep and k in ("Cpus_allowed_list",):
                     status[k] = val.strip()
-            return {"tid": tid, "cpu_seconds_delta": delta_ticks / self.ticks,
+            try:
+                wchan = _read(base / "wchan").strip()[:128]
+                wchan_status = "observed"
+            except (OSError, ValueError):
+                wchan = None
+                wchan_status = "unavailable"
+            return {"tid": tid, "state": stat["state"], "wchan": wchan,
+                    "wchan_status": wchan_status,
+                    "cpu_seconds_delta": delta_ticks / self.ticks,
                     "sched_runtime_ns_delta": delta_runtime,
                     "runqueue_wait_ns_delta": delta_wait, "sched_timeslices_total": sched[2],
                     "nice": stat["nice"], "cpu": stat["cpu"], "thread_starttime": stat["starttime"],
