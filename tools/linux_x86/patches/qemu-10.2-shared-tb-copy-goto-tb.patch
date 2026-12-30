@@ -1,0 +1,184 @@
+--- a/accel/tcg/cpu-exec-common.c
++++ b/accel/tcg/cpu-exec-common.c
+@@ -48,6 +48,9 @@
+         if (!idroid_private_fallback_indirect) cflags |= CF_NO_GOTO_PTR;
+         if (idroid_can_chain_indirect_private()) cflags &= ~CF_PCREL;
+         if (!idroid_can_chain_private()) cflags |= CF_NO_GOTO_TB;
++        if (idroid_precache && idroid_private_fallback_indirect) {
++            cflags &= ~(CF_NO_GOTO_TB | CF_NO_GOTO_PTR);
++        }
+     }
+ #endif
+ 
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -23,6 +23,7 @@
+ bool idroid_portable_tb;
+ __thread bool idroid_tcg_cacheable;
+ __thread bool idroid_tb_has_helper;
++__thread uint16_t idroid_exit_imm_offset[2] = { 0xffff, 0xffff };
+ const char *idroid_shared_store_path;
+ static bool idroid_shared_trace;
+ static bool idroid_shared_profile;
+@@ -962,6 +963,9 @@
+ };
+ struct IdroidPreMeta {
+     uint32_t code_size, search_size, guest_size, insns;
++    uint16_t jmp_insn_offset[2];
++    uint16_t jmp_reset_offset[2];
++    uint16_t exit_imm_offset[2];
+     unsigned char checksum[32];
+ };
+ static bool idroid_pre_key_impl(TCGTBCPUState state, void *guest, struct IdroidPreKey *key)
+@@ -986,7 +988,7 @@
+         (!idroid_async_requested || idroid_async_fd < 0))) return false;
+     memset(key, 0, sizeof *key);
+     if (!idroid_arm_cpu_digest(current_cpu, key->cpu_digest)) return false;
+-    memcpy(key->tag, idroid_private_fallback_indirect ? "IDPRE008" :
++    memcpy(key->tag, idroid_private_fallback_indirect ? "IDPRE009" :
+                      idroid_private_fallback_option ? "IDPRE006" : "IDPRE005", 8);
+     memcpy(key->binary, idroid_binary_hash, 32);
+     /* Generated host code embeds guest_base; never reuse across bases. */
+@@ -1014,7 +1016,7 @@
+                 return false;
+             }
+             if (content_id_used) {
+-                memcpy(key->tag, idroid_private_fallback_indirect ? "IDCRE008" :
++                memcpy(key->tag, idroid_private_fallback_indirect ? "IDCRE009" :
+                                  idroid_private_fallback_option ? "IDCRE006" : "IDCRE005", 8);
+                 memcpy(key->binary, content_digest, 32);
+                 memset(&key->file_generation, 0, sizeof key->file_generation);
+@@ -1187,10 +1191,25 @@
+     if (!external) return false;
+     const void *payload = (const unsigned char *)external + rel;
+     if (memcmp(payload, data, length)) return false;
+-    tb->tc.ptr = payload;
++    memcpy(generated, payload, meta.code_size + meta.search_size);
++    for (int i = 0; i < 2; i++) {
++        if (meta.exit_imm_offset[i] != 0xffff &&
++            (uint32_t)meta.exit_imm_offset[i] + 8 <= meta.code_size) {
++            uint64_t val = (uint64_t)((uintptr_t)tcg_splitwx_to_rx((void *)tb) + i);
++            memcpy((uint8_t *)generated + meta.exit_imm_offset[i], &val, sizeof val);
++        }
++    }
++    tb->tc.ptr = generated;
+     tb->size = meta.guest_size; tb->icount = meta.insns;
+-    tb->jmp_reset_offset[0] = tb->jmp_reset_offset[1] = TB_JMP_OFFSET_INVALID;
+-    tb->jmp_insn_offset[0] = tb->jmp_insn_offset[1] = TB_JMP_OFFSET_INVALID;
++    tb->jmp_insn_offset[0] = meta.jmp_insn_offset[0];
++    tb->jmp_insn_offset[1] = meta.jmp_insn_offset[1];
++    tb->jmp_reset_offset[0] = meta.jmp_reset_offset[0];
++    tb->jmp_reset_offset[1] = meta.jmp_reset_offset[1];
++    for (int i = 0; i < 2; i++) {
++        if (tb->jmp_reset_offset[i] != TB_JMP_OFFSET_INVALID) {
++            tb_reset_jump(tb, i);
++        }
++    }
+     *code_size = meta.code_size; *search_size = meta.search_size;
+     if (report) {
+         __atomic_add_fetch(&idroid_stat_prehit, 1, __ATOMIC_RELAXED);
+@@ -1239,13 +1258,18 @@
+     unsigned char data[4096]; off_t offset; int reused;
+     size_t total = code_size + search_size;
+     if (idroid_can_chain_private() ||
+-        (idroid_portable_tb && idroid_precache && !(tb_cflags(tb) & CF_NO_GOTO_TB)) ||
+         !idroid_tcg_cacheable || !tb->size || tb->size > 256 ||
+         code_size <= 0 || search_size <= 0 || total > sizeof data - sizeof meta ||
+         !idroid_pre_key(state, guest, &key) || !idroid_guest_subset(key.guest, tb->size)) return;
+     key.exe_base = idroid_tb_has_helper ? idroid_exe_base : 0;
+     meta.code_size = code_size; meta.search_size = search_size;
+     meta.guest_size = tb->size; meta.insns = tb->icount;
++    meta.jmp_insn_offset[0] = tb->jmp_insn_offset[0];
++    meta.jmp_insn_offset[1] = tb->jmp_insn_offset[1];
++    meta.jmp_reset_offset[0] = tb->jmp_reset_offset[0];
++    meta.jmp_reset_offset[1] = tb->jmp_reset_offset[1];
++    meta.exit_imm_offset[0] = idroid_exit_imm_offset[0];
++    meta.exit_imm_offset[1] = idroid_exit_imm_offset[1];
+     memcpy(data, generated, total);
+     idroid_pre_checksum(data, total, &meta, meta.checksum);
+     memcpy(data + total, &meta, sizeof meta);
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -409,15 +409,12 @@
+ #ifdef CONFIG_USER_ONLY
+     if (!qemu_loglevel_mask(CPU_LOG_TB_OUT_ASM | CPU_LOG_TB_OP | CPU_LOG_TB_OP_OPT) &&
+         idroid_preload_tb(s, tb, host_pc, gen_code_buf, &gen_code_size, &search_size)) {
+-        tb->cflags |= CF_NO_GOTO_TB;
+         tcg_ctx->gen_tb = NULL;
+         goto idroid_code_ready;
+     }
+-    if (idroid_portable_tb && idroid_precache && idroid_is_precache_candidate(s, host_pc)) {
+-        tb->cflags |= CF_NO_GOTO_TB;
+-    }
+     idroid_tcg_cacheable = true;
+     idroid_tb_has_helper = false;
++    idroid_exit_imm_offset[0] = idroid_exit_imm_offset[1] = 0xffff;
+     idroid_note_translate(s.pc);
+ #endif
+ 
+--- a/include/exec/idroid-shared-tb.h
++++ b/include/exec/idroid-shared-tb.h
+@@ -12,6 +12,7 @@
+ void idroid_note_private_link(void);
+ extern __thread bool idroid_tcg_cacheable;
+ extern __thread bool idroid_tb_has_helper;
++extern __thread uint16_t idroid_exit_imm_offset[2];
+ bool idroid_external_contains(const void *ptr);
+ extern const char *idroid_shared_store_path;
+ void idroid_shared_tb_flush(void);
+--- a/tcg/i386/tcg-target.c.inc
++++ b/tcg/i386/tcg-target.c.inc
+@@ -1939,8 +1939,7 @@
+ static void tcg_out_branch(TCGContext *s, int call, const tcg_insn_unit *dest)
+ {
+ #ifdef CONFIG_USER_ONLY
+-    if (call && idroid_portable_tb && idroid_precache &&
+-        s->gen_tb && (tb_cflags(s->gen_tb) & CF_NO_GOTO_TB)) {
++    if (call && idroid_portable_tb && idroid_precache && s->gen_tb) {
+         tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_R10, (uintptr_t)dest);
+         tcg_out_modrm(s, OPC_GRP5, EXT5_CALLN_Ev, TCG_REG_R10);
+         idroid_tb_has_helper = true;
+@@ -4846,7 +4845,17 @@
+ static void tcg_out_exit_tb(TCGContext *s, uintptr_t a0)
+ {
+ #ifdef CONFIG_USER_ONLY
+-    if (idroid_portable_tb && (!idroid_precache || (s->gen_tb && (tb_cflags(s->gen_tb) & CF_NO_GOTO_TB)))) {
++    if (idroid_portable_tb) {
++        if (idroid_precache && s->gen_tb != NULL &&
++            (a0 & ~TB_EXIT_MASK) != 0 && (a0 & TB_EXIT_MASK) < 2) {
++            tcg_out_opc(s, OPC_MOVL_Iv + P_REXW + LOWREGMASK(TCG_REG_EAX),
++                        0, TCG_REG_EAX, 0);
++            tcg_out64(s, a0);
++            idroid_exit_imm_offset[a0 & TB_EXIT_MASK] =
++                (uint16_t)(tcg_current_code_size(s) - 8);
++            idroid_out_tb_epilogue(s);
++            return;
++        }
+         tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_EAX, a0);
+         idroid_out_tb_epilogue(s);
+         return;
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -3217,8 +3217,9 @@
+      */
+     uintptr_t val = (uintptr_t)tcg_splitwx_to_rx((void *)tb) + idx;
+ #ifdef CONFIG_USER_ONLY
+-    if (idroid_portable_tb && (!idroid_precache || (tb && (tb_cflags(tb) & CF_NO_GOTO_TB)))) {
+-        val = idx;
++    if (idroid_portable_tb &&
++        (!idroid_precache || tb == NULL || idx >= 2 || (tb_cflags(tb) & CF_NO_GOTO_TB))) {
++        val = idx;
+     }
+ #endif
+ 
+--- a/tcg/tcg.c
++++ b/tcg/tcg.c
+@@ -6988,7 +6988,7 @@
+                 default:
+                     idroid_tcg_cacheable = false;
+                 }
+-            } else if (opc == INDEX_op_goto_tb) {
++            } else if (opc == INDEX_op_goto_tb && !(idroid_portable_tb && idroid_precache)) {
+                 idroid_tcg_cacheable = false;
+             } else if (((opc >= INDEX_op_ld8u && opc <= INDEX_op_ld) || (opc >= INDEX_op_st8 && opc <= INDEX_op_st)) &&
+                        arg_temp(op->args[1]) != tcgv_ptr_temp(tcg_env)) {
