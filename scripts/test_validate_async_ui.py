@@ -297,6 +297,28 @@ class UiRunnerTest(unittest.TestCase):
             runner.bounded_artifacts(base, base / 'out', 10)
             self.assertEqual((base / 'out/x.log').stat().st_size, 10)
 
+    def test_tcg_diagnostics_flag_is_opt_in_and_filters_inherited_overrides(self):
+        env = runner.filtered_session_environment({
+            'PATH': '/usr/bin', 'IDROID_QEMU_TCG_DIAGNOSTICS': '/unsafe/inherited',
+            'IDROID_OTHER': 'unsafe', 'QEMU_LOG': 'unsafe'})
+        self.assertEqual(env, {'PATH': '/usr/bin'})
+        state = Path('/phase/state')
+        self.assertNotIn(runner.TCG_DIAGNOSTICS_ENV,
+                         runner.session_environment(env, state, False))
+        enabled = runner.session_environment(env, state, True)
+        self.assertEqual(enabled[runner.TCG_DIAGNOSTICS_ENV], '/phase/state/tcg-diagnostics')
+        self.assertEqual(set(enabled), {'PATH', runner.TCG_DIAGNOSTICS_ENV})
+
+    def test_tcg_diagnostics_aggregate_limit_and_artifact_copy_are_bounded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            (base / 'tcg-diagnostics.101').write_bytes(b'a' * 7)
+            (base / 'tcg-diagnostics.202').write_bytes(b'b' * 7)
+            self.assertEqual(runner.tcg_diagnostics_size(base), 14)
+            runner.bounded_artifacts(base, base / 'out', 10)
+            copied = list((base / 'out/tcg-diagnostics').iterdir())
+            self.assertEqual(sum(path.stat().st_size for path in copied), 10)
+
     def test_observe_home_populates_result_and_saves_phase_outputs(self):
         from PIL import Image
         import io

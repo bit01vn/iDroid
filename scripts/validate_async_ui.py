@@ -228,6 +228,20 @@ def bounded_artifacts(state, destination, limit=16 * 1024 * 1024):
             continue
         with source.open('rb') as src, (destination / source.name).open('wb') as dst:
             shutil.copyfileobj(_LimitedReader(src, limit), dst, 1024 * 1024)
+    diagnostics = sorted(Path(state).glob('tcg-diagnostics.*'))
+    if diagnostics:
+        target = destination / 'tcg-diagnostics'
+        target.mkdir(mode=0o700, exist_ok=True)
+        remaining = limit
+        for source in diagnostics:
+            info = source.lstat()
+            if not stat.S_ISREG(info.st_mode) or remaining <= 0:
+                continue
+            amount = min(info.st_size, remaining)
+            name = source.name.removeprefix('tcg-diagnostics.')
+            with source.open('rb') as src, (target / name).open('wb') as dst:
+                shutil.copyfileobj(_LimitedReader(src, amount), dst, 1024 * 1024)
+            remaining -= amount
     metadata = state / 'session.json'
     if metadata.is_file() and not metadata.is_symlink() and metadata.stat().st_size <= 1024 * 1024:
         shutil.copyfile(metadata, destination / 'session.json')
@@ -270,6 +284,34 @@ class _LimitedReader:
         data = self.source.read(min(size, self.remaining))
         self.remaining -= len(data)
         return data
+
+
+TCG_DIAGNOSTICS_ENV = 'IDROID_QEMU_TCG_DIAGNOSTICS'
+
+
+def filtered_session_environment(environment):
+    """Discard inherited iDroid/QEMU overrides before applying explicit flags."""
+    return {key: value for key, value in environment.items()
+            if not key.startswith(('IDROID_', 'QEMU_'))}
+
+
+def session_environment(environment, state, enabled):
+    """Keep diagnostics opt-in and scope QEMU output to this phase."""
+    result = dict(environment)
+    result.pop(TCG_DIAGNOSTICS_ENV, None)
+    if enabled:
+        result[TCG_DIAGNOSTICS_ENV] = str(Path(state) / 'tcg-diagnostics')
+    return result
+
+
+def tcg_diagnostics_size(state):
+    total = 0
+    for path in Path(state).glob('tcg-diagnostics.*'):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError('TCG diagnostics output is not a regular file')
+        total += info.st_size
+    return total
 
 
 class LogPump:
@@ -453,6 +495,7 @@ def observe_boot(args, env, state, name):
               'first_frame_s': None, 'max_frames': 0, 'polls': 0, 'poll_errors': 0,
               'soak_completed': False, 'home_marker_required': args.require_home_marker,
               'home_verification': None, 'home_appearance_ns': None, 'home_response_ns': None,
+              'tcg_diagnostics_enabled': bool(getattr(args, 'tcg_diagnostics', False)),
               'frame_observations': [],
               'timing_notes': {'first_connected_s': 'poll start relative to start_ns',
                                'first_frame_s': 'poll start relative to start_ns',
@@ -464,11 +507,12 @@ def observe_boot(args, env, state, name):
     pump.start()
     collector = None
     snapshot = {}
+    session_env = session_environment(env, state, result['tcg_diagnostics_enabled'])
     try:
         collector = start_collector(args, state, artifact, name, result['start_ns'])
         result['collector_ready_ns'] = time.monotonic_ns()
         result['session_start_command_ns'] = time.monotonic_ns()
-        rc = execute_session('start', env, args, state, artifact / 'start.log')
+        rc = execute_session('start', session_env, args, state, artifact / 'start.log')
         result['start_exit'] = rc
         if rc:
             raise RuntimeError(f'{name} session start failed')
@@ -542,6 +586,8 @@ def observe_boot(args, env, state, name):
                     raise RuntimeError(f'{name} async writer unavailable or exited')
             if any(p.stat().st_size > args.log_mib * 1024**2 for p in state.glob('*.log') if p.is_file()):
                 raise RuntimeError(f'{name} session log limit exceeded')
+            if result['tcg_diagnostics_enabled'] and tcg_diagnostics_size(state) > args.log_mib * 1024**2:
+                raise RuntimeError(f'{name} TCG diagnostics log limit exceeded')
             time.sleep(min(1, max(0, (soak_end if soak_end else deadline) - time.monotonic())))
         if soak_after_b and soak_end is not None:
             result['soak_ended_ns'] = time.monotonic_ns()
@@ -561,12 +607,15 @@ def observe_boot(args, env, state, name):
             if latest:
                 snapshot = latest
             (artifact / 'session-before-stop.json').write_text(json.dumps(snapshot, indent=2) + '\n')
-            result['stop_exit'] = execute_session('stop', env, args, state, artifact / 'stop.log')
+            result['stop_exit'] = execute_session('stop', session_env, args, state, artifact / 'stop.log')
             if result['stop_exit']:
                 result['cleanup_error'] = 'session stop returned nonzero; namespace teardown required'
             for role in ('ikernel', 'gpu-host', 'web-panel', 'host-network', 'host-audio', 'shared_tb_async_writer'):
                 if session.alive(snapshot.get(role)):
                     result['cleanup_error'] = f'{role} survived stop; namespace teardown required'
+            if (result['tcg_diagnostics_enabled'] and
+                    tcg_diagnostics_size(state) > args.log_mib * 1024**2):
+                raise RuntimeError('TCG diagnostics log limit exceeded')
         except Exception as exc:
             result['cleanup_error'] = str(exc)
         if collector is not None:
@@ -609,7 +658,7 @@ def inner(args):
     opts = f'lowerdir={base}/lower,upperdir={base}/overlay/upper,workdir={base}/overlay/work,userxattr'
     safety.checked(['mount', '-t', 'overlay', 'overlay', '-o', opts, str(base / 'merged')])
     stage_disk(args, image, image_info)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('IDROID_', 'QEMU_'))}
+    env = filtered_session_environment(os.environ)
     home = base / 'overlay/home'
     home.mkdir(mode=0o700)
     tmp = base / 'overlay/tmp'
@@ -667,6 +716,8 @@ def main():
                         help='enable source-timestamped boot milestones in collector')
     parser.add_argument('--boot90-profile', action='store_true',
                         help='enable bounded per-thread and cgroup profiling in collector')
+    parser.add_argument('--tcg-diagnostics', action='store_true',
+                        help='enable bounded per-process QEMU TCG diagnostics in phase logs')
     parser.add_argument('--reference-a', type=Path,
                         help='reference image for Home page A (used with --observe-home)')
     parser.add_argument('--reference-b', type=Path,
