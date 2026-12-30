@@ -1,5 +1,55 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 38: cold/warm complete; backing identity blocks promotion
+
+Patch-15 cold/warm in `/tmp/idleas-n9oviy7h/async` both completed the manual
+Home gate and 120-second same-stream soak, with stop/collector exits zero and
+no observed SIGSEGV/OOM. Settings watchdog occurred in BOTH phases: stream
+continuity is not full UI or performance acceptance. Warm first connection/
+frame was 31.10/99.49 seconds; ~180-second whole-scope CPU 2,438.23 CPU seconds,
+versus cold 2,427.07. This did not establish a warm-boot speedup.
+
+Cold writer reported 103,923 successful stored requests; warm 89,792; errors/
+rejections zero in both. The SAME store device/inode persisted across phases.
+Actual size grew 415,309,824 -> 773,488,640 bytes (~737.63 MiB), without padding.
+Cold memory.max delta was 244, sock_throttled 933; warm deltas were ZERO.
+The warm raw counters inherited cold totals and must not be counted again.
+Sampled profiles had prehits in 387 cold / 351 warm PIDs and positive submission
+snapshots in 61 each. These are snapshot observations, not exact final totals.
+
+Metadata-only cache analysis (no guest instruction bytes inspected):
+
+- 178,241 records used exe_base=0; 5,117 / 5,481 used the two QEMU host load
+  bases. Helper-address keys therefore account for only ~5.6% of this store;
+  their ASLR restriction is not the dominant explanation for warm growth.
+- All 81,965 warm-new non-helper records had a new image identity or PC relative
+  to the cold prefix. Generation grouping found 81,956 cold and 86,984 warm-new
+  records on device 1, with new inode numbers even for the dominant same-size
+  backing groups. Metadata does not prove those groups have identical bytes.
+- Live patch-16 inspection identifies matching-size `memfd:ikernel-tsd` objects.
+  Sampled memfd F_GET_SEALS values were 1 (F_SEAL_SEAL only), NEVER the complete
+  immutable mask. `loader::map_tsd_run` creates these private executable backing
+  copies without MFD_ALLOW_SEALING. Do NOT ignore inode/generation or assume
+  immutable contents merely because the guest mapping is private RX.
+
+Evidence: `helper-key-metadata.json`, `warm-key-metadata-comparison.json`,
+`file-generation-groups.json` in the phase-15 trial, and
+`/tmp/idanon-dwty_ffj/sealed-file-observations.json` for live seal checks.
+
+Next safe persistent-key work: first make ONLY completed TSD-copy objects
+sealable/immutable, preserving later MAP_PRIVATE COW edits and legacy fallback.
+Never seal mutable arena/surface memfds. Then consider a versioned content-based
+identity ONLY after verifying full write/grow/shrink/seal protection and actual
+content; retain ordinary mutable-file generation and actual code-byte checks.
+Require tests for changed contents, unsealed/future-write-only rejection,
+cross-inode reuse, COW, fork/FD reuse and CPU-model separation before guest use.
+No such identity relaxation is implemented in this milestone.
+
+Patch-16 cold UI validation is now running separately at
+`/tmp/idanon-dwty_ffj/async`, with identical finite bounds and immutable staged
+binaries. Normal-runtime experimental options remain OFF; native smoothness,
+real-browser timing and performance promotion remain open.
+
 ## Async writer phase 37: early rejection of already-private anonymous TBs
 
 Patch 16 rejects PAGE_ANON mappings in multi-store mode before CPU digest and
