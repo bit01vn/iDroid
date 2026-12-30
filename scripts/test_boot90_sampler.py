@@ -55,6 +55,8 @@ class FakeTree:
     def make_cgroup(self):
         write(self.cgroup / "cpu.stat", "usage_usec 123\nthrottled_usec 8\n")
         write(self.cgroup / "memory.events", "max 1\noom 0\n")
+        write(self.cgroup / "memory.stat", "anon 8192\nfile 1024\nshmem 512\nslab 64\nunknown_future_counter 999\n")
+        write(self.cgroup / "memory.pressure", "some avg10=0.25 total=45\nfull avg10=0.01 total=3\n")
         write(self.cgroup / "memory.current", "4096\n")
         write(self.cgroup / "memory.swap.current", "0\n")
         write(self.cgroup / "cpu.pressure", "some avg10=0.00 avg60=0.00 avg300=0.00 total=12\n")
@@ -87,6 +89,10 @@ class Boot90SamplerTests(unittest.TestCase):
             self.assertEqual(lines[1]["cgroup"]["memory_current_bytes"], 4096)
             self.assertEqual(lines[1]["cgroup"]["memory_events"]["oom"], 0)
             self.assertEqual(lines[1]["cgroup"]["cpu_stat"]["throttled_usec"], 8)
+            self.assertEqual(lines[1]["cgroup"]["memory_stat_bytes"],
+                             {"anon": 8192, "file": 1024, "shmem": 512, "slab": 64})
+            self.assertEqual(lines[1]["cgroup"]["memory_pressure"],
+                             "some avg10=0.25 total=45\nfull avg10=0.01 total=3")
 
     def test_exec_registration_checks_cmdline_and_starttime(self):
         with tempfile.TemporaryDirectory() as tmp:

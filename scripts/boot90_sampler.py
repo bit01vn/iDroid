@@ -15,6 +15,12 @@ import time
 
 ROLES = ("SpringBoard", "backboardd", "asd", "gpu-host")
 MAX_BYTES = 16 * 1024 * 1024
+MEMORY_STAT_KEYS = frozenset(("anon", "file", "shmem", "kernel", "kernel_stack",
+                              "pagetables", "slab", "slab_reclaimable",
+                              "slab_unreclaimable", "active_anon", "inactive_anon",
+                              "active_file", "inactive_file", "file_mapped", "file_dirty",
+                              "file_writeback", "swapcached", "anon_thp", "file_thp",
+                              "shmem_thp", "unevictable"))
 
 
 def _read(path: Path):
@@ -224,7 +230,7 @@ class Boot90Sampler:
     def _cgroup(self) -> dict:
         def optional(name):
             try:
-                return _read(self.cgroup_dir / name).strip()
+                return _read(self.cgroup_dir / name)[:4096].strip()
             except OSError:
                 return None
         try:
@@ -235,6 +241,11 @@ class Boot90Sampler:
             memory_events = _key_values(self.cgroup_dir / "memory.events")
         except OSError:
             memory_events = None
+        try:
+            memory_stat = {key: value for key, value in _key_values(self.cgroup_dir / "memory.stat").items()
+                           if key in MEMORY_STAT_KEYS}
+        except OSError:
+            memory_stat = None
         def number(name):
             value = optional(name)
             try:
@@ -242,9 +253,11 @@ class Boot90Sampler:
             except ValueError:
                 return None
         return {"cpu_stat": cpu_stat, "memory_events": memory_events,
+                "memory_stat_bytes": memory_stat,
                 "memory_current_bytes": number("memory.current"),
                 "memory_swap_current_bytes": number("memory.swap.current"),
-                "cpu_pressure": optional("cpu.pressure")}
+                "cpu_pressure": optional("cpu.pressure"),
+                "memory_pressure": optional("memory.pressure")}
 
     def sample(self) -> bool:
         """Write one JSONL sample; return False after stop or output bound."""
