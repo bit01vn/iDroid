@@ -1,5 +1,34 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 15: full-boot harness prerequisites corrected
+
+The first protected private control stopped in about five seconds, before
+panel connection/frame, when launchd requested reboot (exit 82). A short
+launchd-only diagnostic reached `/sbin/fsck`. Source review identified that
+`iokit::formatted_container()` and disk-node I/O require
+`<root-parent>/disks/disk0s1`; a root-only overlay omits this sibling.
+
+The UI runner now stages a private sparse copy into its capped tmpfs, binds
+the original disk directory read only, and exposes only the private copy next
+to the overlay root. Original logical disk length is 128 GiB but allocated
+source data is only 4,325,376 bytes; no full-size copy or original-disk writes
+are required. The namespace's logical file-size allowance accounts for that
+sparse length; physical storage, writer cache and logs retain independent
+caps. Synthetic namespace tests verify modified copied-disk bytes persist
+across the pair while the original disk stays unchanged (10/10 runner tests).
+
+The retried private control at `/tmp/iau-4p1xsvvg/private-disk` passed the
+earlier failure point and connected the panel. At this checkpoint it is still
+booting, with zero published frames; Home/soak/A/B acceptance remains open.
+Its dedicated scope has 10 GiB/8-core bounds; memory and throttling are sampled.
+The first control and diagnostic remain failed setup trials, not A/B results.
+
+On this user cgroup, `io.stat` is unavailable even with IOAccounting requested.
+Collector now preserves CPU/memory data and marks I/O unknown independently,
+rather than losing the entire cgroup sample. Root passed all six collector
+tests including that missing-controller regression. Do not substitute zero
+for unknown I/O or sum repeated per-role cgroup counters.
+
 ## Async writer phase 14: protected GPU UI/soak instrumentation
 
 Terra and Luna added `validate_async_ui.py` and

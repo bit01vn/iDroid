@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import resource
+import stat
 from pathlib import Path
 import shutil
 import select
@@ -102,6 +103,36 @@ def bounded_artifacts(state, destination, limit=16 * 1024 * 1024):
     metadata = state / 'session.json'
     if metadata.is_file() and not metadata.is_symlink() and metadata.stat().st_size <= 1024 * 1024:
         shutil.copyfile(metadata, destination / 'session.json')
+
+
+def disk_source(source, overlay_mib):
+    """The kernel's internal APFS container is beside, not inside, its root."""
+    image = source.parent / 'disks/disk0s1'
+    info = image.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_size <= 0 or
+            info.st_size > 256 * 1024**3 or
+            info.st_blocks * 512 > overlay_mib * 1024**2 // 2):
+        raise RuntimeError('virtual disk must be regular, sparse and fit the disposable overlay budget')
+    return image, info
+
+
+def stage_disk(args, image, info):
+    base = args.output
+    directory = image.parent
+    safety.checked(['mount', '--bind', str(directory), str(directory)])
+    safety.checked(['mount', '-o', 'remount,bind,ro', str(directory)])
+    safety.check_readonly_mounts(Path('/proc/self/mountinfo').read_text(), (directory,))
+    target = base / 'overlay/disks'
+    target.mkdir(mode=0o700)
+    safety.checked(['cp', '--sparse=always', '--reflink=auto', '--', str(image), str(target / image.name)])
+    if (target / image.name).stat().st_size != info.st_size:
+        raise RuntimeError('disposable virtual disk has the wrong logical length')
+    (base / 'disks').symlink_to(target, target_is_directory=True)
+    (base / 'disk-staging.json').write_text(json.dumps({
+        'logical_bytes': info.st_size, 'source_allocated_bytes': info.st_blocks * 512,
+        'copy_location': str(target / image.name), 'source_read_only': True,
+        'copy_storage': 'size-capped disposable tmpfs; sparse holes retained',
+    }, indent=2) + '\n')
 
 
 class _LimitedReader:
@@ -388,7 +419,11 @@ def inner(args):
     safety.check_proc_identity()
     if os.getpid() != 1:
         raise RuntimeError('runner must be PID 1 in a private PID namespace')
-    resource.setrlimit(resource.RLIMIT_FSIZE, (8 * 1024**3, 8 * 1024**3))
+    image, image_info = disk_source(args.source, args.overlay_mib)
+    # Logical sparse disk length can exceed its few MiB of allocated storage.
+    # Actual upper/disk storage and all artifact logs have independent caps.
+    logical_limit = max(8 * 1024**3, image_info.st_size)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (logical_limit, logical_limit))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     base = args.output
     for name in ('lower', 'overlay', 'merged'):
@@ -403,6 +438,7 @@ def inner(args):
         (base / 'overlay' / name).mkdir(mode=0o700)
     opts = f'lowerdir={base}/lower,upperdir={base}/overlay/upper,workdir={base}/overlay/work,userxattr'
     safety.checked(['mount', '-t', 'overlay', 'overlay', '-o', opts, str(base / 'merged')])
+    stage_disk(args, image, image_info)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('IDROID_', 'QEMU_'))}
     home = base / 'overlay/home'
     home.mkdir(mode=0o700)

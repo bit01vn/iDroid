@@ -186,6 +186,8 @@ class UiNamespaceTest(unittest.TestCase):
             base = Path(temp)
             source, output = base / 'source', base / 'output'
             source.mkdir(); output.mkdir(); (output / 'cache').mkdir()
+            (base / 'disks').mkdir()
+            (base / 'disks/disk0s1').write_bytes(b'original disk')
             (source / 'value').write_text('original')
             test = base / 'test_namespace.py'
             test.write_text("""import argparse, os, pathlib, sys
@@ -207,8 +209,12 @@ def boot(args, env, state, name):
  if name == 'cold':
   assert value.read_text() == 'original'
   value.write_text('changed')
+  disk = output / 'disks/disk0s1'
+  assert disk.read_bytes() == b'original disk'
+  disk.write_bytes(b'private disk')
  else:
   assert value.read_text() == 'changed'
+  assert (output / 'disks/disk0s1').read_bytes() == b'private disk'
  assert env['IDROID_SESSION_TB_WRITER'].endswith('writer-wrapper')
  return {'phase': name}
 r.observe_boot = boot
@@ -221,6 +227,7 @@ r.inner(args)
             completed = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
             self.assertEqual((source / 'value').read_text(), 'original')
+            self.assertEqual((base / 'disks/disk0s1').read_bytes(), b'original disk')
             result = json.loads((output / 'result.json').read_text())
             self.assertEqual([x['phase'] for x in result['boots']], ['cold', 'warm'])
             self.assertFalse((output / 'overlay/upper').exists())

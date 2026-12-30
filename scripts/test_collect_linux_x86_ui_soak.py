@@ -91,6 +91,18 @@ class CollectorTest(unittest.TestCase):
         self.assertIsInstance(summary["home_verified"], dict)
         self.assertEqual(summary["frame_interval_ms"]["count"], 2)
 
+    def test_missing_io_controller_retains_cpu_and_memory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            proc, cg, _ = self.proc_fixture(Path(temp))
+            (proc / 'self').mkdir(exist_ok=True)
+            (proc / 'self/cgroup').write_text('0::/test/session\n')
+            (cg / 'test/session/io.stat').unlink()
+            sample = collector.self_cgroup_snapshot(proc, cg)
+            self.assertEqual(sample['status'], 'observed')
+            self.assertEqual(sample['cpu_usage_usec'], 100)
+            self.assertEqual(sample['memory_current_bytes'], 4096)
+            self.assertIn('unknown', sample['read_bytes'])
+
     def test_store_comparison_uses_device_inode_not_growth(self):
         self.assertTrue(collector.same_store_object(
             {"status": "observed", "device": 1, "inode": 2, "size_bytes": 10},

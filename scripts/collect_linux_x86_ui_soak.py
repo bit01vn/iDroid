@@ -101,13 +101,16 @@ def self_cgroup_snapshot(proc_root: Path = Path("/proc"),
             if len(fields) == 2 and fields[1].isdigit():
                 cpu_fields[fields[0]] = int(fields[1])
         io_read = io_write = 0
-        for line in (directory / "io.stat").read_text().splitlines():
-            for field in line.split()[1:]:
-                key, sep, value = field.partition("=")
-                if sep and value.isdigit() and key == "rbytes":
-                    io_read += int(value)
-                elif sep and value.isdigit() and key == "wbytes":
-                    io_write += int(value)
+        try:
+            for line in (directory / "io.stat").read_text().splitlines():
+                for field in line.split()[1:]:
+                    key, sep, value = field.partition("=")
+                    if sep and value.isdigit() and key == "rbytes":
+                        io_read += int(value)
+                    elif sep and value.isdigit() and key == "wbytes":
+                        io_write += int(value)
+        except OSError as error:
+            io_read = io_write = _unknown(f"io.stat unavailable: {error}")
         memory_events = {}
         try:
             for line in (directory / "memory.events").read_text().splitlines():
