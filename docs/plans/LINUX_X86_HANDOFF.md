@@ -1,5 +1,50 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 20: cold/warm pilot complete; no rollout acceptance
+
+All four protected boots reached visually verified Home and passed the
+30-second same-stream gate. Both paired overlays retained their own Data/disk;
+async retained store device/inode `66310/2512516`. Final core size was
+130,813,952 bytes (124.75 MiB). Async warm writer received/stored 10,329,
+rejected/errors zero. Stored-request counters are not unique-record counts,
+and producer datagram loss is still possible. Both session stops and both
+collectors returned zero. The async scope became inactive, with no listeners
+on its panel/web ports. No original firmware Data/disk or runtime was changed.
+
+| Mode | Boot | First published frame (s; logo) | CPU seconds in ~180 s window |
+| --- | --- | ---: | ---: |
+| Private | cold | 46.94 | 1,558.78 |
+| Private | warm | 46.93 | 1,261.97 |
+| Async feature | cold | 75.16 | 2,198.11 |
+| Async feature | warm | 77.32 | 1,747.42 |
+
+Window lengths were 180.08–180.15 s; all measurements include the dedicated
+collector/launch overhead. This is one sequential private-pair/async-pair
+pilot with evolving private Data/shader state, no BA repetition, and pressure
+in private cold. It compares the entire cache feature, not async writer versus
+synchronous writer. It establishes neither a speedup nor input-to-glass latency.
+Both async boots had zero memory.max/OOM events. Manual Home times are delayed
+by inspection and input checks and must not be used as exact boot latency.
+
+Input/app acceptance remains OPEN: repeated normalized swipes did not prove
+page navigation, Settings content was not verified, and widget watchdogs
+persisted. Production async remains OFF. This is NOT full UI/endurance or
+native responsiveness acceptance. The outer tool wrapper returned 143 during
+async warm, but the bounded namespace runner and collector continued; final
+inner result/cleanup files confirm completion independently.
+
+Root rebuilt the unchanged-store miss optimization separately from the traced
+`/tmp/idroid-cpu-key-work` source/build, whose baseline store source and QEMU
+hash matched the pinned pilot. New candidate SHA256:
+`e503d35777abe6d3b00e3aac20ab1ebd7954f2915dbd2f550436cb618840f408`.
+It passed 13 translated tests covering async/fork/map, CPU identity,
+file-generation and FD lifecycle, plus synthetic ikernel cold/warm/writer-down.
+A fresh one-boot `fast16` protected diagnostic is now running with the same
+16 GiB/16-core bounds, original matched GPU pair and unchanged private source.
+It uses a transient systemd service with RuntimeMaxSec=650 and control-group
+cleanup so a tool-wrapper lifetime cannot orphan an unbounded experiment.
+The original pinned pilot binary and production runtime remain unchanged.
+
 ## Async writer phase 19: host-tested unchanged-store miss fast path
 
 Luna implemented and root reviewed a small store-reader optimization. After
