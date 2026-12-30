@@ -15,6 +15,7 @@
 #include "hostlink.h"
 #include "identity.h"
 #include "device_memory.h"
+#include "cgroup_memory.h"
 #include "launch_boost.h"
 #include "panel_clients.h"
 #include "iokit.h"
@@ -2128,13 +2129,37 @@ MemoryPressure memory_pressure() {
   return g ? g->pressure.load() : MemoryPressure{80, false};
 }
 
+static cgroup_memory::Availability sample_host_memory_window(uint64_t total, uint64_t available) {
+  const auto read_file = [](const std::string& path, std::string* contents) {
+    FILE* file = fopen(path.c_str(), "re");
+    if (!file) return false;
+    char bytes[8192];
+    contents->clear();
+    size_t count;
+    while ((count = fread(bytes, 1, sizeof bytes, file)) != 0) {
+      if (contents->size() + count > 65536) {
+        fclose(file);
+        return false;
+      }
+      contents->append(bytes, count);
+    }
+    const bool ok = !ferror(file);
+    fclose(file);
+    return ok;
+  };
+  std::string membership;
+  if (!read_file("/proc/self/cgroup", &membership)) return {total, available, false, false};
+  return cgroup_memory::sample(total, available, membership, "/sys/fs/cgroup", read_file);
+}
+
 bool host_mem_available_bytes(uint64_t* out) {
   if (!out) return false;
-  long avail_kb = 0, free_kb = 0;
+  long total_kb = 0, avail_kb = 0, free_kb = 0;
   bool have_avail = false, have_free = false;
   if (FILE* f = fopen("/proc/meminfo", "re")) {
     char line[128];
     while (fgets(line, sizeof line, f)) {
+      if (sscanf(line, "MemTotal: %ld", &total_kb) == 1) continue;
       if (sscanf(line, "MemAvailable: %ld", &avail_kb) == 1) {
         have_avail = true;
         break;
@@ -2145,15 +2170,20 @@ bool host_mem_available_bytes(uint64_t* out) {
   }
   if (have_avail) {
     *out = avail_kb > 0 ? static_cast<uint64_t>(avail_kb) * 1024ull : 0;
+    if (total_kb > 0)
+      *out = sample_host_memory_window(static_cast<uint64_t>(total_kb) * 1024ull, *out).available_bytes;
     return true;
   }
   if (have_free) {
     *out = free_kb > 0 ? static_cast<uint64_t>(free_kb) * 1024ull : 0;
+    if (total_kb > 0)
+      *out = sample_host_memory_window(static_cast<uint64_t>(total_kb) * 1024ull, *out).available_bytes;
     return true;
   }
   struct sysinfo si{};
   if (sysinfo(&si) == 0) {
     *out = static_cast<uint64_t>(si.freeram) * si.mem_unit;
+    *out = sample_host_memory_window(static_cast<uint64_t>(si.totalram) * si.mem_unit, *out).available_bytes;
     return true;
   }
   return false;
@@ -2301,7 +2331,7 @@ int oom_score_adj(const char* path, bool suspended) {
 }
 
 int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
-                int early_appex) {
+                int early_appex, long host_total_kb) {
   if (total_kb <= 0) return 0;
   const long pct = avail_kb * 100 / total_kb;
   const ShedLevels levels = shed_levels(total_kb);
@@ -2314,13 +2344,15 @@ int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free
   // batch would give chronod up to seven more extensions to restart.
   const long used = swap_total_kb > swap_free_kb && swap_free_kb >= 0
                         ? swap_total_kb - swap_free_kb : 0;
-  const int limit = used * 100 / total_kb >= 25 ? 16 : 32;
+  const long swap_basis_kb = host_total_kb > 0 ? host_total_kb : total_kb;
+  const int limit = used * 100 / swap_basis_kb >= 25 ? 16 : 32;
   return std::clamp(early_appex - limit, 0, 8);
 }
 
 SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_total_kb,
                                         long swap_free_kb, int64_t hidden_for_ns, bool is_mac,
-                                        int live_procs) {
+                                        int live_procs, long host_total_kb,
+                                        bool cgroup_limited) {
   SwapPressurePolicy p{};
   if (total_kb <= 0 || avail_kb < 0 || avail_kb > total_kb) return p;
   constexpr int64_t kSec = 1000000000LL;
@@ -2328,7 +2360,8 @@ SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_
   const long swap_used = (swap_total_kb > swap_free_kb && swap_free_kb >= 0)
                              ? (swap_total_kb - swap_free_kb)
                              : 0;
-  const long swap_used_pct = swap_used * 100 / total_kb;
+  const long swap_basis_kb = host_total_kb > 0 ? host_total_kb : total_kb;
+  const long swap_used_pct = swap_used * 100 / swap_basis_kb;
   const ShedLevels levels = shed_levels(total_kb);
   const bool hidden_long = hidden_for_ns >= 30 * kSec;
   const bool low_ram = total_kb <= kLowRamTotalKb;
@@ -2371,9 +2404,10 @@ SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_
   // guest process count (> 140 in foreground / > 110 in background; > 95 / > 75 on <= 6.5 GiB
   // phones) before shedding idle daemons on system-wide swap alone, so another Android app's
   // zram usage never triggers daemon shedding during a clean iOS boot.
+  const long fg_swap_pct = cgroup_limited ? 25 : 45;
   const bool fg_daemon_pressure =
       low_ram ? (swap_used_pct >= 30 && (pct < 25 || (pct < 32 && live_procs > 95)))
-              : (swap_used_pct >= 45 && (pct < 22 || (pct < 28 && live_procs > 140)));
+              : (swap_used_pct >= fg_swap_pct && (pct < 22 || (pct < 28 && live_procs > 140)));
   const bool bg_daemon_pressure =
       low_ram ? (hidden_long && swap_used_pct >= 20 && pct < 35 &&
                  (live_procs == 0 || live_procs > 75))
@@ -2778,6 +2812,17 @@ void shed_under_pressure() {
     }
     fclose(f);
   }
+  // Swap counters are host-wide, so compare them with host RAM, even when the
+  // guest pressure window below is scaled to its advertised device capacity.
+  const long host_total_kb = total_kb;
+  const long host_avail_kb = avail_kb;
+  cgroup_memory::Availability window{};
+  if (total_kb > 0 && avail_kb >= 0) {
+    window = sample_host_memory_window(static_cast<uint64_t>(total_kb) * 1024ull,
+                                       static_cast<uint64_t>(avail_kb) * 1024ull);
+    total_kb = static_cast<long>(window.total_bytes / 1024);
+    avail_kb = static_cast<long>(window.available_bytes / 1024);
+  }
   const uint64_t guest_phys_bytes = identity::physical_memory_bytes();
   if (total_kb > 0 && avail_kb >= 0 &&
       guest_phys_bytes > 0 && guest_phys_bytes < static_cast<uint64_t>(total_kb) * 1024ull) {
@@ -2833,12 +2878,37 @@ void shed_under_pressure() {
       }
     }
   }
-  SwapPressurePolicy sp = past_boot_grace
-                              ? swap_pressure_policy(total_kb, avail_kb, swap_total_kb, swap_free_kb,
-                                                     hidden_for, is_mac, live_procs)
-                              : SwapPressurePolicy{};
+  const long swap_basis_kb =
+      (window.limited && window.total_bytes > 0)
+          ? std::min(host_total_kb, static_cast<long>(window.total_bytes / 1024ull))
+          : host_total_kb;
+  const long swap_used_kb =
+      (swap_total_kb > swap_free_kb && swap_free_kb >= 0) ? (swap_total_kb - swap_free_kb) : 0;
+  const bool early_cgroup_swap_pressure =
+      window.limited && swap_basis_kb > 0 && pct < levels.ondemand_pct &&
+      (swap_used_kb * 100 / swap_basis_kb) >= 15;
+  SwapPressurePolicy sp =
+      (past_boot_grace || early_cgroup_swap_pressure)
+          ? swap_pressure_policy(total_kb, avail_kb, swap_total_kb, swap_free_kb, hidden_for,
+                                 is_mac, live_procs, swap_basis_kb, window.limited)
+          : SwapPressurePolicy{};
   const IdleExitPolicy iep = idle_exit_policy(uptime_ns, hidden_for, live_procs, is_mac, total_kb);
-  const int orig_budget = shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
+  const int orig_budget =
+      shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex, swap_basis_kb);
+  if (log_on(Log::kTimeline)) {
+    static std::atomic<unsigned> pressure_samples{0};
+    if (pressure_samples.fetch_add(1, std::memory_order_relaxed) < 300) {
+      logf("timeline: memory ns=%lld uptime_ns=%lld host_total_kb=%ld host_avail_kb=%ld "
+           "guest_total_kb=%ld guest_avail_kb=%ld swap_total_kb=%ld swap_free_kb=%ld "
+           "orig_budget=%d swap_budget=%d idle_budget=%d live_procs=%d early_appex=%d "
+           "cgroup_known=%u cgroup_limited=%u window_total_kb=%llu window_available_kb=%llu",
+           (long long)now, (long long)uptime_ns, host_total_kb, host_avail_kb, total_kb, avail_kb,
+           swap_total_kb, swap_free_kb, orig_budget, sp.swap_budget, iep.budget, live_procs, early_appex,
+           static_cast<unsigned>(window.known), static_cast<unsigned>(window.limited),
+           static_cast<unsigned long long>(window.total_bytes / 1024),
+           static_cast<unsigned long long>(window.available_bytes / 1024));
+    }
+  }
   const int swap_tier0_cap =
       (sp.shed_idle_daemons && early_appex > sp.early_appex_limit)
           ? std::clamp(early_appex - sp.early_appex_limit - orig_budget, 0, sp.swap_budget)
@@ -2963,6 +3033,15 @@ void shed_under_pressure() {
     return false;
   };
 
+  auto trace_shed = [](int32_t pid, pid_t host, const char* reason, int tier) {
+    static std::atomic<unsigned> events{0};
+    if (!log_on(Log::kTimeline) || events.fetch_add(1, std::memory_order_relaxed) >= 4096) return;
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    logf("timeline: jetsam ns=%lld pid=%d host=%d reason=%s tier=%d",
+         (long long)ns, pid, host, reason, tier);
+  };
+
   // 1a. Shed excess stale suspended helper .apps (WidgetRenderer_*, *ViewService, *UIService,
   // StickerPickerService, *Angel, etc.) independently so they never consume user-app LRU slots.
   auto shed_suspended_lru = [&](Victim* list, int count, int keep, bool helper) {
@@ -2983,6 +3062,7 @@ void shed_under_pressure() {
       ++swap_killed;
       record_killed(list[i].pid);
       history.shed(list[i].path, now);
+      trace_shed(list[i].pid, list[i].host, helper ? "suspended_helper" : "suspended_app", -1);
       logf("ikernel: jetsam: pid %d (%s, host %d) shed suspended %sapp at memory level %d "
            "(available %ld of %ld kB, swap %ld of %ld kB)",
            list[i].pid, list[i].path, list[i].host, helper ? "helper " : "", memorystatus_level(),
@@ -3047,6 +3127,7 @@ void shed_under_pressure() {
       record_killed(victims[i].pid);
       history.shed(victims[i].path, now);
       if (respawn_guarded) idle_history.reaped(victims[i].path, now);
+      trace_shed(victims[i].pid, victims[i].host, charge_swap ? "swap" : "pressure", tier);
       logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB)%s",
            victims[i].pid, victims[i].path, victims[i].host, memorystatus_level(), avail_kb, total_kb,
            tier == 2 ? ", at work" : "");
@@ -3072,6 +3153,7 @@ void shed_under_pressure() {
       ++idle_killed;
       idle_history.reaped(idle_cands[i].path, now);
       history.shed(idle_cands[i].path, now);
+      trace_shed(idle_cands[i].pid, idle_cands[i].host, "idle_exit", idle_cands[i].tier);
       logf("ikernel: jetsam: pid %d (%s, host %d) idle-exit after %lld s %s",
            idle_cands[i].pid, idle_cands[i].path, idle_cands[i].host,
            static_cast<long long>((now - idle_cands[i].stamp_ns) / 1000000000LL),

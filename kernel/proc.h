@@ -398,7 +398,7 @@ int oom_score_adj(const char* path, bool suspended);
 // Maximum processes to shed this tick given host memory and the live count of
 // restartable widget, poster and wallpaper extensions. Zero leaves them alone.
 int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
-                int early_appex);
+                int early_appex, long host_total_kb = 0);
 // Policy derived from host ZRAM/swap pressure and panel background duration:
 // keeps memory footprint bounded before OEM reclaimers (e.g. HyperOS mimd) push core
 // processes (gpu-host, backboardd, SpringBoard) into swap.
@@ -413,7 +413,8 @@ struct SwapPressurePolicy {
 };
 SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_total_kb,
                                         long swap_free_kb, int64_t hidden_for_ns, bool is_mac,
-                                        int live_procs = 0);
+                                        int live_procs = 0, long host_total_kb = 0,
+                                        bool cgroup_limited = false);
 // True when a process is a user-facing .app suspended in the background via pid_suspend long
 // enough to be safely jetsam'd (never foreground/active apps, never /System/Library/*, never
 // PosterBoard/InputUI/Spotlight/SpringBoard/Carousel, and never non-user UI helper .apps).
