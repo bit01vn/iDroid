@@ -28,6 +28,7 @@ fi
 patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-experimental.patch"
 multi_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-multi.patch"
 async_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-async.patch"
+map_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-map-invalidation.patch"
 store_source="$root/tools/linux_x86/shared_tb/store.c"
 store_header="$root/tools/linux_x86/shared_tb/store.h"
 workspace_root="${IDROID_QEMU_BUILD_ROOT:-$root/build/host-kernel-tools}"
@@ -63,6 +64,8 @@ patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$multi_
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$multi_patch_file"
 patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$async_patch_file"
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$async_patch_file"
+patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$map_patch_file"
+patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$map_patch_file"
 cp "$root/tools/linux_x86/shared_tb/async_writer.c" "$workspace/source/accel/tcg/idroid-async-writer.c"
 cp "$root/tools/linux_x86/shared_tb/async_writer.h" "$workspace/source/accel/tcg/async_writer.h"
 cp "$store_source" "$workspace/source/accel/tcg/idroid-shared-store.c"
@@ -72,6 +75,7 @@ base_tree=$(git -C "$repository" rev-parse "$base^{tree}")
 patch_sha=$(sha256sum "$patch_file" | cut -d ' ' -f 1)
 multi_patch_sha=$(sha256sum "$multi_patch_file" | cut -d ' ' -f 1)
 async_patch_sha=$(sha256sum "$async_patch_file" | cut -d ' ' -f 1)
+map_patch_sha=$(sha256sum "$map_patch_file" | cut -d ' ' -f 1)
 async_source_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.c" | cut -d ' ' -f 1)
 async_header_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.h" | cut -d ' ' -f 1)
 store_sha=$(sha256sum "$store_source" | cut -d ' ' -f 1)
@@ -85,6 +89,8 @@ patch_2=qemu-10.2-shared-tb-multi.patch
 patch_2_sha256=$multi_patch_sha
 patch_3=qemu-10.2-shared-tb-async.patch
 patch_3_sha256=$async_patch_sha
+patch_4=qemu-10.2-shared-tb-map-invalidation.patch
+patch_4_sha256=$map_patch_sha
 async_source_sha256=$async_source_sha
 async_header_sha256=$async_header_sha
 store_source_sha256=$store_sha

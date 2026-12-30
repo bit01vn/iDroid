@@ -1,5 +1,45 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 5: remap identity and guest-base compatibility
+
+A real-QEMU regression reproduced stale normalization identities after
+MAP_FIXED replacement, file/anonymous transitions and mremap. This bug predates
+the async writer. A fourth follow-on patch now invalidates positive and negative
+mapping caches under QEMU's mmap lock at mmap/munmap/mremap/mprotect and SysV
+shared-memory changes. Normalization uses the host mapping address through
+g2h, while anonymous keys retain the guest PC. Invalidation is conservative and
+can cause additional /proc map scans after mapping changes; its performance
+cost has not been measured. No scan is added to every TB hit.
+
+Testing the same warm store with different guest_base values then exposed an
+actual cache-hit SIGSEGV. Generated address arithmetic embeds that base, so
+the prekey now includes it separately and uses tag IDPRE003. Incompatible
+base/tag records miss safely; same-base warm hits remain. Existing cache
+files are not rewritten or migrated. The record-size/container format is
+unchanged; the larger key reduces available payload space slightly.
+
+Root independently passed all eight real-QEMU async tests, both builder
+preparation tests and the existing precache fixture against the final binary.
+The remap test checks actual identities and outputs for A→B→anonymous→A,
+mremap, fork and nonzero guest base, sharing one async store between bases.
+Root also freshly prepared all four patches and compared the relevant QEMU
+integration sources byte-for-byte with the tested isolated build tree.
+
+Final candidate SHA256:
+`6b1df09633351e140d0871e6b5a4c610d1c512348ef04ed6910d5484155fa886`.
+Fourth patch SHA256:
+`7100eef59eb762489b375d6ead1ed7537157527112e512db57a77aa3a15b6d59`.
+Disposable evidence is under `/tmp/idroid-map-final3` (root-final-manifest.txt
+and root-precache-regression.json); the binary remains in the isolated
+`/tmp/idroid-qemu-async-build3` tree. Rebuild from the committed builder rather
+than relying on these temporary paths.
+
+This fixes the two reproduced failures; exhaustive fork interleavings,
+file-generation identity/inode reuse and complete CPU-model compatibility
+remain experimental limitations. Full iPadOS boot, cold-launch/watchdog and
+animation A/B acceptance remain open. No actual guest/session runtime was
+changed, and async remains OFF by default.
+
 ## Async writer phase 4: session-owned daemon lifecycle
 
 Luna implemented an isolated session helper and explicit `--shared-tb-async`

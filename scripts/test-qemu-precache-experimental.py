@@ -75,7 +75,7 @@ def main():
                 if not header:
                     raise RuntimeError('pretranslation record not found')
                 n, key_len = struct.unpack_from('II', header)
-                if n and key_len >= 48 and header[16:24] == b'IDPRE002':
+                if n and key_len >= 48 and header[16:24] == b'IDPRE003':
                     pc = struct.unpack_from('Q', header, 16 + 40)[0]
                     if pc == start:
                         f.seek(pos + 16 + key_len)

@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Refresh mapping identities after lifecycle changes and isolate guest-base keys.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -4,6 +4,7 @@
+ #include "host/cpuinfo.h"
+ #include "exec/page-protection.h"
+ #include "user/page-protection.h"
++#include "user/guest-host.h"
+ #include "exec/idroid-shared-tb.h"
+ #include "tcg/tcg.h"
+ #include "store.h"
+@@ -23,6 +24,7 @@
+ static unsigned char idroid_binary_hash[32];
+ static bool idroid_async_requested;
+ static int idroid_async_fd = -1;
++static uint64_t idroid_map_trace_pc;
+ static bool idroid_shared_tb_multi;
+ static const char *idroid_shared_tb_dir;
+ extern char *exec_path;
+@@ -118,6 +120,17 @@
+     return false;
+ }
+ 
++/* Caller holds QEMU's mmap lock: invalidate before any mapping mutation. */
++void idroid_map_cache_invalidate(void)
++{
++    if (!idroid_shared_tb_multi) return;
++    pthread_mutex_lock(&idroid_map_cache_lock);
++    idroid_map_cache_count = 0;
++    memset(idroid_anon_pages, 0, sizeof idroid_anon_pages);
++    idroid_anon_cursor = 0;
++    pthread_mutex_unlock(&idroid_map_cache_lock);
++}
++
+ /* Normalize guest PC to (image_id, image_offset) using cached /proc/self/maps. */
+ static struct IdroidImageKey idroid_normalize_pc(uint64_t pc)
+ {
+@@ -201,6 +214,8 @@
+         /* A requested but unavailable writer is still async mode. */
+         idroid_shared_store_path = getenv("IDROID_QEMU_ASYNC_CORE_STORE");
+     }
++    const char *map_pc = getenv("IDROID_QEMU_MAP_TRACE_PC");
++    if (map_pc) idroid_map_trace_pc = strtoull(map_pc, NULL, 0);
+     const char *trace = getenv("IDROID_QEMU_SHARED_TB_TRACE");
+     idroid_shared_trace = trace && !strcmp(trace, "1");
+     const char *pre = getenv("IDROID_QEMU_PRECACHE");
+@@ -457,7 +472,7 @@
+ }
+ struct IdroidPreKey {
+     unsigned char tag[8], binary[32];
+-    uint64_t pc, cs, exe_base;
++    uint64_t pc, cs, exe_base, guest_base;
+     uint32_t flags, cflags, host_features, page_flags;
+     unsigned char guest[256];
+ };
+@@ -475,11 +490,17 @@
+     if (!idroid_identity_ok || (idroid_store.fd < 0 &&
+         (!idroid_async_requested || idroid_async_fd < 0))) return false;
+     memset(key, 0, sizeof *key);
+-    memcpy(key->tag, "IDPRE002", 8); memcpy(key->binary, idroid_binary_hash, 32);
++    memcpy(key->tag, "IDPRE003", 8); memcpy(key->binary, idroid_binary_hash, 32);
++    /* Generated host code embeds guest_base; never reuse across bases. */
++    key->guest_base = guest_base;
+     key->pc = state.pc; key->cs = state.cs_base; key->flags = state.flags;
+     if (idroid_shared_tb_multi) {
+-        struct IdroidImageKey norm = idroid_normalize_pc(state.pc);
+-        if (state.cflags & CF_PCREL) {
++        struct IdroidImageKey norm = idroid_normalize_pc((uintptr_t)g2h_untagged(state.pc));
++        if (idroid_map_trace_pc && state.pc == idroid_map_trace_pc) {
++            fprintf(stderr, "idroid-map pid=%ld pc=%" PRIx64 " image=%" PRIu64 " offset=%" PRIu64 "\n",
++                    (long)getpid(), state.pc, norm.image_id, norm.image_offset);
++        }
++        if ((state.cflags & CF_PCREL) && norm.image_id) {
+             key->pc = norm.image_offset;
+         }
+         if (norm.image_id) {
+--- a/include/exec/idroid-shared-tb.h
++++ b/include/exec/idroid-shared-tb.h
+@@ -10,6 +10,7 @@
+ bool idroid_external_contains(const void *ptr);
+ extern const char *idroid_shared_store_path;
+ void idroid_shared_tb_flush(void);
++void idroid_map_cache_invalidate(void);
+ void idroid_async_fork_start(void);
+ void idroid_async_fork_end(bool child);
+ bool idroid_preload_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
+--- a/linux-user/mmap.c
++++ b/linux-user/mmap.c
+@@ -17,6 +17,7 @@
+  *  along with this program; if not, see <http://www.gnu.org/licenses/>.
+  */
+ #include "qemu/osdep.h"
++#include "exec/idroid-shared-tb.h"
+ #include <sys/shm.h>
+ #include "trace.h"
+ #include "exec/log.h"
+@@ -205,6 +206,7 @@
+     nranges = 0;
+ 
+     mmap_lock();
++    idroid_map_cache_invalidate();
+ 
+     if (host_last - host_start < host_page_size) {
+         /* Single host page contains all guest pages: sum the prot. */
+@@ -999,6 +1001,7 @@
+     }
+ 
+     mmap_lock();
++    idroid_map_cache_invalidate();
+ 
+     ret = target_mmap__locked(start, len, target_prot, flags,
+                               page_flags, fd, offset);
+@@ -1093,6 +1096,7 @@
+     }
+ 
+     mmap_lock();
++    idroid_map_cache_invalidate();
+     ret = mmap_reserve_or_unmap(start, len);
+     if (likely(ret == 0)) {
+         page_set_flags(start, start + len - 1, 0, PAGE_VALID);
+@@ -1122,6 +1126,7 @@
+     }
+ 
+     mmap_lock();
++    idroid_map_cache_invalidate();
+ 
+     if (flags & MREMAP_FIXED) {
+         host_addr = mremap(g2h_untagged(old_addr), old_size, new_size,
+@@ -1375,6 +1380,7 @@
+     }
+ 
+     WITH_MMAP_LOCK_GUARD() {
++        idroid_map_cache_invalidate();
+         bool mapped = false;
+         void *want, *test;
+         abi_ulong last;
+@@ -1480,6 +1486,7 @@
+     /* shmdt pointers are always untagged */
+ 
+     WITH_MMAP_LOCK_GUARD() {
++        idroid_map_cache_invalidate();
+         abi_ulong last = shm_region_find(shmaddr);
+         if (last == 0) {
+             return -TARGET_EINVAL;

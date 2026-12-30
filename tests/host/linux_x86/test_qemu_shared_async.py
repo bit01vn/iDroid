@@ -26,7 +26,7 @@ class AsyncQemuTest(unittest.TestCase):
         cls.root = Path(cls.tmp.name)
         cls.daemon = cls.root / 'writer'
         subprocess.run([str(ROOT / 'scripts/build-shared-tb-writer.sh'), str(cls.daemon)], check=True)
-        for name, source in [('fork', 'translated_async_fork_fixture.c'), ('smc', 'translated_shared_tb_fixture.c')]:
+        for name, source in [('fork', 'translated_async_fork_fixture.c'), ('smc', 'translated_shared_tb_fixture.c'), ('map', 'translated_async_map_fixture.c')]:
             subprocess.run(['aarch64-linux-gnu-gcc', '-D_GNU_SOURCE', '-O2', '-static', '-pthread',
                             str(ROOT / 'tests/host/linux_x86' / source), '-o', str(cls.root / name)], check=True)
         subprocess.run(['aarch64-linux-gnu-gcc', '-nostdlib', '-static',
@@ -92,6 +92,38 @@ class AsyncQemuTest(unittest.TestCase):
         if trace:
             self.assertNotRegex(log.read_text(), r'\b(?:pwrite64|ftruncate)\(')
         return result
+
+    def test_mapping_identity_tracks_remaps_with_guest_base(self):
+        self.start_writer()
+        for base in ([], ['-B', '0x2000000000']):
+            env = self.environment()
+            env['IDROID_QEMU_MAP_TRACE_PC'] = '0x1000000000'
+            process = subprocess.Popen([QEMU, *base, str(self.root / 'map')], env=env,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       text=True, start_new_session=True)
+            try:
+                stdout, stderr = process.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate(timeout=5)
+                raise
+            self.assertEqual(process.returncode, 0, stderr[-3000:])
+            ids = re.search(r'MAP_IDS (\d+) (\d+)', stdout)
+            self.assertIsNotNone(ids, stdout)
+            images = {1: int(ids[1]), 2: int(ids[2]), 3: 0}
+            self.assertNotEqual(images[1], images[2])
+            stages, observed = {}, set()
+            for line in stderr.splitlines():
+                stage = re.search(r'MAP_STAGE pid=(\d+) expected=(\d+)', line)
+                if stage:
+                    stages[stage[1]] = int(stage[2])
+                trace = re.search(r'idroid-map pid=(\d+) pc=\S+ image=(\d+)', line)
+                if trace:
+                    self.assertIn(trace[1], stages, line)
+                    expected = stages[trace[1]]
+                    self.assertEqual(int(trace[2]), images[expected], line)
+                    observed.add(expected)
+            self.assertEqual(observed, {1, 2, 3}, stderr[-3000:])
 
     def test_probe_and_fork_threads_signals_and_smc(self):
         result = subprocess.run([QEMU, '-idroid-async-tb-probe'], capture_output=True, text=True, timeout=5)
