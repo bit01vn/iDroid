@@ -107,6 +107,43 @@ class ObserveTest(unittest.TestCase):
         self.assertIsNone(result['a'])
         self.assertEqual(t.swipes, [])
 
+    def test_timeout_saves_bounded_last_unmatched_frame_scores_and_config(self):
+        clock = Clock()
+        frames = [frame(i, 'yellow', stamp=1000 + i) for i in range(1, 4)]
+        raw = frames[-1][1]
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            result = observer.observe(Transport(frames), self.refs, (100, 100), output,
+                                      900, .25, .1, swipe=True,
+                                      retry_swipe_seconds=3.0, stable_scene_seconds=1.0,
+                                      clock=clock, sleep=clock.sleep,
+                                      reference_sha256=['hash-a', 'hash-b'])
+            diagnostic = result['last_unmatched']
+            self.assertEqual((output / 'last-unmatched.jpg').read_bytes(), raw)
+            self.assertEqual(diagnostic['target'], 'a')
+            self.assertIsNone(diagnostic['classified_scene'])
+            self.assertEqual(diagnostic['revision'], 3)
+            self.assertEqual(len(diagnostic['distances']), 2)
+            self.assertEqual(result['config']['reference_sha256'], ['hash-a', 'hash-b'])
+            self.assertEqual(result['config']['interval_s'], .1)
+            self.assertEqual(result['config']['retry_swipe_seconds'], 3.0)
+            self.assertEqual(result['config']['stable_scene_seconds'], 1.0)
+            saved = __import__('json').loads((output / 'observation.json').read_text())
+            self.assertEqual(saved['last_unmatched'], diagnostic)
+            config = __import__('json').loads((output / 'config.json').read_text())
+            self.assertEqual(config['reference_sha256'], ['hash-a', 'hash-b'])
+
+    def test_timeout_without_unmatched_frame_does_not_write_diagnostic_image(self):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            result = observer.observe(Transport([frame(1, 'red')] * 10), self.refs,
+                                      (100, 100), output, 900, .25, .1,
+                                      clock=clock, sleep=clock.sleep)
+            self.assertEqual(result['outcome'], 'timeout')
+            self.assertNotIn('last_unmatched', result)
+            self.assertFalse((output / 'last-unmatched.jpg').exists())
+
     def test_reconnect_or_error_stops_without_input(self):
         for second in (frame(2, 'red', gen=2, stamp=1001), OSError('unavailable')):
             with self.subTest(second=second):

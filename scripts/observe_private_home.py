@@ -21,6 +21,11 @@ REGIONS = ((.54, .35, .84, .55), (.15, .59, .84, .79), (.03, .93, .96, .985))
 GESTURE = {'x0': .82, 'y0': .585, 'x1': .18, 'y1': .585, 'duration': .6}
 
 
+def sha256_files(paths):
+    """Return SHA256 digests for the reference files in their given order."""
+    return [hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in paths]
+
+
 def features(image):
     image = image.convert('RGB')
     w, h = image.size
@@ -84,22 +89,31 @@ def observe(transport, refs, dimensions, output, start_ns, timeout_s, interval_s
             swipe=False, threshold=20.0, margin=6.0, retry_swipe_seconds=0.0,
             stable_scene_seconds=0.0,
             clock=time.monotonic_ns,
-            sleep=time.sleep):
+            sleep=time.sleep, reference_sha256=None):
     result = {'start_ns': start_ns, 'observer_start_ns': clock(), 'outcome': 'timeout',
               'a': None, 'b': None, 'swipe': None, 'swipe_attempts': [],
               'polls': 0, 'duplicate_polls': 0,
               'poll_errors': 0, 'browser_presentation_ns': None,
               'confirmation_mode': 'stable_scene' if stable_scene_seconds else 'distinct_frames',
               'stable_scene_seconds': stable_scene_seconds,
+              'config': {'reference_sha256': reference_sha256,
+                         'dimensions': list(dimensions), 'regions': REGIONS,
+                         'threshold': threshold, 'margin': margin,
+                         'interval_s': interval_s, 'timeout_s': timeout_s,
+                         'swipe': swipe, 'retry_swipe_seconds': retry_swipe_seconds,
+                         'stable_scene_seconds': stable_scene_seconds},
               'notes': ('Readiness is bounded by the first and confirmed matching server frame publication times; '
                         'polling can miss earlier frames. This is not browser presentation. Swipe HTTP success '
                         'records delivery only, not Home response. Template matches require human validation.')}
+    (output / 'config.json').write_text(json.dumps(result['config'], indent=2) + '\n')
     deadline = result['observer_start_ns'] + int(timeout_s * 1e9)
     epoch = None
     last_rev = 0
     last_stamp = 0
     pending = []
     target = 0
+    last_unmatched = None
+    last_unmatched_raw = None
 
     def dispatch_swipe():
         attempt = {'dispatch_ns': clock(), 'completed_ns': None, 'success': False,
@@ -142,6 +156,16 @@ def observe(transport, refs, dimensions, output, start_ns, timeout_s, interval_s
                     if image.size != dimensions:
                         raise ValueError('frame dimensions changed')
                     scene, distances = classify(image, refs, threshold, margin)
+                if scene != target:
+                    last_unmatched = {
+                        'target': 'a' if target == 0 else 'b',
+                        'classified_scene': None if scene is None else ('a' if scene == 0 else 'b'),
+                        'stream': stream, 'generation': gen, 'revision': rev,
+                        'published_ns': stamp, 'observed_ns': now,
+                        'distances': [float(value) for value in distances],
+                        'image': 'last-unmatched.jpg',
+                    }
+                    last_unmatched_raw = raw
                 if (target == 1 and stamp <= result['swipe_attempts'][-1]['dispatch_ns'] and
                         not (stable_scene_seconds > 0 and scene == 0)):
                     sleep(interval_s)
@@ -191,6 +215,9 @@ def observe(transport, refs, dimensions, output, start_ns, timeout_s, interval_s
             sleep(interval_s)
     finally:
         result['observer_end_ns'] = clock()
+        if result['outcome'] == 'timeout' and last_unmatched is not None:
+            (output / 'last-unmatched.jpg').write_bytes(last_unmatched_raw)
+            result['last_unmatched'] = last_unmatched
         (output / 'observation.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
 
@@ -237,7 +264,8 @@ def main():
         'stable_scene_seconds': args.stable_scene_seconds}, indent=2) + '\n')
     result = observe(HttpTransport(args.url), refs, dimensions, args.output, args.start_ns,
                      args.timeout_s, args.interval_s, args.swipe, args.threshold, args.margin,
-                     args.retry_swipe_seconds, args.stable_scene_seconds)
+                     args.retry_swipe_seconds, args.stable_scene_seconds,
+                     reference_sha256=hashes)
     print(json.dumps(result, indent=2))
     return 0 if result['outcome'] in ('a_confirmed', 'b_confirmed') else 1
 
