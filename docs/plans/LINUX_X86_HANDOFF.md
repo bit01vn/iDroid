@@ -1,5 +1,56 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 32: repeated Settings launch and interaction passed
+
+Fresh cold repeat `/tmp/id128r-rc4wu5kt/async` used the identical patch-13
+candidate and 128/64 MiB policy. Settings tap was submitted near 217 seconds
+after collector launch, close to the first 128 MiB pilot. Its 20-second image
+was black; the 30-second image visibly rendered General. This makes two
+successful Settings cold launches in two isolated 128/64 pilots, versus the
+failed 64 MiB launches. This is encouraging evidence, not randomized causal
+proof or native-performance acceptance. General scrolling visibly moved the
+content, and the Battery page rendered after a subsequent tap. No settings
+switches were changed. Battery history still showed a spinner.
+
+| Full-private diagnostic | Whole-scope CPU, ~180 s | Settings | 120 s stream soak |
+| --- | ---: | --- | --- |
+| 64 MiB repeat, phase 30 | 1,751.05 CPU s | watchdog | pass |
+| 128/64 pilot, phase 31 | 1,859.31 CPU s | General visible between 30–45 s | pass |
+| 128/64 cold repeat | 1,689.37 CPU s | General visible between 20–30 s | pass |
+
+CPU variation is substantial; no claim that increasing the cache reduces
+whole-boot CPU follows. Repeat first connection/frame: 21.86/55.98 seconds.
+Stop/collector exits zero, no observed SIGSEGV or rejected indirect target,
+memory.max/OOM deltas zero; writer stored 22,019 with zero rejected/errors.
+Metrics stayed 2,109,868 bytes for 342 samples. Scope became inactive and both
+test ports (31880/31242) were free after cleanup. Source firmware stayed behind
+the runner's read-only mounts and only disposable overlays received writes.
+
+The General swipe's 10-second observation contained 76 unique panel
+publications: inter-publication median/p95/max 17.14/161.99/985.40 ms; JPEG
+encode p95 7.08 ms, encoder queue p95 0.10 ms. This window includes idle or
+unrelated frames and is NOT input-to-glass or browser presentation timing.
+Evidence and exact scope: `cold/general-swipe-panel-window.json`. The visible
+scroll checks support delivered gestures, not smooth continuous animation.
+
+Remaining gates / next work:
+
+1. Keep async, private fallback and larger-cache policy OFF in normal runtime.
+   Run interleaved repeated 64/128 trials with fixed interaction timing and
+   isolate writer-on/off from the broader shared-cache policy before promotion.
+2. Fix the translator/kernel descriptor-ownership contract with explicit
+   lifecycle tests. Spawn cleanup still loses child cache handles; private
+   fallback limits the penalty but does not restore child publication/import.
+   A 1 GiB file cap is a ceiling, not a growth target; do not fill/preallocate
+   it merely to make the reported cache size larger.
+3. Investigate widget GPU failures separately with the matched host/library
+   pair. Phase-31 logs still show ASTC4x4LDR conversion refusal and a
+   `primitive_color_fragment` pipeline refusal, plus widget watchdog restarts.
+   Their coexistence does not prove the ASTC refusal caused the pipeline error.
+4. Real-browser pointer/idle-reconnect acceptance and input-to-glass animation
+   measurement remain open. API gestures, publication metrics and these short
+   soaks do not satisfy native smoothness, full UI endurance, or a P3 gate.
+
 ## Async writer phase 31: 128/64 MiB pilot opened Settings; repeat required
 
 Protected trial `/tmp/id128-3yah1ujt/async` used `--tb-mib 128`, background
