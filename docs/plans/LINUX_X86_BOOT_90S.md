@@ -46,6 +46,23 @@ Tách riêng migration, resume, Android và WSL.
   bounded guest-stack diagnostic; chưa có runtime optimization.
 - `perf` không chạy được: `perf_event_paranoid` là 4 và không có event khả dụng
   kể cả khi chạy elevated. Không đổi sysctl. Mục tiêu ≤90 s chưa đạt.
+- T03, T05 và T07 dùng registry iPad cũ `pad-12`; T08 xác nhận nguồn vẫn giữ
+  `pad-12`, còn DeviceTree là SHA256
+  `0138a7c96e591a897d7a6e388cef1a69f8aea178a996c4f29578c20b5d7a5d90`.
+  Bản fwprep hiện tại tạo `pad-13` từ DeviceTree đó và bỏ chuỗi
+  `ext-display-subsystem`. Validator hỗ trợ refresh opt-in chỉ trong merged
+  overlay từ commit `ea475c98`; bằng chứng stamp/hash và source trước/sau nằm
+  trong `registry-refresh.json`. Nguồn giữ nguyên hash.
+- T09 candidate ở `/tmp/b90.registry-candidate.eIhtYw/run`, dùng refresh
+  registry và xóa cache MobileGestalt cùng lúc:
+  first frame cold/warm 20,863/19,831 s; Home A xác nhận 97,551/89,879 s;
+  Home B readiness upper bound 111,237/103,498 s. Cả hai pha xác nhận B,
+  soak và start/stop/collector đều thành công, không có poll error. Chỉ một A
+  warm nằm dưới 90 s; đây chưa phải nghiệm thu và không tách được ảnh hưởng
+  refresh registry khỏi cache MobileGestalt. Soak không chứng minh browser
+  presentation hay phản hồi vuốt chính xác. Source stamp/hash vẫn `pad-12`
+  và khớp trước/sau candidate; kết quả overlay là `pad-13`, registry SHA256
+  `7257eed6745330a4ae87ab7778bd0d6f12c0b862df86564b0e9252c88e40ed95`.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
   `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`, `9c139fdc`.
