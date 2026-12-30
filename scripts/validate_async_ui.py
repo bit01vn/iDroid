@@ -200,7 +200,7 @@ def record_frame_observation(result, status, observed_ns):
 
 
 def bounded_artifacts(state, destination, limit=16 * 1024 * 1024):
-    destination.mkdir(mode=0o700)
+    destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     for source in state.glob('*.log'):
         if not source.is_file() or source.is_symlink():
             continue
@@ -717,6 +717,10 @@ def inner(args):
                IDROID_SESSION_HELPER=str(args.helper), IDROID_SESSION_GPU_HOST=str(args.gpu_host),
                IDROID_SESSION_GPU_BUNDLE=str(args.gpu_bundle), IDROID_SESSION_TB_WRITER=str(wrapper),
                IDROID_PANEL_NATIVE_ENCODER=str(args.panel_encoder))
+    if getattr(args, 'async_fallback_mode', None) is not None:
+        env['IDROID_QEMU_PRIVATE_FALLBACK_CHAIN'] = str(args.async_fallback_mode)
+    if getattr(args, 'async_fd_ownership', False):
+        env['IDROID_QEMU_FD_OWNERSHIP'] = '1'
     results = []
     for name in ('cold', 'warm')[:args.boots]:
         available_ports(args.panel_port, args.web_port)
@@ -756,6 +760,10 @@ def main():
     parser.add_argument('--cache-mib', type=int, default=1024)
     parser.add_argument('--surface-mib', type=int, default=128)
     parser.add_argument('--tb-mib', type=int, default=64)
+    parser.add_argument('--async-fallback-mode', type=int, choices=(0, 1, 2), default=None,
+                        help='opt-in IDROID_QEMU_PRIVATE_FALLBACK_CHAIN for async mode')
+    parser.add_argument('--async-fd-ownership', action='store_true',
+                        help='opt-in IDROID_QEMU_FD_OWNERSHIP=1 for async mode')
     parser.add_argument('--inside-namespace', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not (1 <= args.boot_seconds <= 600 and 1 <= args.soak_seconds <= 300 and
