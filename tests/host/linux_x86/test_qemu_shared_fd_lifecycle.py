@@ -51,13 +51,14 @@ class FdLifecycleTest(unittest.TestCase):
                 finally:
                     self.fixture.tearDown()
 
-    @unittest.skipUnless(os.environ.get('IDROID_TEST_PRIVATE_FALLBACK_CHAIN') == '1',
+    @unittest.skipUnless(os.environ.get('IDROID_TEST_PRIVATE_FALLBACK_CHAIN') in ('1', '2'),
                          'set IDROID_TEST_PRIVATE_FALLBACK_CHAIN for chaining experiment')
     def test_private_fallback_preserves_warm_code_and_descriptor_reuse(self):
         self.fixture.setUp()
         try:
             self.fixture.start_writer()
-            for iteration, enabled in enumerate(('0', '1', '1')):
+            selected = os.environ['IDROID_TEST_PRIVATE_FALLBACK_CHAIN']
+            for iteration, enabled in enumerate(('0', selected, selected)):
                 if iteration == 2:
                     store = self.fixture.path / 'shared_core.tb'
                     previous, stable = -1, 0
@@ -83,10 +84,26 @@ class FdLifecycleTest(unittest.TestCase):
                     links = re.findall(r'private_links=(\d+)', result.stderr)
                     self.assertTrue(links, result.stderr[-3000:])
                     self.assertGreater(max(map(int, links)), 0)
+                    if enabled == '2':
+                        hits = re.findall(r'private_indirect_samples=(\d+)', result.stderr)
+                        rejected = re.findall(r'private_indirect_rejected=(\d+)', result.stderr)
+                        self.assertGreater(max(map(int, hits)), 0)
+                        self.assertEqual(max(map(int, rejected)), 0)
                     if iteration == 2:
                         hits = re.findall(r'prehit=(\d+)', result.stderr)
                         self.assertGreater(max(map(int, hits)), 0,
                                            'warm imported code must execute before private fallback')
+            env = self.fixture.environment()
+            env.update(IDROID_QEMU_PRIVATE_FALLBACK_CHAIN=selected,
+                       IDROID_QEMU_SHARED_TB_PROFILE='1', IDROID_QEMU_SHARED_TB_TRACE='')
+            shifted = subprocess.run([support.QEMU, '-B', '0x2000000000',
+                                      str(self.binary), 'range-work'], env=env,
+                                     capture_output=True, text=True, timeout=30)
+            self.assertEqual(shifted.returncode, 0, shifted.stderr[-3000:])
+            self.assertEqual(shifted.stdout.strip(), 'FD_LIFECYCLE_OK')
+            self.assertIn('kind=private-fallback', shifted.stderr)
+            hits = re.findall(r'prehit=(\d+)', shifted.stderr)
+            self.assertEqual(max(map(int, hits)), 0, 'different guest base must not import old records')
         finally:
             self.fixture.tearDown()
 

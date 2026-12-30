@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -14,6 +15,26 @@ __attribute__((noinline)) static uint64_t work(unsigned count)
     for (unsigned i = 0; i < count; ++i)
         __asm__ volatile("add %0, %0, #1" : "+r"(result));
     return result;
+}
+
+static int check_private_remap(void)
+{
+    uint32_t *code = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (code == MAP_FAILED) return 1;
+    code[0] = 0x528000a0u; /* mov w0, #5 */
+    code[1] = 0xd65f03c0u; /* ret */
+    __builtin___clear_cache((char *)code, (char *)code + 8);
+    if (mprotect(code, 4096, PROT_READ | PROT_EXEC) || ((int (*)(void))code)() != 5) return 2;
+    if (mprotect(code, 4096, PROT_READ | PROT_WRITE)) return 3;
+    code[0] = 0x528000e0u; /* mov w0, #7 */
+    __builtin___clear_cache((char *)code, (char *)code + 8);
+    if (mprotect(code, 4096, PROT_READ | PROT_EXEC) || ((int (*)(void))code)() != 7) return 4;
+    void *next = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (next == MAP_FAILED) return 5;
+    void *moved = mremap(code, 4096, 4096, MREMAP_MAYMOVE | MREMAP_FIXED, next);
+    if (moved == MAP_FAILED || ((int (*)(void))moved)() != 7) return 6;
+    return munmap(moved, 4096) != 0;
 }
 
 int main(int argc, char **argv)
@@ -44,6 +65,11 @@ int main(int argc, char **argv)
         if (fds[i] < 0) return 7;
     }
     if (exercise && function(20000000) != 20000000) return 15;
+    if (exercise) {
+        for (unsigned i = 0; i < 4096; ++i)
+            if (function(i & 255) != (i & 255)) return 16;
+        if (check_private_remap()) return 17;
+    }
     pid_t child = fork();
     if (child < 0) return 8;
     if (!child) {

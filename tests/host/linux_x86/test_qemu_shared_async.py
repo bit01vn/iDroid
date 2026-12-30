@@ -69,8 +69,9 @@ class AsyncQemuTest(unittest.TestCase):
                    IDROID_QEMU_ASYNC_CORE_STORE=str(self.path / 'shared_core.tb'),
                    IDROID_QEMU_SHARED_TB_MULTI='1', IDROID_QEMU_SHARED_TB_DIR=str(self.path),
                    IDROID_QEMU_PORTABLE_TB='1', IDROID_QEMU_PRECACHE='1', IDROID_QEMU_SHARED_TB_TRACE='1')
-        if os.environ.get('IDROID_TEST_PRIVATE_FALLBACK_CHAIN') == '1':
-            env['IDROID_QEMU_PRIVATE_FALLBACK_CHAIN'] = '1'
+        fallback = os.environ.get('IDROID_TEST_PRIVATE_FALLBACK_CHAIN')
+        if fallback in ('1', '2'):
+            env['IDROID_QEMU_PRIVATE_FALLBACK_CHAIN'] = fallback
         return env
 
     def run_fixture(self, name, expected, trace=False, overrides=None, pass_fds=(), stderr_devnull=False):

@@ -1,5 +1,52 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 27: direct fallback guest result; full-private gate passed
+
+The mode-1 guest (`/tmp/idfb-58nwsf47/async`) completed Home plus 120-second
+same-stream observation and clean stop/collector exits. No SIGSEGV appeared;
+memory.max/OOM deltas were zero; writer received/stored 22,014, rejected/errors
+zero. First connection/frame: 22.86/61.02 seconds, versus 23.88/73.16 for the
+routed-profile control. Approximately 180-second whole-scope CPU fell from
+2,112.8 to 1,876.0 CPU seconds (~11.2%). This is one sequential diagnostic
+before/after, not repeated randomized A/B or isolated writer causality. Home
+observation timing is manual. Settings still ended in watchdog, and paging
+was not conclusively verified in this run. No native-smoothness claim follows.
+
+Separate patch 11 extends the experimental option with mode 2. Only AFTER
+the irreversible cache-loss latch, it restores ordinary private user-mode
+PC policy and indirect lookup. The existing live-cache portable policy is
+unchanged. Helper lookup still uses curr_cflags; an explicit target guard
+rejects every external/imported or no-goto/PC-relative TB before indirect
+entry. Private code is never published; mode-2 pre-latch keys use IDPRE007
+(mode 1 IDPRE006, default IDPRE005). The corrected private NULL-exit semantics
+from patch 10 remain required. This is not global chaining of shared code.
+
+Indirect telemetry is sampled once per 1,024 successful target checks using
+a thread-local tick; summaries report private_indirect_samples, not exact
+hit totals. Fork resets ticks/counters. No per-execution atomic increment is
+needed on the normal successful profiling path. The target fence remains
+active regardless of profiling. All options remain default OFF.
+
+Host validation: 17 mode-2 translated gates passed; the strengthened FD fixture
+also passed SMC, fixed remap of RX code, indirect-call computation, warm import
+before loss, private links afterward, nonzero guest_base rejecting old records,
+and descriptor reuse/fork. Mode 1 passed all 17; default passed 16 plus the
+intentional opt-in skip; synthetic ikernel passed; five repetitions of FD
+range/loop/dup/fork passed on the final mode-2 source. Full series applies
+at fuzz=0 from `/tmp/idroid-private-full-prepare/qemu-shared-run.f6WDP3/source`.
+
+A separate original 2M indirect-call fixture, profiling OFF, measured CPU
+seconds in order 0/1/2/2/1/0: 0.200/0.098/0.084/0.075/0.090/0.205.
+These are narrow synthetic results under host test load, not UI latency.
+Evidence: `/tmp/idroid-full-private-bench-enunm1zl`. Earlier per-call telemetry
+biased the diagnostic call benchmark, so no speed claim uses those timings.
+
+A fresh mode-2 firmware diagnostic now runs at `/tmp/idff-n4as39lj/async`,
+with the same protected source/disk, GPU pair, 64 MiB TCG, 16 GiB/16-core
+bounds and finite deadlines. Candidate SHA256:
+`1d6fae9e455dc8baadbb4085cf674e84de0692979b203f5ac1854e246a0ef805`.
+Guest acceptance remains pending; normal runtime async/options are OFF.
+
 ## Async writer phase 26: safe private fallback after descriptor loss (opt-in)
 
 Routed-FD profiling (`/tmp/idpf-vxq0_0v0/async`) exposed 312 processes in
