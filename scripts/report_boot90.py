@@ -70,10 +70,16 @@ def phase_row(run: Path, phase: str) -> dict:
         b_ns = _stamp(bc.get("published_ns"), "B confirmed timestamp")
         b_upper = _stamp(b.get("readiness_upper_bound_ns", b_ns), "B upper timestamp")
         identity = (ac.get("stream"), ac.get("generation"))
-        if (not identity[0] or not isinstance(identity[1], int) or
+        if (not identity[0] or not isinstance(identity[1], int) or isinstance(identity[1], bool) or
+                identity[1] < 0 or
                 identity != (bc.get("stream"), bc.get("generation")) or
                 identity != (home.get("stream_id"), home.get("connection_generation"))):
             raise ValueError("A/B stream or generation changed")
+        if (isinstance(bc.get("generation"), bool) or
+                isinstance(home.get("connection_generation"), bool)):
+            raise ValueError("A/B stream or generation changed")
+        if home.get("outcome") != "b_confirmed":
+            raise ValueError("home_verification does not confirm B")
         revisions = (ac.get("revision"), bc.get("revision"))
         if any(isinstance(v, bool) or not isinstance(v, int) for v in revisions) or revisions[1] <= revisions[0]:
             raise ValueError("revision did not increase from A to B")
@@ -82,6 +88,22 @@ def phase_row(run: Path, phase: str) -> dict:
             raise ValueError("Home timestamp outside run bounds")
         if not (a_first <= a_ns <= b_ns <= b_upper):
             raise ValueError("Home timestamps are not increasing")
+        if _stamp(home.get("b_confirmed_published_ns"), "home verification B timestamp") != b_ns:
+            raise ValueError("home verification B timestamp does not match observation")
+
+        soak_fields = ("soak_started_ns", "soak_ends_at_ns", "soak_ended_ns")
+        present = [key in result for key in soak_fields]
+        legacy_soak = not any(present)
+        if any(present) and not all(present):
+            raise ValueError("post-B soak timing is incomplete")
+        if not legacy_soak:
+            soak_start, soak_scheduled_end, soak_end = (
+                _stamp(result.get(key), key) for key in soak_fields)
+            if (soak_start < b_upper or soak_scheduled_end < soak_start or
+                    soak_end < soak_scheduled_end):
+                raise ValueError("post-B soak did not run after B for its scheduled duration")
+            if any(stamp > end for stamp in (soak_start, soak_scheduled_end, soak_end)):
+                raise ValueError("post-B soak timestamp outside run bounds")
 
         frame_poll_s = result.get("first_frame_s")
         frame_poll = t0 + round(frame_poll_s * 1e9) if isinstance(frame_poll_s, (int, float)) and not isinstance(frame_poll_s, bool) else None
@@ -105,10 +127,14 @@ def phase_row(run: Path, phase: str) -> dict:
                    frame_to_A=seconds(a_ns, t0) - frame_encode_s if frame_encode_s is not None else "",
                    A_to_B=seconds(b_ns, t0) - seconds(a_ns, t0))
         row["valid"] = "yes"
+        reasons = []
+        if legacy_soak:
+            reasons.append("legacy run: post-B soak timing unavailable")
         if a_ns - t0 > LIMIT_NS:
-            row["reason"] = "A_confirmed exceeds 90 s"
+            reasons.append("A_confirmed exceeds 90 s")
         elif b_ns - t0 > LIMIT_NS:
-            row["reason"] = "B_confirmed exceeds 90 s"
+            reasons.append("B_confirmed exceeds 90 s")
+        row["reason"] = "; ".join(reasons)
     except (OSError, ValueError, TypeError, AttributeError) as error:
         row["reason"] = str(error)
     return row
