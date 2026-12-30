@@ -208,6 +208,103 @@ class CollectorTest(unittest.TestCase):
             self.assertEqual(summary["frames"]["home_verified"]["unknown"],
                              "visual verification was not supplied to collector")
 
+    def test_boot_metrics_default_off_and_single_static_frame(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            out_off = root / "off.jsonl"
+            args_off = collector.parser().parse_args([
+                "--state-dir", str(root), "--out", str(out_off), "--run-id", "off",
+                "--panel-url", "http://unused", "--arm", "private",
+                "--launch-monotonic-ns", "1000", "--duration-s", ".12", "--interval-s", ".05",
+            ])
+            self.assertFalse(args_off.boot_metrics)
+            frame = {"frame": 1, "monotonic_ns": 2_000_000_000, "encode_ms": 2}
+            payload = {"stream_id": "s1", "connection_generation": 1, "connected": True,
+                       "frames": 1, "recent_frames": [frame]}
+            with patch.object(collector, "fetch_metrics", return_value=payload), \
+                 patch.object(collector, "self_cgroup_snapshot", return_value={"status": "unknown"}):
+                summary_off = collector.collect(args_off)
+            self.assertNotIn("boot_milestones", summary_off)
+
+            out_on = root / "on.jsonl"
+            args_on = collector.parser().parse_args([
+                "--state-dir", str(root), "--out", str(out_on), "--run-id", "on",
+                "--panel-url", "http://unused", "--arm", "private",
+                "--launch-monotonic-ns", "1000", "--duration-s", ".12", "--interval-s", ".05",
+                "--boot-metrics",
+            ])
+            self.assertTrue(args_on.boot_metrics)
+            with patch.object(collector, "fetch_metrics", return_value=payload), \
+                 patch.object(collector, "self_cgroup_snapshot", return_value={"status": "unknown"}):
+                summary_on = collector.collect(args_on)
+            milestones = summary_on["boot_milestones"]
+            self.assertEqual(milestones["t0_ns"], 1000)
+            self.assertEqual(milestones["frame_1"]["status"], "observed")
+            self.assertEqual(milestones["frame_1"]["monotonic_ns"], 2_000_000_000)
+            self.assertEqual(milestones["frame_1"]["source"], "panel_metrics")
+            self.assertFalse(milestones["frame_1"]["sampled"])
+            self.assertEqual(milestones["frame_2"]["status"], "unknown")
+            self.assertEqual(milestones["first_connected"]["status"], "observed")
+            self.assertTrue(milestones["first_connected"]["sampled"])
+            self.assertEqual(milestones["first_connected"]["resolution_s"], 0.05)
+
+    def test_boot_metrics_reconnect_tracks_first_two_fresh_frames(self):
+        tracker = collector.FrameTracker(1_000)
+        f1 = {"frame": 1, "monotonic_ns": 2_000, "encode_ms": 1}
+        f2 = {"frame": 1, "monotonic_ns": 5_000, "encode_ms": 1}
+        tracker.observe({"stream_id": "s1", "connection_generation": 1, "recent_frames": [f1]}, 2_500)
+        tracker.observe({"stream_id": "s1", "connection_generation": 2, "recent_frames": [f2]}, 5_500)
+        with tempfile.TemporaryDirectory() as temp:
+            milestones = collector.build_boot_milestones(
+                t0_ns=1_000, state_dir=Path(temp), session={}, tracker=tracker,
+                first_connected_window=None, interval_s=0.5,
+            )
+        self.assertEqual(milestones["frame_1"]["monotonic_ns"], 2_000)
+        self.assertEqual(milestones["frame_2"]["monotonic_ns"], 5_000)
+
+    def test_inherited_warm_counters_use_phase_delta_not_raw(self):
+        first = {"status": "observed", "path": "/slice/warm", "cpu_usage_usec": 500_000,
+                 "cpu_throttled_usec": 100, "cpu_nr_throttled": 2,
+                 "read_bytes": 10_000, "write_bytes": 20_000,
+                 "memory_events": {"oom": 0, "oom_kill": 0}}
+        last = {"status": "observed", "path": "/slice/warm", "cpu_usage_usec": 650_000,
+                "cpu_throttled_usec": 125, "cpu_nr_throttled": 3,
+                "read_bytes": 12_500, "write_bytes": 21_000,
+                "memory_events": {"oom": 0, "oom_kill": 0}}
+        delta = collector.cgroup_window_delta(first, last)
+        self.assertEqual(delta["counters"]["cpu_usage_usec"], 150_000)
+        self.assertEqual(delta["counters"]["read_bytes"], 2_500)
+        self.assertEqual(delta["counters"]["write_bytes"], 1_000)
+
+    def test_missing_events_marked_unknown_and_gpu_cpu_not_treated_as_submit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            (state / "gpu-host.log").write_text(
+                "gpu-host: the CPU placement: the P set is 12 of the 12 CPUs\n"
+                "reims-vgpu: passes over 60.0 s: 0 passes, GPU 0.0 ms\n"
+            )
+            (state / "ikernel.log").write_text(
+                "timeline: memory ns=5000 uptime_ns=0\n"
+                "timeline: spawn_backboardd pid=12 ns=6000\n"
+            )
+            milestones = collector.build_boot_milestones(
+                t0_ns=1_000, state_dir=state, session={},
+                tracker=collector.FrameTracker(1_000),
+                first_connected_window=None, interval_s=1.0,
+            )
+            self.assertEqual(milestones["first_gpu_submit"]["status"], "unknown")
+            self.assertEqual(milestones["spawn_backboardd"]["status"], "observed")
+            self.assertEqual(milestones["spawn_backboardd"]["monotonic_ns"], 6000)
+            self.assertEqual(milestones["spawn_backboardd"]["source"], "ikernel_log")
+            for missing in ("session_start", "exec_launchd", "exit_backboardd",
+                            "spawn_SpringBoard", "exit_SpringBoard", "first_connected",
+                            "frame_1", "frame_2", "home_a", "input", "home_b_response"):
+                self.assertEqual(milestones[missing]["status"], "unknown", missing)
+
+    def test_boot_target_boundary_classification(self):
+        self.assertEqual(collector.classify_boot_target(29.99), "pass")
+        self.assertEqual(collector.classify_boot_target(30.01), "fail")
+
 
 if __name__ == "__main__":
     unittest.main()

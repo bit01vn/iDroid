@@ -223,6 +223,7 @@ class FrameTracker:
         self.unsequenced_frames = 0
         self.sequence_gaps = 0
         self.first_frame_ns = None
+        self.second_frame_ns = None
         self.first_observed_ns = None
         self.intervals_ms = []
         self.recv_ms = []
@@ -256,7 +257,12 @@ class FrameTracker:
                 self.old_frames += 1
                 continue
             self.fresh_frames += 1
-            self.first_frame_ns = stamp if self.first_frame_ns is None else min(self.first_frame_ns, stamp)
+            if self.first_frame_ns is None or stamp < self.first_frame_ns:
+                if self.first_frame_ns is not None and (self.second_frame_ns is None or self.first_frame_ns < self.second_frame_ns):
+                    self.second_frame_ns = self.first_frame_ns
+                self.first_frame_ns = stamp
+            elif stamp > self.first_frame_ns and (self.second_frame_ns is None or stamp < self.second_frame_ns):
+                self.second_frame_ns = stamp
             self.first_observed_ns = observed_ns if self.first_observed_ns is None else min(self.first_observed_ns, observed_ns)
             epoch = (stream, generation)
             if self.last_sequence is not None and epoch == self.last_epoch:
@@ -353,7 +359,130 @@ def fetch_metrics(url: str, timeout: float) -> dict:
     return result
 
 
-def collect(args, stop_event: threading.Event | None = None) -> dict:
+def _milestone_observed(monotonic_ns: int, t0_ns: int, source: str, *,
+                        sampled: bool = False, resolution_s: float | None = None) -> dict:
+    entry = {
+        "status": "observed",
+        "monotonic_ns": monotonic_ns,
+        "relative_s": (monotonic_ns - t0_ns) / 1e9,
+        "source": source,
+        "sampled": sampled,
+    }
+    if sampled and resolution_s is not None:
+        entry["resolution_s"] = resolution_s
+    return entry
+
+
+def _milestone_unknown(reason: str) -> dict:
+    return {"status": "unknown", "reason": reason}
+
+
+def classify_boot_target(relative_s: float, target_s: float = 30.0) -> str:
+    """Classify a relative boot duration against the target threshold."""
+    return "pass" if relative_s <= target_s else "fail"
+
+
+def _parse_log_ns(text: str, pattern: str) -> int | None:
+    match = re.search(pattern, text)
+    return int(match.group(1)) if match else None
+
+
+def build_boot_milestones(
+    *,
+    t0_ns: int,
+    state_dir: Path,
+    session: dict,
+    tracker: FrameTracker,
+    first_connected_window: tuple[int, int] | None,
+    interval_s: float,
+    observer: dict | None = None,
+) -> dict:
+    """Build boot_milestones from session metadata, logs, panel metrics, and observer."""
+    milestones: dict = {"t0_ns": t0_ns}
+
+    session_start_ns = session.get("session_start_ns", session.get("session_start_command_ns"))
+    if isinstance(session_start_ns, int):
+        milestones["session_start"] = _milestone_observed(session_start_ns, t0_ns, "session")
+    else:
+        milestones["session_start"] = _milestone_unknown(
+            "session_start timestamp not present in session.json" if session else "session.json unavailable"
+        )
+
+    ikernel_log = state_dir / "ikernel.log"
+    try:
+        ikernel_text = ikernel_log.read_text(errors="replace")
+    except OSError:
+        ikernel_text = None
+
+    log_events = (
+        ("exec_launchd", r"\bexec_launchd\b[^\n]*\bns=(\d+)"),
+        ("spawn_backboardd", r"\bspawn_backboardd\b[^\n]*\bns=(\d+)"),
+        ("exit_backboardd", r"\bexit_backboardd\b[^\n]*\bns=(\d+)"),
+        ("spawn_SpringBoard", r"\bspawn_SpringBoard\b[^\n]*\bns=(\d+)"),
+        ("exit_SpringBoard", r"\bexit_SpringBoard\b[^\n]*\bns=(\d+)"),
+    )
+    for name, pattern in log_events:
+        if ikernel_text is None:
+            milestones[name] = _milestone_unknown("ikernel.log unavailable")
+        else:
+            ts = _parse_log_ns(ikernel_text, pattern)
+            milestones[name] = (
+                _milestone_observed(ts, t0_ns, "ikernel_log")
+                if ts is not None
+                else _milestone_unknown(f"{name} not found in ikernel.log")
+            )
+
+    if first_connected_window is not None:
+        milestones["first_connected"] = _milestone_observed(
+            first_connected_window[1], t0_ns, "panel_metrics",
+            sampled=True, resolution_s=interval_s,
+        )
+    else:
+        milestones["first_connected"] = _milestone_unknown("connected was never observed")
+
+    gpu_submit_ns = None
+    gpu_submit_source = None
+    gpu_host_log = state_dir / "gpu-host.log"
+    try:
+        gpu_text = gpu_host_log.read_text(errors="replace")
+    except OSError:
+        gpu_text = None
+    if gpu_text is not None:
+        gpu_submit_ns = _parse_log_ns(gpu_text, r"\b(?:first_gpu_submit|gpu_submit)\b[^\n]*\bns=(\d+)")
+        if gpu_submit_ns is not None:
+            gpu_submit_source = "gpu_host_log"
+    if gpu_submit_ns is None and ikernel_text is not None:
+        gpu_submit_ns = _parse_log_ns(ikernel_text, r"\b(?:first_gpu_submit|gpu_submit)\b[^\n]*\bns=(\d+)")
+        if gpu_submit_ns is not None:
+            gpu_submit_source = "ikernel_log"
+    if gpu_submit_ns is not None and gpu_submit_source is not None:
+        milestones["first_gpu_submit"] = _milestone_observed(gpu_submit_ns, t0_ns, gpu_submit_source)
+    else:
+        milestones["first_gpu_submit"] = _milestone_unknown("no GPU submit timestamp in gpu-host.log or ikernel.log")
+
+    milestones["frame_1"] = (
+        _milestone_observed(tracker.first_frame_ns, t0_ns, "panel_metrics")
+        if tracker.first_frame_ns is not None
+        else _milestone_unknown("frame_1 not observed")
+    )
+    milestones["frame_2"] = (
+        _milestone_observed(tracker.second_frame_ns, t0_ns, "panel_metrics")
+        if tracker.second_frame_ns is not None
+        else _milestone_unknown("frame_2 not observed")
+    )
+
+    obs = observer or {}
+    for name in ("home_a", "input", "home_b_response"):
+        ts = obs.get(name)
+        if isinstance(ts, int):
+            milestones[name] = _milestone_observed(ts, t0_ns, "observer")
+        else:
+            milestones[name] = _milestone_unknown("observer event not supplied to collector")
+
+    return milestones
+
+
+def collect(args, stop_event: threading.Event | None = None, boot_metrics: bool | None = None) -> dict:
     stop_event = stop_event or threading.Event()
     state_dir, output = Path(args.state_dir), Path(args.out)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -425,7 +554,8 @@ def collect(args, stop_event: threading.Event | None = None) -> dict:
             sink.write(encoded)
             sink.flush()
             sample_count += 1
-            stop_event.wait(max(0, args.interval_s - (time.monotonic_ns() - sample_start) / 1e9))
+            remaining = max(0.0, args.interval_s - (time.monotonic_ns() - sample_start) / 1e9)
+            stop_event.wait(remaining)
         finished = time.monotonic_ns()
         cgroup_last = self_cgroup_snapshot(cgroup_root=cgroup_root)
         if cgroup_last.get("status") == "observed":
@@ -472,6 +602,15 @@ def collect(args, stop_event: threading.Event | None = None) -> dict:
                                        "removed_or_unavailable_after_last_sample"),
               "writer": writer_summary(state_dir, last_session),
               "jsonl_path": str(output), "jsonl_max_bytes": args.max_output_bytes}
+    if boot_metrics if boot_metrics is not None else getattr(args, "boot_metrics", False):
+        result["boot_milestones"] = build_boot_milestones(
+            t0_ns=args.launch_monotonic_ns,
+            state_dir=state_dir,
+            session=last_session,
+            tracker=tracker,
+            first_connected_window=first_connected_window,
+            interval_s=args.interval_s,
+        )
     summary_path = output.with_suffix(output.suffix + ".summary.json")
     with summary_path.open("x") as sink:
         json.dump(result, sink, indent=2, sort_keys=True)
@@ -492,6 +631,8 @@ def parser():
     result.add_argument("--http-timeout-s", type=float, default=.5)
     result.add_argument("--max-output-bytes", type=int, default=MAX_JSONL)
     result.add_argument("--cgroup-root", default="/sys/fs/cgroup")
+    result.add_argument("--boot-metrics", action="store_true",
+                        help="Record boot_milestones in summary JSON")
     return result
 
 
@@ -502,7 +643,25 @@ def main(argv=None):
         parser().error("duration, interval, timeout, or output bound is outside the supported range")
     if args.launch_monotonic_ns <= 0:
         parser().error("launch monotonic timestamp must be positive")
-    stopped = threading.Event()
+    class _StopFlag:
+        def __init__(self):
+            self._stopped = False
+
+        def set(self):
+            self._stopped = True
+
+        def is_set(self):
+            return self._stopped
+
+        def wait(self, timeout):
+            end_t = time.monotonic() + max(0.0, timeout)
+            while not self._stopped:
+                rem = end_t - time.monotonic()
+                if rem <= 0:
+                    break
+                time.sleep(min(0.05, rem))
+
+    stopped = _StopFlag()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     signal.signal(signal.SIGINT, lambda *_: stopped.set())
     try:

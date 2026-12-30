@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
 import json
+import plistlib
 import socket
 from pathlib import Path
 import tempfile
@@ -11,6 +12,22 @@ from scripts import validate_async_ui as runner
 
 
 class UiRunnerTest(unittest.TestCase):
+    def test_gpu_bundle_requires_bundle_itself_and_declared_executable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parent = Path(temp)
+            bundle = parent / 'reims-graphics.bundle'
+            bundle.mkdir()
+            (bundle / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'reims-graphics'}))
+            with self.assertRaisesRegex(ValueError, 'Info.plist'):
+                runner.validate_gpu_bundle(parent)
+            with self.assertRaisesRegex(ValueError, 'CFBundleExecutable'):
+                runner.validate_gpu_bundle(bundle)
+            (bundle / 'reims-graphics').write_bytes(b'fixture')
+            self.assertEqual(runner.validate_gpu_bundle(bundle), bundle.resolve())
+            (bundle / 'Info.plist').write_bytes(b'not a property list')
+            with self.assertRaises(ValueError):
+                runner.validate_gpu_bundle(bundle)
+
     def test_cgroup_uses_stricter_ancestor_and_requires_caps(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -83,6 +100,30 @@ class UiRunnerTest(unittest.TestCase):
             self.assertIsNone(result['first_frame_s'])
             self.assertFalse(result['soak_completed'])
             self.assertIn('no observed frame', result['error'])
+
+    def test_source_frames_and_stagnation_are_scoped_to_connection(self):
+        result = {'start_ns': 100, 'frame_observations': []}
+        status = {'connected': True, 'stream_id': 'stream', 'connection_generation': 1,
+                  'frames': 1, 'recent_frames': [
+                      {'frame': 1, 'connection_generation': 1, 'monotonic_ns': 110}]}
+        runner.record_frame_observation(result, status, 120)
+        runner.record_frame_observation(result, status, 150)
+        first = result['frame_observations'][0]
+        self.assertEqual(first['source_frames']['1'], {'encode_done_ns': 110, 'observed_poll_ns': 120})
+        self.assertEqual(first['unchanged_counter_since_poll_ns'], 120)
+        self.assertEqual(first['last_poll_ns'], 150)
+        # Old history and impossible future records cannot be attributed to a reconnect.
+        status.update(connection_generation=2, recent_frames=status['recent_frames'] + [
+            {'frame': 1, 'connection_generation': 2, 'monotonic_ns': 201}])
+        runner.record_frame_observation(result, status, 200)
+        self.assertEqual(result['frame_observations'][1]['source_frames'], {})
+        status['recent_frames'].append({'frame': 1, 'connection_generation': 2, 'monotonic_ns': 190})
+        runner.record_frame_observation(result, status, 210)
+        self.assertEqual(result['frame_observations'][1]['source_frames']['1']['encode_done_ns'], 201)
+        status.update(frames=2, recent_frames=[{'frame': 2, 'connection_generation': 2, 'monotonic_ns': 220}])
+        runner.record_frame_observation(result, status, 230)
+        self.assertEqual(result['frame_observations'][1]['unchanged_counter_since_poll_ns'], 230)
+        self.assertEqual(result['frame_observations'][1]['source_frames']['2']['encode_done_ns'], 220)
 
     def test_home_marker_checks_run_phase_timestamp_and_frame(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -210,6 +251,87 @@ class UiRunnerTest(unittest.TestCase):
             (base / 'x.log').write_bytes(b'x' * 40)
             runner.bounded_artifacts(base, base / 'out', 10)
             self.assertEqual((base / 'out/x.log').stat().st_size, 10)
+
+    def test_observe_home_populates_result_and_saves_phase_outputs(self):
+        from PIL import Image
+        import io
+        import time
+
+        def make_jpg(color):
+            buf = io.BytesIO()
+            Image.new('RGB', (32, 32), color).save(buf, format='JPEG')
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            output = base / 'run-obs'
+            output.mkdir()
+            state = base / 'state'
+            state.mkdir()
+            ref_a = base / 'ref_a.jpg'
+            ref_b = base / 'ref_b.jpg'
+            ref_a.write_bytes(make_jpg((220, 20, 20)))
+            ref_b.write_bytes(make_jpg((20, 20, 220)))
+
+            class FakeTransport:
+                def __init__(self, _url):
+                    self.calls = 0
+                    self.swiped = False
+
+                def frame(self):
+                    self.calls += 1
+                    now = time.monotonic_ns()
+                    if not self.swiped:
+                        return ({'stream': 's-obs', 'generation': 2, 'revision': self.calls,
+                                 'published_ns': now}, make_jpg((220, 20, 20)))
+                    return ({'stream': 's-obs', 'generation': 2, 'revision': self.calls,
+                             'published_ns': now}, make_jpg((20, 20, 220)))
+
+                def swipe(self):
+                    self.swiped = True
+
+            args = argparse.Namespace(
+                output=output, mode='async', web_port=1, boot_seconds=5, soak_seconds=0.05,
+                log_mib=16, require_home_marker=False, observe_home=True,
+                reference_a=ref_a, reference_b=ref_b,
+            )
+
+            class FakeCollector:
+                returncode = 0
+                def poll(self): return None
+
+            with patch.object(runner, 'LogPump') as pump_cls, \
+                 patch.object(runner, 'start_collector', return_value=FakeCollector()), \
+                 patch.object(runner, 'execute_session', return_value=0), \
+                 patch.object(runner, 'LinuxSession') as sess_cls, \
+                 patch.object(runner, 'panel_status', return_value={
+                     'encoder': 'cpp', 'connected': True, 'frames': 3,
+                     'stream_id': 's-obs', 'connection_generation': 2,
+                 }), \
+                 patch.object(runner.observe_private_home, 'HttpTransport', FakeTransport), \
+                 patch.object(runner.time, 'sleep'):
+                pump_cls.return_value.overflow = False
+                sess_cls.return_value.load.return_value = {
+                    'ikernel': {'pid': 1}, 'gpu-host': {'pid': 2},
+                    'web-panel': {'pid': 3}, 'shared_tb_async_writer': {'pid': 4, 'ready': True},
+                }
+                sess_cls.return_value.alive.side_effect = [True] * 4 + [False] * 4
+                result = runner.observe_boot(args, {}, state, 'cold')
+
+            phase_dir = output / 'cold'
+            self.assertTrue((phase_dir / 'observation.json').is_file())
+            self.assertTrue((phase_dir / 'a-first.jpg').is_file())
+            self.assertTrue((phase_dir / 'a-confirmed.jpg').is_file())
+            self.assertTrue((phase_dir / 'b-first.jpg').is_file())
+            self.assertTrue((phase_dir / 'b-confirmed.jpg').is_file())
+            self.assertIsNotNone(result['home_appearance_ns'])
+            self.assertIsNotNone(result['home_response_ns'])
+            self.assertIsNotNone(result['home_verification'])
+            self.assertEqual(result['home_verification']['run_id'], 'run-obs')
+            self.assertEqual(result['home_verification']['phase'], 'cold')
+            self.assertEqual(result['home_verification']['stream'], 's-obs')
+            self.assertEqual(result['home_verification']['connection_generation'], 2)
+            self.assertGreaterEqual(result['home_response_ns'], result['home_appearance_ns'])
 
 
 @unittest.skipUnless(__import__('os').environ.get('IDROID_TEST_USERNS'), 'set IDROID_TEST_USERNS for namespace test')

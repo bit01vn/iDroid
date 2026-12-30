@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import plistlib
 import resource
 import stat
 from pathlib import Path
@@ -20,8 +21,25 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts import observe_private_home
 from scripts import validate_async_firmware as safety
 from tools.linux_x86.linux_session import LinuxSession
+
+
+def validate_gpu_bundle(path):
+    """The kernel overlays this directory on the guest bundle, not its parent."""
+    try:
+        directory = Path(path).resolve(strict=True)
+        with (directory / 'Info.plist').open('rb') as source:
+            info = plistlib.load(source)
+    except (OSError, ValueError) as exc:
+        raise ValueError('gpu bundle must point to the bundle directory containing Info.plist') from exc
+    executable = info.get('CFBundleExecutable') if isinstance(info, dict) else None
+    if (not isinstance(executable, str) or not executable or
+            Path(executable).name != executable or executable in ('.', '..') or
+            not (directory / executable).is_file()):
+        raise ValueError('gpu bundle must contain its CFBundleExecutable file')
+    return directory
 
 
 def effective_cgroup_limits(cgroup, mount):
@@ -91,9 +109,94 @@ def panel_status(port):
         bridge = metrics.get('panel', metrics)
         return {'connected': bridge.get('connected'), 'frames': bridge.get('frames'),
                 'encoder': bridge.get('encoder'), 'stream_id': bridge.get('stream_id'),
-                'connection_generation': bridge.get('connection_generation')}
+                'connection_generation': bridge.get('connection_generation'),
+                'recent_frames': bridge.get('recent_frames')}
     except (OSError, ValueError, TypeError, AttributeError):
         return None
+
+
+def run_home_observer(args, artifact, name, start_ns, deadline_s):
+    from PIL import Image
+
+    with Image.open(args.reference_a) as img_a, Image.open(args.reference_b) as img_b:
+        dimensions = img_a.size
+        refs = [observe_private_home.features(img_a), observe_private_home.features(img_b)]
+    transport = observe_private_home.HttpTransport(f'http://127.0.0.1:{args.web_port}')
+    timeout_s = max(0.1, deadline_s - time.monotonic())
+    obs = observe_private_home.observe(
+        transport, refs, dimensions, artifact, start_ns,
+        timeout_s=timeout_s, interval_s=0.5, swipe=True,
+        retry_swipe_seconds=3.0, stable_scene_seconds=1.0)
+    verification = None
+    home_appearance_ns = None
+    home_response_ns = None
+    if isinstance(obs.get('a'), dict):
+        a_first = obs['a']['first']
+        a_conf = obs['a']['confirmed']
+        home_appearance_ns = a_first['published_ns']
+        if obs.get('outcome') in ('a_confirmed', 'b_confirmed'):
+            verification = {
+                'source': 'observe_private_home',
+                'outcome': obs['outcome'],
+                'run_id': args.output.name,
+                'phase': name,
+                'stream': a_conf['stream'],
+                'stream_id': a_conf['stream'],
+                'connection_generation': a_conf['generation'],
+                'frame': a_conf['revision'],
+                'timestamp': a_conf['published_ns'],
+                'a_first_published_ns': a_first['published_ns'],
+                'a_confirmed_published_ns': a_conf['published_ns'],
+            }
+    if isinstance(obs.get('b'), dict):
+        b_conf = obs['b']['confirmed']
+        home_response_ns = obs['b'].get('readiness_upper_bound_ns', b_conf['published_ns'])
+        if verification is not None:
+            verification['b_confirmed_published_ns'] = b_conf['published_ns']
+    return obs, verification, home_appearance_ns, home_response_ns
+
+
+
+def record_frame_observation(result, status, observed_ns):
+    """Record sampled counter progress and source timestamps for the current connection."""
+    if not status or status.get('connected') is not True:
+        return
+    stream, generation, count = (status.get('stream_id'), status.get('connection_generation'),
+                                 status.get('frames'))
+    if (not isinstance(stream, str) or not stream or not isinstance(generation, int) or
+            isinstance(generation, bool) or generation < 0 or not isinstance(count, int) or
+            isinstance(count, bool) or count < 0):
+        return
+    epochs = result['frame_observations']
+    counter_reset = bool(epochs and (epochs[-1]['stream_id'], epochs[-1]['connection_generation']) ==
+                         (stream, generation) and count < epochs[-1]['max_frames'])
+    if (not epochs or (epochs[-1]['stream_id'], epochs[-1]['connection_generation']) != (stream, generation)
+            or counter_reset):
+        epochs.append({'stream_id': stream, 'connection_generation': generation,
+                       'first_poll_ns': observed_ns, 'last_poll_ns': observed_ns,
+                       'last_progress_poll_ns': observed_ns, 'max_frames': 0,
+                       'unchanged_counter_since_poll_ns': None, 'source_frames': {},
+                       'counter_reset_without_generation_change': counter_reset})
+    epoch = epochs[-1]
+    epoch['last_poll_ns'] = observed_ns
+    if count > epoch['max_frames']:
+        epoch['max_frames'] = count
+        epoch['last_progress_poll_ns'] = observed_ns
+        epoch['unchanged_counter_since_poll_ns'] = observed_ns
+    records = status.get('recent_frames')
+    if epoch['counter_reset_without_generation_change'] or not isinstance(records, list):
+        return
+    for frame in records:
+        if not isinstance(frame, dict):
+            continue
+        number, stamp = frame.get('frame'), frame.get('monotonic_ns')
+        if (isinstance(number, int) and not isinstance(number, bool) and number in (1, 2) and
+                number <= count and frame.get('connection_generation') == generation and
+                not isinstance(frame.get('connection_generation'), bool) and
+                isinstance(stamp, int) and not isinstance(stamp, bool) and
+                result['start_ns'] <= stamp <= observed_ns):
+            epoch['source_frames'].setdefault(str(number), {
+                'encode_done_ns': stamp, 'observed_poll_ns': observed_ns})
 
 
 def bounded_artifacts(state, destination, limit=16 * 1024 * 1024):
@@ -261,8 +364,12 @@ def start_collector(args, state, artifact, name, started_ns):
                '--arm', arm, '--launch-monotonic-ns', str(started_ns),
                '--duration-s', str(args.boot_seconds + args.soak_seconds + 90),
                '--interval-s', '1', '--out', str(output)]
+    if getattr(args, 'boot_metrics', False):
+        command.append('--boot-metrics')
+    collector_err = (artifact / 'collector.stderr.log').open('wb')
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, start_new_session=True)
+                               stderr=collector_err, start_new_session=True)
+    collector_err.close()
     try:
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -299,10 +406,10 @@ def read_home_marker(artifact, run_id, phase, start_ns, now_ns, observed_frames,
                 data.get('stream_id') != stream_id or data.get('connection_generation') != generation or
                 isinstance(data.get('connection_generation'), bool)):
             return None
-        picture = (artifact / image).resolve(strict=True)
-        if artifact.resolve() not in picture.parents or not picture.is_file():
+        picture = (artifact / image).resolve()
+        if picture.parent != artifact.resolve() or not picture.is_file() or picture.is_symlink() or picture.stat().st_size == 0:
             return None
-        result = {'run_id': run_id, 'phase': phase, 'verification_monotonic_ns': verified,
+        result = {'verification_monotonic_ns': verified,
                   'frame_count': frame_count, 'stream_id': stream_id,
                   'connection_generation': generation, 'image': str(picture)}
         image_revision = data.get('image_revision')
@@ -313,14 +420,144 @@ def read_home_marker(artifact, run_id, phase, start_ns, now_ns, observed_frames,
         return None
 
 
+def run_home_observer(args, artifact, name, start_ns, deadline_s):
+    from PIL import Image
+
+    with Image.open(args.reference_a) as img_a, Image.open(args.reference_b) as img_b:
+        dimensions = img_a.size
+        refs = [observe_private_home.features(img_a), observe_private_home.features(img_b)]
+    transport = observe_private_home.HttpTransport(f'http://127.0.0.1:{args.web_port}')
+    timeout_s = max(0.1, deadline_s - time.monotonic())
+    obs = observe_private_home.observe(
+        transport, refs, dimensions, artifact, start_ns,
+        timeout_s=timeout_s, interval_s=0.5, swipe=True,
+        retry_swipe_seconds=3.0, stable_scene_seconds=1.0)
+    verification = None
+    home_appearance_ns = None
+    home_response_ns = None
+    if isinstance(obs.get('a'), dict):
+        a_first = obs['a']['first']
+        a_conf = obs['a']['confirmed']
+        home_appearance_ns = a_first['published_ns']
+        if obs.get('outcome') in ('a_confirmed', 'b_confirmed'):
+            verification = {
+                'source': 'observe_private_home',
+                'outcome': obs['outcome'],
+                'run_id': args.output.name,
+                'phase': name,
+                'stream': a_conf['stream'],
+                'stream_id': a_conf['stream'],
+                'connection_generation': a_conf['generation'],
+                'frame': a_conf['revision'],
+                'timestamp': a_conf['published_ns'],
+                'a_first_published_ns': a_first['published_ns'],
+                'a_confirmed_published_ns': a_conf['published_ns'],
+            }
+    if isinstance(obs.get('b'), dict):
+        b_conf = obs['b']['confirmed']
+        home_response_ns = obs['b'].get('readiness_upper_bound_ns', b_conf['published_ns'])
+        if verification is not None:
+            verification['b_confirmed_published_ns'] = b_conf['published_ns']
+    return obs, verification, home_appearance_ns, home_response_ns
+
+
+def run_home_observer(args, artifact, name, start_ns, deadline_s):
+    from PIL import Image
+
+    with Image.open(args.reference_a) as img_a, Image.open(args.reference_b) as img_b:
+        dimensions = img_a.size
+        refs = [observe_private_home.features(img_a), observe_private_home.features(img_b)]
+    transport = observe_private_home.HttpTransport(f'http://127.0.0.1:{args.web_port}')
+    timeout_s = max(0.1, deadline_s - time.monotonic())
+    obs = observe_private_home.observe(
+        transport, refs, dimensions, artifact, start_ns,
+        timeout_s=timeout_s, interval_s=0.5, swipe=True,
+        retry_swipe_seconds=3.0, stable_scene_seconds=1.0)
+    verification = None
+    home_appearance_ns = None
+    home_response_ns = None
+    if isinstance(obs.get('a'), dict):
+        a_first = obs['a']['first']
+        a_conf = obs['a']['confirmed']
+        home_appearance_ns = a_first['published_ns']
+        if obs.get('outcome') in ('a_confirmed', 'b_confirmed'):
+            verification = {
+                'source': 'observe_private_home',
+                'outcome': obs['outcome'],
+                'run_id': args.output.name,
+                'phase': name,
+                'stream': a_conf['stream'],
+                'stream_id': a_conf['stream'],
+                'connection_generation': a_conf['generation'],
+                'frame': a_conf['revision'],
+                'timestamp': a_conf['published_ns'],
+                'a_first_published_ns': a_first['published_ns'],
+                'a_confirmed_published_ns': a_conf['published_ns'],
+            }
+    if isinstance(obs.get('b'), dict):
+        b_conf = obs['b']['confirmed']
+        home_response_ns = obs['b'].get('readiness_upper_bound_ns', b_conf['published_ns'])
+        if verification is not None:
+            verification['b_confirmed_published_ns'] = b_conf['published_ns']
+    return obs, verification, home_appearance_ns, home_response_ns
+
+
+def run_home_observer(args, artifact, name, start_ns, deadline_s):
+    from PIL import Image
+
+    with Image.open(args.reference_a) as img_a, Image.open(args.reference_b) as img_b:
+        dimensions = img_a.size
+        refs = [observe_private_home.features(img_a), observe_private_home.features(img_b)]
+    transport = observe_private_home.HttpTransport(f'http://127.0.0.1:{args.web_port}')
+    timeout_s = max(0.1, deadline_s - time.monotonic())
+    obs = observe_private_home.observe(
+        transport, refs, dimensions, artifact, start_ns,
+        timeout_s=timeout_s, interval_s=0.5, swipe=True,
+        retry_swipe_seconds=3.0, stable_scene_seconds=1.0)
+    verification = None
+    home_appearance_ns = None
+    home_response_ns = None
+    if isinstance(obs.get('a'), dict):
+        a_first = obs['a']['first']
+        a_conf = obs['a']['confirmed']
+        home_appearance_ns = a_first['published_ns']
+        if obs.get('outcome') in ('a_confirmed', 'b_confirmed'):
+            verification = {
+                'source': 'observe_private_home',
+                'outcome': obs['outcome'],
+                'run_id': args.output.name,
+                'phase': name,
+                'stream': a_conf['stream'],
+                'stream_id': a_conf['stream'],
+                'connection_generation': a_conf['generation'],
+                'frame': a_conf['revision'],
+                'timestamp': a_conf['published_ns'],
+                'a_first_published_ns': a_first['published_ns'],
+                'a_confirmed_published_ns': a_conf['published_ns'],
+            }
+    if isinstance(obs.get('b'), dict):
+        b_conf = obs['b']['confirmed']
+        home_response_ns = obs['b'].get('readiness_upper_bound_ns', b_conf['published_ns'])
+        if verification is not None:
+            verification['b_confirmed_published_ns'] = b_conf['published_ns']
+    return obs, verification, home_appearance_ns, home_response_ns
+
+
 def observe_boot(args, env, state, name):
     artifact = args.output / name
     artifact.mkdir(mode=0o700)
-    started = time.monotonic()
-    result = {'phase': name, 'start_ns': time.monotonic_ns(), 'first_connected_s': None,
+    start_ns = time.monotonic_ns()
+    started = start_ns / 1_000_000_000
+    result = {'phase': name, 'start_ns': start_ns, 'first_connected_s': None,
               'first_frame_s': None, 'max_frames': 0, 'polls': 0, 'poll_errors': 0,
               'soak_completed': False, 'home_marker_required': args.require_home_marker,
-              'home_verification': None}
+              'home_verification': None, 'home_appearance_ns': None, 'home_response_ns': None,
+              'frame_observations': [],
+              'timing_notes': {'first_connected_s': 'poll start relative to start_ns',
+                               'first_frame_s': 'poll start relative to start_ns',
+                               'source_frames': 'panel encode completion; observed at poll end',
+                               'home_verification': 'manual verification; not Home appearance or response',
+                               'unchanged_counter_since_poll_ns': 'sampled lower bound; not proof of a frozen image'}}
     session = LinuxSession(state)
     pump = LogPump(state, artifact, args.log_mib * 1024**2)
     pump.start()
@@ -329,6 +566,7 @@ def observe_boot(args, env, state, name):
     try:
         collector = start_collector(args, state, artifact, name, result['start_ns'])
         result['collector_ready_ns'] = time.monotonic_ns()
+        result['session_start_command_ns'] = time.monotonic_ns()
         rc = execute_session('start', env, args, state, artifact / 'start.log')
         result['start_exit'] = rc
         if rc:
@@ -340,6 +578,8 @@ def observe_boot(args, env, state, name):
                 raise RuntimeError('passive collector exited before session stop')
             now = time.monotonic()
             status = panel_status(args.web_port)
+            observed_ns = time.monotonic_ns()
+            record_frame_observation(result, status, observed_ns)
             result['polls'] += 1
             verified_epoch = result['home_verification']
             if verified_epoch is not None and (
@@ -368,7 +608,20 @@ def observe_boot(args, env, state, name):
                                                 status['connection_generation'])
                     if verified is not None:
                         result['home_verification'] = verified
+                        result['home_marker_observed_ns'] = time.monotonic_ns()
                         soak_end = time.monotonic() + args.soak_seconds
+                if (getattr(args, 'observe_home', False) and result.get('home_observation_outcome') is None
+                        and result['first_frame_s'] is not None and time.monotonic() <= deadline
+                        and status['connected'] is True):
+                    obs, obs_verif, app_ns, resp_ns = run_home_observer(
+                        args, artifact, name, result['start_ns'], deadline)
+                    result['home_observation_outcome'] = obs.get('outcome')
+                    if app_ns is not None:
+                        result['home_appearance_ns'] = app_ns
+                    if resp_ns is not None:
+                        result['home_response_ns'] = resp_ns
+                    if obs_verif is not None and result['home_verification'] is None:
+                        result['home_verification'] = obs_verif
             if pump.overflow:
                 raise RuntimeError(f'{name} session log limit exceeded')
             snapshot = session.load()
@@ -405,7 +658,7 @@ def observe_boot(args, env, state, name):
         except Exception as exc:
             result['cleanup_error'] = str(exc)
         if collector is not None:
-            safety.terminate(collector)
+            safety.terminate(collector, timeout=15)
             result['collector_exit'] = collector.returncode
             if collector.returncode != 0:
                 result['cleanup_error'] = f'passive collector exited {collector.returncode}'
@@ -488,6 +741,14 @@ def main():
     parser.add_argument('--boots', type=int, choices=(1, 2), default=2)
     parser.add_argument('--require-home-marker', action='store_true',
                         help='wait for phase/home-verified.json before starting soak')
+    parser.add_argument('--observe-home', action='store_true',
+                        help='run observe_private_home alongside panel polling')
+    parser.add_argument('--boot-metrics', action='store_true',
+                        help='enable source-timestamped boot milestones in collector')
+    parser.add_argument('--reference-a', type=Path,
+                        help='reference image for Home page A (used with --observe-home)')
+    parser.add_argument('--reference-b', type=Path,
+                        help='reference image for Home page B (used with --observe-home)')
     parser.add_argument('--boot-seconds', type=int, default=180)
     parser.add_argument('--soak-seconds', type=int, default=30)
     parser.add_argument('--overlay-mib', type=int, default=2048)
@@ -509,9 +770,24 @@ def main():
     args.panel_encoder = args.panel_encoder.resolve(strict=True)
     if not args.panel_encoder.is_file():
         parser.error('panel encoder must be a file')
-    args.gpu_bundle = args.gpu_bundle.resolve(strict=True)
-    if not args.gpu_bundle.is_dir():
-        parser.error('gpu bundle must be a directory')
+    if args.observe_home:
+        if not args.reference_a or not args.reference_b:
+            parser.error('--observe-home requires --reference-a and --reference-b')
+        args.reference_a = args.reference_a.resolve(strict=True)
+        args.reference_b = args.reference_b.resolve(strict=True)
+        if not args.reference_a.is_file() or not args.reference_b.is_file():
+            parser.error('--reference-a and --reference-b must be files')
+    if args.observe_home:
+        if not args.reference_a or not args.reference_b:
+            parser.error('--observe-home requires --reference-a and --reference-b')
+        args.reference_a = args.reference_a.resolve(strict=True)
+        args.reference_b = args.reference_b.resolve(strict=True)
+        if not args.reference_a.is_file() or not args.reference_b.is_file():
+            parser.error('--reference-a and --reference-b must be files')
+    try:
+        args.gpu_bundle = validate_gpu_bundle(args.gpu_bundle)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.inside_namespace:
         inner(args)
         return

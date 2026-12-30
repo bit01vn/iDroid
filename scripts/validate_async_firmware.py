@@ -17,7 +17,7 @@ import time
 REPO = Path(__file__).resolve().parents[1]
 
 
-def terminate(process):
+def terminate(process, timeout=3):
     if process.returncode is not None:
         return
     # WNOWAIT keeps the process-group leader's PID reserved until cleanup ends.
@@ -30,7 +30,7 @@ def terminate(process):
             os.killpg(process.pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             state = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
             if state is not None:
