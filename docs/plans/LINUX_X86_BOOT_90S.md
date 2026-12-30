@@ -9,22 +9,27 @@ Tách riêng migration, resume, Android và WSL.
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
 - T00, T01, T02a, T02b và phần triển khai/kiểm thử giả procfs của T04a đã xong.
-  Bộ kiểm thử tích hợp gần nhất: 67 pass, 1 skip; test báo cáo riêng: 10 pass;
-  test observer riêng: 13 pass. Kiểm thử port mới cũng pass.
-- T03 chưa có baseline hợp lệ. Lượt đầu có frame poll ở 44,94 s nhưng observer
-  không khớp A/B sau 264 poll; collector thoát 1 vì web port 19602 trùng cổng
-  audio panel (`19601 + 1`). Validator và lệnh T03 đã chuyển web sang 19603;
-  cần chạy lại lượt cold/warm. Lượt 3 gặp race khi đọc `/proc/<pid>/stat`, đã
-  xử lý ở `f7f5e078`. Lượt 4 có collector exit 0 nhưng vẫn không khớp A/B:
-  frame cuối là Home A với wallpaper và widget, trong khi ảnh tham chiếu cũ
-  có nền đen. Đang lấy ảnh tham chiếu mới, độc lập. Không dùng các lượt này
-  làm baseline; chưa có kết quả hợp lệ nào đạt ≤90 s.
+  Bộ kiểm thử tích hợp gần nhất: 72 pass, 1 skip.
+- T03 có một cold hợp lệ tại `/tmp/b90.s4Ncrk/run/cold`: frame poll 44,893 s,
+  A đầu tiên 129,388 s, A xác nhận 129,633 s, B xác nhận 142,832 s, cận trên
+  B 143,540 s. Soak sau B hoàn tất; start, stop và collector đều thoát 0.
+  Cold chưa đạt mốc 90 s và warm chưa chạy xong; chưa đủ ba cặp cold/warm.
+- Tham chiếu hiện tại ở `build/boot90/references-current/`, từ phiên riêng
+  `/tmp/b90-ref4.hraYb7/run`, có `source_read_only=true`, kích thước 720×1096,
+  stream `361e4ad5c65847f9b1af100942fc6994`, generation 12, revisions 693/756.
+  A hash `fcbde1ec993baa315a1d646f0b7eb7a3971c1a00c855921b641e577585e07b37`;
+  B hash `0e8dd7c1eaad8d7df713b0baabbe918982bb330ea8d3bd20454387b11ea11e0c`.
+  Manifest and capture provenance are local-only build artifacts.
+- Earlier T03 attempts exposed the panel-audio/web-port collision and a
+  `/proc/<pid>/stat` exit race; fixes are in `eef731ca` and `f7f5e078`.
+  The stale black-background references from the failed fourth attempt were
+  replaced by the current independently captured pair.
 - T04a chưa đo overhead khi chạy thật. Bộ lấy mẫu có test procfs giả; chưa có
   profile cold/warm để xác nhận tác động của sampler lên A/B. Chưa có thay đổi
-  tối ưu hiệu năng runtime.
+  tối ưu hiệu năng runtime; mục tiêu ≤90 s chưa đạt.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
-  `8b4d855d`.
+  `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`.
 
 ## Cách giao việc cho GPT‑6 Luna
 
@@ -86,7 +91,7 @@ bin="$HOME/.local/share/idroid-x86/runtime/bin"
 qemu="$PWD/build/host-kernel-tools/qemu-native-o3-build/qemu-aarch64"
 ik="$PWD/build/sealed-tsd-candidate/ikernel"
 bundle="$PWD/build/gpu/bundle/reims-graphics.bundle"
-refs=/tmp/idroid-timeline-o3native-v1/cold
+refs="$PWD/build/boot90/references-current"
 sha256sum "$qemu" "$ik" "$bin"/{exec-validation-helper,gpu-host,libidroid-panel-encoder.so} \
   build/host-kernel-tools/shared-tb-writer "$refs"/{a,b}-confirmed.jpg
 find "$bundle" -type f -exec sha256sum {} + | sort
