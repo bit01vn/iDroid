@@ -45,7 +45,6 @@ map_epochs_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-map-epo
 sealed_content_id_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-sealed-content-id.patch"
 private_chaining_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-private-chaining.patch"
 process_diagnostics_patch_file="$root/tools/linux_x86/patches/qemu-10.2-tcg-process-diagnostics.patch"
-private_pc_goto_tb_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-private-pc-goto-tb.patch"
 ownership_protocol="$root/kernel/substrate_fd_protocol.h"
 store_source="$root/tools/linux_x86/shared_tb/store.c"
 store_header="$root/tools/linux_x86/shared_tb/store.h"
@@ -116,8 +115,6 @@ patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$privat
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$private_chaining_patch_file"
 patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$process_diagnostics_patch_file"
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$process_diagnostics_patch_file"
-patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$private_pc_goto_tb_patch_file"
-patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$private_pc_goto_tb_patch_file"
 cp "$ownership_protocol" "$workspace/source/include/exec/idroid-fd-protocol.h"
 cp "$root/tools/linux_x86/shared_tb/async_writer.c" "$workspace/source/accel/tcg/idroid-async-writer.c"
 cp "$root/tools/linux_x86/shared_tb/async_writer.h" "$workspace/source/accel/tcg/async_writer.h"
@@ -145,7 +142,6 @@ map_epochs_patch_sha=$(sha256sum "$map_epochs_patch_file" | cut -d ' ' -f 1)
 sealed_content_id_patch_sha=$(sha256sum "$sealed_content_id_patch_file" | cut -d ' ' -f 1)
 private_chaining_patch_sha=$(sha256sum "$private_chaining_patch_file" | cut -d ' ' -f 1)
 process_diagnostics_patch_sha=$(sha256sum "$process_diagnostics_patch_file" | cut -d ' ' -f 1)
-private_pc_goto_tb_patch_sha=$(sha256sum "$private_pc_goto_tb_patch_file" | cut -d ' ' -f 1)
 ownership_protocol_sha=$(sha256sum "$ownership_protocol" | cut -d ' ' -f 1)
 async_source_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.c" | cut -d ' ' -f 1)
 async_header_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.h" | cut -d ' ' -f 1)
@@ -194,8 +190,6 @@ patch_19=qemu-10.2-shared-tb-private-chaining.patch
 patch_19_sha256=$private_chaining_patch_sha
 patch_20=qemu-10.2-tcg-process-diagnostics.patch
 patch_20_sha256=$process_diagnostics_patch_sha
-patch_21=qemu-10.2-shared-tb-private-pc-goto-tb.patch
-patch_21_sha256=$private_pc_goto_tb_patch_sha
 ownership_protocol_sha256=$ownership_protocol_sha
 async_source_sha256=$async_source_sha
 async_header_sha256=$async_header_sha
