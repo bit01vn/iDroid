@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Key shared translations by realized ARM CPU translation inputs.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -458,20 +458,22 @@
+ }
+ 
+ /* Reject optional ISA features until the full guest CPU model is keyed. */
++extern bool idroid_arm_cpu_digest(CPUState *cpu, unsigned char out[32]);
++
+ static bool idroid_guest_subset(const void *data, unsigned size)
+ {
+     if (!size || size > 256 || (size & 3)) return false;
+     for (unsigned i = 0; i < size; i += 4) {
+         uint32_t op;
+         memcpy(&op, (const unsigned char *)data + i, sizeof op);
+-        if (op == 0xd503203fu || op == 0xd4000001u) { /* yield / svc #0 */
++        if (((op & 0xffc00000u) == 0xd5000000u && (op & 0x00180000u)) || op == 0xd503203fu || op == 0xd4000001u) { /* yield / svc #0 */
+             return false;
+         }
+     }
+     return true;
+ }
+ struct IdroidPreKey {
+-    unsigned char tag[8], binary[32];
++    unsigned char tag[8], binary[32], cpu_digest[32];
+     uint64_t pc, cs, exe_base, guest_base;
+     uint32_t flags, cflags, host_features, page_flags;
+     unsigned char guest[256];
+@@ -490,7 +492,8 @@
+     if (!idroid_identity_ok || (idroid_store.fd < 0 &&
+         (!idroid_async_requested || idroid_async_fd < 0))) return false;
+     memset(key, 0, sizeof *key);
+-    memcpy(key->tag, "IDPRE003", 8); memcpy(key->binary, idroid_binary_hash, 32);
++    if (!idroid_arm_cpu_digest(current_cpu, key->cpu_digest)) return false;
++    memcpy(key->tag, "IDPRE004", 8); memcpy(key->binary, idroid_binary_hash, 32);
+     /* Generated host code embeds guest_base; never reuse across bases. */
+     key->guest_base = guest_base;
+     key->pc = state.pc; key->cs = state.cs_base; key->flags = state.flags;
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -1074,6 +1074,10 @@
+      * kvm_arm_get_host_cpu_features() function to correctly populate the
+      * field by reading the value from the KVM vCPU.
+      */
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_AARCH64)
++    unsigned char idroid_cpu_digest[32];
++    bool idroid_cpu_digest_ready;
++#endif
+     struct ARMISARegisters {
+         uint32_t mvfr0;
+         uint32_t mvfr1;
+@@ -2101,6 +2105,9 @@
+ }
+ 
+ void arm_cpu_finalize_features(ARMCPU *cpu, Error **errp);
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_AARCH64)
++void idroid_arm_cpu_digest_init(ARMCPU *cpu);
++#endif
+ 
+ /*
+  * ARM v9 security states.
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -2218,6 +2218,10 @@
+ 
+     qemu_init_vcpu(cs);
+     cpu_reset(cs);
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_AARCH64)
++    /* Model properties and ISA registers are finalized before publication. */
++    idroid_arm_cpu_digest_init(cpu);
++#endif
+ 
+     acc->parent_realize(dev, errp);
+ }
+--- a/target/arm/tcg/cpu64.c
++++ b/target/arm/tcg/cpu64.c
+@@ -29,6 +29,45 @@
+ #include "cpu-features.h"
+ #include "cpregs.h"
+ 
++/* A64 DisasContext initializes isar, env features, max_svl and DCZ/GM
++ * sizes from CPU configuration; the remaining dynamic EL, vector length,
++ * traps, PAUTH and memory modes are represented by TCGTBCPUState flags.
++ * System-register translations additionally consult cp_regs and are excluded
++ * by the cache eligibility check. This is a reviewed input list, not an
++ * exhaustive proof for future QEMU changes. */
++#ifdef CONFIG_USER_ONLY
++void idroid_arm_cpu_digest_init(ARMCPU *cpu)
++{
++    CPUARMState *env = &cpu->env;
++    const char *type = object_get_typename(OBJECT(cpu));
++    GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
++    if (!type || !sum) { if (sum) g_checksum_free(sum); return; }
++#define ADD_FIELD(x) g_checksum_update(sum, (const guchar *)&(x), sizeof(x))
++    g_checksum_update(sum, (const guchar *)type, strlen(type) + 1);
++    ADD_FIELD(env->features);
++    ADD_FIELD(cpu->isar.mvfr0); ADD_FIELD(cpu->isar.mvfr1); ADD_FIELD(cpu->isar.mvfr2);
++    ADD_FIELD(cpu->isar.dbgdidr); ADD_FIELD(cpu->isar.dbgdevid); ADD_FIELD(cpu->isar.dbgdevid1);
++    ADD_FIELD(cpu->isar.reset_pmcr_el0);
++    for (size_t i = 0; i < ARRAY_SIZE(cpu->isar.idregs); i++) ADD_FIELD(cpu->isar.idregs[i]);
++    ADD_FIELD(cpu->sve_max_vq); ADD_FIELD(cpu->sme_max_vq);
++    ADD_FIELD(cpu->dcz_blocksize); ADD_FIELD(cpu->gm_blocksize);
++#undef ADD_FIELD
++    gsize size = sizeof cpu->idroid_cpu_digest;
++    g_checksum_get_digest(sum, cpu->idroid_cpu_digest, &size);
++    g_checksum_free(sum);
++    cpu->idroid_cpu_digest_ready = size == sizeof cpu->idroid_cpu_digest;
++}
++bool idroid_arm_cpu_digest(CPUState *cs, unsigned char out[32]);
++bool idroid_arm_cpu_digest(CPUState *cs, unsigned char out[32])
++{
++    if (!cs || !object_dynamic_cast(OBJECT(cs), TYPE_ARM_CPU)) return false;
++    ARMCPU *cpu = ARM_CPU(cs);
++    if (!cpu->idroid_cpu_digest_ready) return false;
++    memcpy(out, cpu->idroid_cpu_digest, sizeof cpu->idroid_cpu_digest);
++    return true;
++}
++#endif
++
+ static void aarch64_a35_initfn(Object *obj)
+ {
+     ARMCPU *cpu = ARM_CPU(obj);

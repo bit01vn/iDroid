@@ -1,5 +1,41 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 7: realized CPU compatibility key
+
+Terra added a fifth isolated QEMU patch. IDPRE004 carries a separate CPU
+digest computed once per realized ARMCPU after feature finalization/reset.
+It serializes explicit scalar ISA registers/features, CPU object type,
+SVE/SME limits and DCZ/GM sizes; it does not hash raw structure padding or
+pointers, and translation performs only a digest copy. Dynamic translation
+state remains in the existing TB flags. SYS/SYSL/MRS/MSR instructions are
+excluded because their separate cp_regs dependencies are not serialized;
+NOP/barriers remain eligible, and the existing YIELD exclusion is preserved.
+Missing CPU identity falls back to private translation.
+
+Root independently passed the CPU isolation regression, all eight async QEMU
+tests, the synthetic ikernel smoke, both builder preparation tests and the
+existing precache fixture. One shared store safely misses between pauth off/on,
+Cortex-A57, SVE max-vq 1/2 and A64FX (different DCZ size), while repeat runs of
+each configuration retain warm hits. Diagnostic synthetic ikernel coverage
+remains useful (Terra observed 4,048 cold submissions/4,938 warm hits); this
+does not measure firmware performance. The precache diagnostic now decodes
+versioned key offsets so corruption testing reaches the intended payload.
+
+Root freshly prepared all five patches and compared the relevant integration
+and ARM CPU source files with the tested build. Candidate SHA256:
+`6b9fd68949737eb552af8e8ac446579f2286c1312a77401d8e50d1f78b613b61`.
+Disposable manifest/report: `/tmp/idroid-cpu-key-work/root-manifest.txt` and
+`root-precache.json`. The reviewed dependency set is pinned to QEMU v10.2.0
+and the admitted EL0 instruction subset; it is not a future-version or
+all-instruction compatibility proof. File-generation gating is still in
+progress. No firmware guest has been started with this candidate.
+
+Safe firmware validation preparation: a tiny temporary-file probe confirmed
+unprivileged user/mount-namespace overlayfs with userxattr works on this host.
+The planned runner will protect the source root read only and use separate
+overlay/scratch/cache paths, avoiding a roughly 10 GiB Data copy. It must not
+execute firmware until the combined CPU/file-generation candidate passes.
+
 ## Async writer phase 6: actual ikernel with a synthetic Mach-O root
 
 Luna added `integration/test_async_ikernel_smoke.py`; root independently ran
