@@ -1,5 +1,45 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 6: actual ikernel with a synthetic Mach-O root
+
+Luna added `integration/test_async_ikernel_smoke.py`; root independently ran
+it successfully against the final isolated QEMU candidate from phase 5.
+It runs the existing ARM64 ikernel with the native exec-validation helper,
+syscall user dispatch and a generated clean-room Mach-O `/bin/hello` root.
+Root, scratch, writer socket and cache are all temporary; no firmware, user
+Data, existing guest session, Internet connection or production binary is used.
+
+Cold, warm and writer-down runs each return the exact expected Darwin banner
+and successful exit. The test requires cold enqueue, warm prehits and an
+unchanged drained store during writer-down execution. An exploratory run
+observed 4,098 cold submissions, 4,986 warm prehits and 233 warm submissions
+with a 17,571,840-byte store; these are diagnostic counts, not fixed assertions
+or iPadOS performance results. Writer drain completes before the comparison
+snapshot. QEMU/helper process groups and writer shutdown have bounded cleanup.
+
+```sh
+IDROID_ASYNC_QEMU=/absolute/path/to/isolated/qemu-aarch64 \
+  python3 -m unittest tests.host.linux_x86.integration.test_async_ikernel_smoke
+```
+
+Luna's cross-review found no additional concrete fork/store-lifetime blocker:
+the init/store failure guards, lock order, child-only producer-FD close and
+guest-base key separation match the tests. This is Linux-specific fork
+handling, not a portable POSIX guarantee or exhaustive interleaving proof.
+
+Current acceptance: native store/transport sanitizer suites, 12 daemon tests,
+8 real QEMU async tests, 42 session lifecycle tests, 2 builder preparation tests,
+the precache fixture suite and the synthetic ikernel smoke pass. The broader
+raw translation suite retains its documented clone/private-file-table failures
+(details below); do not describe every project test as green.
+
+The async implementation is integrated and remains experimental/OFF by default.
+It has not been deployed into a full firmware boot. Before default guest enable,
+resolve complete CPU-model/file-generation compatibility and collect full-guest
+stability plus paired cold-launch/write-volume/watchdog measurements with an
+isolated cache and rollback path. Mapping invalidation cost and animation
+smoothness still need measurement; no native-like speedup is claimed here.
+
 ## Async writer phase 5: remap identity and guest-base compatibility
 
 A real-QEMU regression reproduced stale normalization identities after
@@ -39,6 +79,15 @@ file-generation identity/inode reuse and complete CPU-model compatibility
 remain experimental limitations. Full iPadOS boot, cold-launch/watchdog and
 animation A/B acceptance remain open. No actual guest/session runtime was
 changed, and async remains OFF by default.
+
+The broader `test-linux-x86-translation.sh` run is NOT all green: it reproduces
+the documented CLONE_VM|CLONE_VFORK, SIGCHLD shared-clone result and private-file
+table failures. Syscall routing (initial thread/new thread/fork), process_vm,
+DC ZVA, mremap alias, panel scan, table lookup, indirect dispatch and all four
+JIT cache-line variants pass. These raw-contract failures are known on the
+normal translator too; the explicit native exec-validation service is the
+supported alternative for ikernel validation, not proof those raw contracts
+work. See [the substrate investigation](linux-x86-host-kernel.md#exec-validation-investigation-raw-contracts-remain-unsupported).
 
 ## Async writer phase 4: session-owned daemon lifecycle
 
