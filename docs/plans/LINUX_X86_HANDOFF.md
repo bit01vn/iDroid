@@ -1,5 +1,36 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 31: 128/64 MiB pilot opened Settings; repeat required
+
+Protected trial `/tmp/id128-3yah1ujt/async` used `--tb-mib 128`, background
+cap 64, fallback mode 2, the same finite resources/GPU/source protections.
+QEMU SHA256: `2dee42faf8dc1cf22e7153827061b39a925a097ca00e1b6e2c11103aebbdac8d`.
+Snapshots confirmed the policy actually applied: 181 profiled processes had
+67,108,819 usable bytes, four had 134,213,587 at the early observation.
+SpringBoard (namespace PID 180) reached flush count 16 at 4,194,304 key calls,
+versus 31 at that key-call milestone for the 64 MiB pilot (PID 179). Counts
+include inherited history and all flush causes, not just capacity exhaustion.
+
+Settings opened successfully in this pilot: sample at 30 seconds after tap
+was still black; the 45-second sample visibly rendered General. Preferences
+remained alive (namespace PID 5177) and used 134,213,587 bytes. Its 2M-key
+snapshot had nine flushes versus 17 for the failed 64 MiB launch. A subsequent
+Battery tap visibly switched content between the 3- and 6-second samples.
+The battery history spinner remained; this does not verify that service or
+establish input-to-glass latency. Launch/navigation are still far from native.
+
+Home plus 120-second same-stream soak passed; stop/collector exits zero, no
+observed SIGSEGV/rejected indirect target, memory.max/OOM deltas zero. Writer
+stored 21,980, rejected/errors zero. Metrics: 343 samples, 2,105,254 bytes.
+First connection/frame 21.81/55.93 s. CPU over 180.06 seconds was 1,859.31
+CPU seconds, higher than the 64 MiB repeat (1,751.05); do not claim overall
+CPU improvement from the larger cache. Normal runtime options remain OFF.
+
+A fresh cold overlay repeat, identical candidate/settings, now runs at
+`/tmp/id128r-rc4wu5kt/async` to test whether Settings launch is repeatable.
+This is not acceptance of the async feature or a default cache-policy change.
+The three existing opt-in TCG trace diagnostic tests also passed on patch 13.
+
 ## Async writer phase 30: repeated soak passed; background-cap bug fixed
 
 `/tmp/idfc-xuuczhmt/async` completed the Home gate and 120-second same-stream
