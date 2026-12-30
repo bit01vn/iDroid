@@ -1,5 +1,13 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Private mode phase 45: diag-90s profile, -O3 -march=native QEMU, and 125 s Home A floor
+
+- **`diag-90s-v2` (`/tmp/idroid-diag-90s-v2`, `--boot-metrics`, `--observe-home`, 16 GiB / 16 cores):** FIFO fix in `c585dc23` allowed clean `boot_milestones` (`frame_1 = 43.59 s`, `frame_2 = 49.48 s`, `Home A = 128.66 s`, `Home B = 139.21 s`, `collector_exit = 0`). `/proc` sampling confirmed `SpringBoard` stayed at `nice 0` and `chronod`/`trustd`/`audiomxd`/`identityservicesd` ran at `nice 15`, while `SpringBoard` itself burned `82.83` CPU-seconds in the `45..130 s` window.
+- **`bgtb64-v1` (`--bg-tb-mib 64` + `MobileGestaltHelper` protected):** `MobileGestaltHelper` sheds `2 -> 0`, total sheds `188 -> 126`, `memory_peak_bytes = 14.37 GiB` (`memory_events.max = 0`), `Home A = 131.03 s`.
+- **`appex15-v1` (tested demoting `.appex` and `dasd`/`geod`/`sharingd` to `nice 15`):** cut `cpu_throttled_usec` to `7.48 s` (`nr_throttled = 123`), but regressed `Home A` to `149.78 s` due to XPC wait on demoted daemons; reverted in `kernel/proc.cpp` and `scripts/idroid-x86`.
+- **`o3native-v1` (QEMU built with `-O3 -march=native -mtune=native` on i5-13500):** Cold `first_frame_s = 44.87 s`, `Home A = 129.09 s`, `Home B = 148.43 s`; Warm `first_frame_s = 43.87 s`, `Home A = 125.11 s`, `Home B = 139.62 s`, `cpu_throttled_usec = 26.72 s`, `memory_events.max = 0`.
+- **Conclusion toward <= 90 s:** CPU throttling (`76.3 s -> 26.7 s`) and cgroup swap thrashing (`15,477 -> 0`) are resolved, leaving `SpringBoard`'s single-thread QEMU TCG execution (`82.83` CPU-s after Frame 1) as the primary barrier between `125 s` and `90 s`.
+
 ## Private mode phase 44: chronod nice +15 / E-core placement, Async Patch 21 trial, and web timer
 
 - **`chronod` priority (`kernel/proc.cpp`, `exec_affinity`):** demoted `/chronod` to E-cores and `nice 15` when `g_e_core_programs` and `g_qos_nice` are enabled (preserving `test_session_forwards_hybrid_core_placement_flags_to_ikernel`). `scripts/build-linux-x86.sh` passed 15/15 C++20 and 136/136 Python tests.
