@@ -52,8 +52,8 @@ def verify_cgroup():
     if len(paths) != 1:
         raise RuntimeError('unified cgroup v2 is required')
     memory, cpu = effective_cgroup_limits(paths[0], '/sys/fs/cgroup')
-    if memory > 10 * 1024**3 or cpu > 8:
-        raise RuntimeError('cgroup must limit memory to <=10 GiB and CPU to <=8 cores')
+    if memory > 16 * 1024**3 or cpu > 16:
+        raise RuntimeError('cgroup must limit memory to <=16 GiB and CPU to <=16 cores')
     return {'memory_max_bytes': memory, 'cpu_max_cores': cpu}
 
 
@@ -72,6 +72,9 @@ def available_ports(panel, web):
         for port in (panel, web):
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sockets.append(sock)
+            # A stopped HTTP session can leave TIME_WAIT sockets. Match the
+            # server's reuse policy while still rejecting a live listener.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(('127.0.0.1', port))
     finally:
         for sock in sockets:

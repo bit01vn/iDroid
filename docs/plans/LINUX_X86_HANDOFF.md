@@ -1,5 +1,35 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 16: resource-bound control, not UI acceptance
+
+The disk-staged private control completed its 180-second observation but
+failed the Home gate. Visual inspection confirmed its sole frame was the
+Apple boot logo, not Home. Panel connection was observed around 16 seconds;
+the frame publication timestamp was 68.34 seconds after launch. Cleanup
+returned zero, collector returned zero, and the dedicated scope became
+inactive with no remaining listeners.
+
+Whole-scope measurements: 1,291.79 CPU seconds, 10 GiB sampled memory peak,
+24,584 memory.max events, zero OOM kills, and 940.22 cumulative throttled
+seconds (this counter is not wall-clock delay). Widget watchdog terminations
+also occurred. This constrained private control is not valid UI/soak acceptance
+and cannot establish Async Writer performance or causality.
+
+A fresh `private16` control now uses a bounded 16 GiB / 16-core scope and a
+480-second boot deadline. Host MemAvailable before launch was about 24 GiB.
+Both future comparison arms must use these same limits; do not pool results
+with the earlier 10 GiB / 8-core cohort. The runner's maximum permitted caps
+were raised accordingly; unlimited cgroups remain rejected. All source/disk
+read-only bindings, private sparse disk, capped tmpfs/log/cache and manual
+Home gate remain in force. Shared production runtime async is still OFF.
+
+A rapid restart also exposed TIME_WAIT interference in the port preflight.
+The probe now matches the HTTP server's SO_REUSEADDR policy; a real-loopback
+regression confirms an active listener is still rejected. Runner/collector
+unit checks pass (namespace isolation is separately enabled explicitly).
+Evidence stays under `/tmp/iau-4p1xsvvg`, outside Git. Terra exhausted its
+quota; root continues integration and live checks without repeated agent calls.
+
 ## Async writer phase 15: full-boot harness prerequisites corrected
 
 The first protected private control stopped in about five seconds, before

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
 import json
+import socket
 from pathlib import Path
 import tempfile
 import unittest
@@ -31,6 +32,19 @@ class UiRunnerTest(unittest.TestCase):
         runner.validate_socket_paths(Path('/tmp/short'))
         with self.assertRaises(ValueError):
             runner.validate_socket_paths(Path('/tmp') / ('x' * 100))
+
+    def test_port_probe_rejects_live_listener(self):
+        with socket.socket() as listener, socket.socket() as spare:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            spare.bind(('127.0.0.1', 0))
+            port, other = listener.getsockname()[1], spare.getsockname()[1]
+            spare.close()
+            with self.assertRaises(OSError):
+                runner.available_ports(port, other)
+            listener.close()
+            runner.available_ports(port, other)
 
     def test_args_use_isolated_cache_only_for_async(self):
         with tempfile.TemporaryDirectory() as temp:
