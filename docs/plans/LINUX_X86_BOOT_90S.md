@@ -55,13 +55,16 @@ Tách riêng migration, resume, Android và WSL.
   trong `registry-refresh.json`. Nguồn giữ nguyên hash.
 - T09 candidate ở `/tmp/b90.registry-candidate.eIhtYw/run`, dùng refresh
   registry và xóa cache MobileGestalt cùng lúc:
-  first frame cold/warm 20,863/19,831 s; Home A xác nhận 97,551/89,879 s;
-  Home B readiness upper bound 111,237/103,498 s. Cả hai pha xác nhận B,
-  soak và start/stop/collector đều thành công, không có poll error. Chỉ một A
-  warm nằm dưới 90 s; đây chưa phải nghiệm thu và không tách được ảnh hưởng
-  refresh registry khỏi cache MobileGestalt. Soak không chứng minh browser
-  presentation hay phản hồi vuốt chính xác. Source stamp/hash vẫn `pad-12`
-  và khớp trước/sau candidate; kết quả overlay là `pad-13`, registry SHA256
+  `scripts/report_boot90.py` trên raw artifacts cho frame encode cold/warm
+  19,888/18,962 s và frame poll 20,862/19,831 s. A confirmed publication là
+  96,983/89,004 s; B confirmed publication là 110,364/103,497 s; B readiness
+  upper bound là 111,237/103,498 s. Cả hai pha xác nhận B, soak và
+  start/stop/collector đều thành công, không có poll error. Chỉ một A warm
+  nằm dưới 90 s, còn B confirmed vẫn quá 90 s; đây chưa phải nghiệm thu và
+  không tách được ảnh hưởng refresh registry khỏi cache MobileGestalt. Soak
+  không chứng minh browser presentation hay phản hồi vuốt chính xác. Source
+  stamp/hash vẫn `pad-12` và khớp trước/sau candidate; kết quả overlay là
+  `pad-13`, registry SHA256
   `7257eed6745330a4ae87ab7778bd0d6f12c0b862df86564b0e9252c88e40ed95`.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
