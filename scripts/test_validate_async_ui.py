@@ -378,6 +378,16 @@ class UiRunnerTest(unittest.TestCase):
         self.assertEqual(enabled[runner.TCG_DIAGNOSTICS_ENV], '/phase/state/tcg-diagnostics')
         self.assertEqual(set(enabled), {'PATH', runner.TCG_DIAGNOSTICS_ENV})
 
+    def test_gpu_host_any_core_flag_opts_out_of_default_p_core_pinning(self):
+        environment = runner.filtered_session_environment({
+            'PATH': '/usr/bin', runner.GPU_HOST_P_CORES_ENV: '0'})
+        default = runner.gpu_host_affinity_environment(environment, False)
+        self.assertEqual(default, {'PATH': '/usr/bin'})
+        enabled = runner.gpu_host_affinity_environment(environment, True)
+        self.assertEqual(enabled, {'PATH': '/usr/bin', runner.GPU_HOST_P_CORES_ENV: '0'})
+        # linux_session.py treats only the literal "0" as no P-core pin.
+        self.assertEqual(enabled[runner.GPU_HOST_P_CORES_ENV], '0')
+
     def test_tcg_diagnostics_aggregate_limit_and_artifact_copy_are_bounded(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

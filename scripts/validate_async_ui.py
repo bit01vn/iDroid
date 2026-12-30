@@ -375,6 +375,7 @@ class _LimitedReader:
 
 
 TCG_DIAGNOSTICS_ENV = 'IDROID_QEMU_TCG_DIAGNOSTICS'
+GPU_HOST_P_CORES_ENV = 'IDROID_GPU_HOST_P_CORES'
 
 
 def filtered_session_environment(environment):
@@ -389,6 +390,16 @@ def session_environment(environment, state, enabled):
     result.pop(TCG_DIAGNOSTICS_ENV, None)
     if enabled:
         result[TCG_DIAGNOSTICS_ENV] = str(Path(state) / 'tcg-diagnostics')
+    return result
+
+
+def gpu_host_affinity_environment(environment, any_core):
+    """Opt out of linux_session's default P-core-only gpu-host affinity."""
+    result = dict(environment)
+    result.pop(GPU_HOST_P_CORES_ENV, None)
+    if any_core:
+        # linux_session.py skips sched_setaffinity when this is exactly "0".
+        result[GPU_HOST_P_CORES_ENV] = '0'
     return result
 
 
@@ -748,7 +759,8 @@ def inner(args):
     if getattr(args, 'refresh_registry', False):
         refresh_registry_overlay(args, base / 'merged')
     stage_disk(args, image, image_info)
-    env = filtered_session_environment(os.environ)
+    env = gpu_host_affinity_environment(
+        filtered_session_environment(os.environ), getattr(args, 'gpu_host_any_core', False))
     home = base / 'overlay/home'
     home.mkdir(mode=0o700)
     tmp = base / 'overlay/tmp'
@@ -787,6 +799,7 @@ def inner(args):
         'log_limit_mib': args.log_mib, 'frame_counter_only_not_ui_acceptance': True,
         'registry_refresh': ('registry-refresh.json'
                              if getattr(args, 'refresh_registry', False) else None),
+        'gpu_host_any_core': bool(getattr(args, 'gpu_host_any_core', False)),
     }, indent=2) + '\n')
 
 
@@ -831,6 +844,8 @@ def main():
                         help='opt-in IDROID_QEMU_PRIVATE_FALLBACK_CHAIN for async mode')
     parser.add_argument('--async-fd-ownership', action='store_true',
                         help='opt-in IDROID_QEMU_FD_OWNERSHIP=1 for async mode')
+    parser.add_argument('--gpu-host-any-core', action='store_true',
+                        help='disable linux_session default P-core-only affinity for gpu-host')
     parser.add_argument('--inside-namespace', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.refresh_registry != (args.fwprep is not None):
