@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -107,11 +107,33 @@
+ /* Retained backing descriptors prevent inode reuse while a key can be reused.
+  * The cap is also limited to one eighth of RLIMIT_NOFILE to leave guest headroom.
+  */
++#ifndef F_GET_SEALS
++#define F_GET_SEALS 1034
++#endif
++#ifndef F_SEAL_SEAL
++#define F_SEAL_SEAL 0x0001
++#endif
++#ifndef F_SEAL_SHRINK
++#define F_SEAL_SHRINK 0x0002
++#endif
++#ifndef F_SEAL_GROW
++#define F_SEAL_GROW 0x0004
++#endif
++#ifndef F_SEAL_WRITE
++#define F_SEAL_WRITE 0x0008
++#endif
++#define IDROID_IMMUTABLE_SEALS \
++    (F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE)
++
+ #define IDROID_FILE_LEASE_MAX 128
+ struct IdroidFileLease {
+     dev_t device;
+     ino_t inode;
+     int fd;
++    bool content_checked;
++    bool content_valid;
++    uint64_t content_size;
++    unsigned char content_digest[32];
+ };
+ static struct IdroidFileLease idroid_file_leases[IDROID_FILE_LEASE_MAX];
+ static size_t idroid_file_lease_count;
+@@ -206,10 +228,14 @@
+ 
+ static bool idroid_file_generation_snapshot(dev_t device, ino_t inode, void *guest,
+                                             struct IdroidFileGeneration *generation,
+-                                            unsigned char guest_bytes[256])
++                                            unsigned char guest_bytes[256],
++                                            bool *content_valid_out,
++                                            unsigned char content_digest_out[32],
++                                            uint64_t *content_size_out)
+ {
+     bool found = false;
+     struct stat before, after;
++    if (content_valid_out) *content_valid_out = false;
+     pthread_mutex_lock(&idroid_map_cache_lock);
+     for (size_t i = 0; i < idroid_file_lease_count; i++) {
+         struct IdroidFileLease *lease = &idroid_file_leases[i];
+@@ -225,6 +251,56 @@
+                         after.st_ino == lease->inode && idroid_stat_generation(&after, &check) &&
+                         idroid_generation_equal(generation, &check);
+             }
++            if (found) {
++                int seals = fcntl(lease->fd, F_GET_SEALS);
++                if (seals >= 0 &&
++                    (seals & IDROID_IMMUTABLE_SEALS) == IDROID_IMMUTABLE_SEALS &&
++                    before.st_size > 0 &&
++                    (uint64_t)before.st_size <= (256ULL << 20)) {
++                    if (!lease->content_checked) {
++                        lease->content_checked = true;
++                        GChecksum *sum = g_checksum_new(G_CHECKSUM_SHA256);
++                        if (sum) {
++                            unsigned char buf[65536];
++                            uint64_t total = 0;
++                            uint64_t target = (uint64_t)before.st_size;
++                            bool read_ok = true;
++                            while (total < target) {
++                                size_t chunk = (size_t)MIN((uint64_t)sizeof(buf), target - total);
++                                ssize_t r = pread(lease->fd, buf, chunk, (off_t)total);
++                                if (r < 0) {
++                                    if (errno == EINTR) continue;
++                                    read_ok = false;
++                                    break;
++                                }
++                                if (r == 0) {
++                                    read_ok = false;
++                                    break;
++                                }
++                                g_checksum_update(sum, buf, (gssize)r);
++                                total += (uint64_t)r;
++                            }
++                            if (read_ok && total == target) {
++                                gsize length = sizeof(lease->content_digest);
++                                g_checksum_get_digest(sum, lease->content_digest, &length);
++                                if (length == sizeof(lease->content_digest)) {
++                                    lease->content_size = target;
++                                    lease->content_valid = true;
++                                }
++                            }
++                            g_checksum_free(sum);
++                        }
++                    }
++                    if (lease->content_valid &&
++                        lease->content_size == (uint64_t)before.st_size) {
++                        if (content_valid_out) *content_valid_out = true;
++                        if (content_digest_out) {
++                            memcpy(content_digest_out, lease->content_digest, 32);
++                        }
++                        if (content_size_out) *content_size_out = lease->content_size;
++                    }
++                }
++            }
+         }
+         break;
+     }
+@@ -921,9 +997,14 @@
+             key->pc = norm.image_offset;
+         }
+         if (norm.image_id) {
++            bool content_id_used = false;
++            unsigned char content_digest[32];
++            uint64_t content_size = 0;
+             memcpy(key->binary, &norm.image_id, sizeof norm.image_id);
+             if (!idroid_file_generation_snapshot(norm.device, norm.inode, guest,
+-                                                 &key->file_generation, key->guest)) {
++                                                 &key->file_generation, key->guest,
++                                                 &content_id_used, content_digest,
++                                                 &content_size)) {
+                 if (idroid_map_trace_pc && state.pc == idroid_map_trace_pc) {
+                     fprintf(stderr, "idroid-map pid=%ld pc=%" PRIx64 " image=%" PRIu64
+                             " offset=%" PRIu64 " generation=unavailable\n",
+@@ -931,6 +1012,13 @@
+                 }
+                 return false;
+             }
++            if (content_id_used) {
++                memcpy(key->tag, idroid_private_fallback_indirect ? "IDCRE007" :
++                                 idroid_private_fallback_option ? "IDCRE006" : "IDCRE005", 8);
++                memcpy(key->binary, content_digest, 32);
++                memset(&key->file_generation, 0, sizeof key->file_generation);
++                key->file_generation.size = content_size;
++            }
+             if (idroid_map_trace_pc && state.pc == idroid_map_trace_pc) {
+                 fprintf(stderr, "idroid-map pid=%ld pc=%" PRIx64 " image=%" PRIu64
+                         " offset=%" PRIu64 " generation=tracked size=%" PRIu64

@@ -100,6 +100,8 @@ HOST_TESTS="
   memobjsharedsnapshottest
   identitytest
   devicememorytest
+  cgroupmemorytest
+  memoryswaptest
   terminationreasontest
   devicememorymachtest
   deviceidtest
@@ -274,6 +276,8 @@ if [ -x "$CXX" ]; then
   }
   # A test of system calls (tests/host/syscalls.h), with the whole kernel but its main.
   link_syscall_test() { link_test "$@" "tests/host/$1.cpp" "$OBJ"/*.o kernel/entry.S; }
+  link_test memoryswaptest tests/host/memoryswaptest.cpp "$OBJ/proc.o"
+  link_test cgroupmemorytest tests/host/cgroupmemorytest.cpp
   link_test locktest       tests/host/locktest.cpp "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/bsd_lock.o" "$OBJ/proc.o" "$OBJ/darwin.o"
   link_test bsdlocktest    tests/host/bsdlocktest.cpp "$OBJ/bsd_lock.o" "$OBJ/darwin.o"
   link_test bsdmisctest    tests/host/bsdmisctest.cpp kernel/bsd_misc.cpp "$OBJ/darwin.o"
@@ -559,8 +563,16 @@ if [ "$TARGET" = local ] && [ ! -x build/host/identitytest ]; then
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     tests/host/identitytest.cpp kernel/identity.cpp kernel/path.cpp kernel/darwin.cpp -o build/host/identitytest
 fi
+if [ "$TARGET" = local ] && [ ! -x build/host/memoryswaptest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/host/memoryswaptest.cpp kernel/proc.cpp -o build/host/memoryswaptest
+fi
 if [ "$TARGET" = local ] && [ ! -x build/host/devicememorytest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 tests/host/devicememorytest.cpp -o build/host/devicememorytest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/cgroupmemorytest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 tests/host/cgroupmemorytest.cpp -o build/host/cgroupmemorytest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/terminationreasontest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 tests/host/terminationreasontest.cpp -o build/host/terminationreasontest

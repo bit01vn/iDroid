@@ -217,7 +217,7 @@ class FileGenerationTest(unittest.TestCase):
         backing = self.backing_path / 'overflow.bin'
         code = struct.pack('<II', 0x528000e0, 0xd65f03c0)
         backing.write_bytes(code + bytes(4096 - len(code)))
-        count = 2100  # exceeds IDROID_MAP_CACHE_MAX=2048 file-backed VMAs
+        count = 8250  # exceeds IDROID_MAP_CACHE_MAX=8192 file-backed VMAs
         trace_pc = hex(0x1000000000 + (count - 1) * 0x10000)
         stderr = self.run_repeat_fixture(backing, count, trace_pc)
         self.assertTrue(re.search(r'image=0 generation=anonymous private=1', stderr),

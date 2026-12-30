@@ -14,6 +14,7 @@ LOGGER = logging.getLogger(__name__)
 INPUT_TIME = 0x4d544449  # IDTM, host monotonic nanoseconds.
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
 MAX_FRAME_BYTES = 64 << 20  # Same bound as the reference tools/panel.py client.
+ENCODE_ERROR_LOG_INTERVAL_NS = 5_000_000_000
 
 KEY_CODES = {
     "power": (0x0C, 0x30),
@@ -61,6 +62,9 @@ class PanelBridge:
         self._pending_frame: tuple[int, int, int, bytearray, float, int] | None = None
         self._connection_gen = 0
         self.dropped_frames = 0
+        self.received_frames = 0
+        self.encode_failures = 0
+        self._last_encode_error_log_ns: int | None = None
 
     def start(self) -> None:
         threading.Thread(target=self._encode_loop, daemon=True).start()
@@ -96,6 +100,15 @@ class PanelBridge:
             try:
                 jpg = self.encoder.encode(width, height, rgba)
             except Exception:
+                with self._encode_cond:
+                    if conn_gen == self._connection_gen:
+                        self.encode_failures += 1
+                        now_ns = time.monotonic_ns()
+                        if (self._last_encode_error_log_ns is None or
+                                now_ns - self._last_encode_error_log_ns >= ENCODE_ERROR_LOG_INTERVAL_NS):
+                            self._last_encode_error_log_ns = now_ns
+                            LOGGER.exception("Panel frame encoding failed (generation %d, failures %d)",
+                                             conn_gen, self.encode_failures)
                 continue
             done_ns = time.monotonic_ns()
             # Validate and publish under one generation guard. Reconnect must
@@ -146,6 +159,9 @@ class PanelBridge:
                     conn_gen = self._connection_gen
                     self._pending_frame = None
                     self.dropped_frames = 0
+                    self.received_frames = 0
+                    self.encode_failures = 0
+                    self._last_encode_error_log_ns = None
                 with self.lock:
                     self.sock = s
                     self.connected = True
@@ -159,6 +175,9 @@ class PanelBridge:
                         received_ns = time.monotonic_ns()
                         recv_ms = (received_ns - recv_start_ns) / 1_000_000.0
                         with self._encode_cond:
+                            if conn_gen != self._connection_gen:
+                                continue
+                            self.received_frames += 1
                             if self._pending_frame is not None:
                                 self.dropped_frames += 1
                             self._pending_frame = (conn_gen, a, b, rgba, recv_ms, received_ns)
@@ -178,6 +197,9 @@ class PanelBridge:
                 with self._encode_cond:
                     self._connection_gen += 1
                     self._pending_frame = None
+                    self.received_frames = 0
+                    self.encode_failures = 0
+                    self.dropped_frames = 0
                 with self.cond:
                     self.connected = False
                     self.sock = None
@@ -201,6 +223,8 @@ class PanelBridge:
                     "connection_generation": self._connection_gen,
                     "frames": self.frames,
                     "dropped_frames": self.dropped_frames,
+                    "received_frames": self.received_frames,
+                    "encode_failures": self.encode_failures,
                     "encoder": self.encoder.backend,
                     "recent_frames": list(self._frame_metrics),
                 }

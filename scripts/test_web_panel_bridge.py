@@ -325,6 +325,37 @@ class PanelBridgeIntegration(unittest.TestCase):
         self.assertEqual(encoded_colors, [(255, 0, 0, 255), (0, 0, 255, 255)])
         metrics = self.bridge.metrics_snapshot()
         self.assertGreaterEqual(metrics.get("dropped_frames", 0), 1)
+        self.assertEqual(metrics["received_frames"], 3)
+        self.assertEqual(metrics["encode_failures"], 0)
+
+    def test_encode_failures_are_counted_rate_limited_and_reset_on_reconnect(self):
+        real_encoder = self.bridge.encoder
+
+        class FailingEncoder:
+            backend = "failing-test"
+
+            def encode(self, width, height, rgba):
+                if rgba[0] == 255:
+                    raise ValueError("test encode failure")
+                return real_encoder.encode(width, height, rgba)
+
+        self.bridge.encoder = FailingEncoder()
+        with self.assertLogs("idroid_web_panel.panel_bridge", level="ERROR") as logs:
+            for count in (1, 2):
+                self.frame(self.peer, (255, 0, 0, 255))
+                self.wait_for(lambda: self.bridge.metrics_snapshot()["encode_failures"] == count)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("test encode failure", logs.output[0])
+        self.frame(self.peer, (0, 255, 0, 255))
+        self.wait_for(lambda: self.bridge.metrics_snapshot()["frames"] == 1)
+        metrics = self.bridge.metrics_snapshot()
+        self.assertEqual((metrics["received_frames"], metrics["encode_failures"]), (3, 2))
+        self.peer.shutdown(socket.SHUT_RDWR)
+        self.peer.close()
+        self.peer = self.accept()
+        self.wait_for(lambda: self.bridge.connected)
+        metrics = self.bridge.metrics_snapshot()
+        self.assertEqual((metrics["received_frames"], metrics["encode_failures"]), (0, 0))
 
     def test_reconnect_is_atomic_with_encoded_frame_publication(self):
         bridge = panel.PanelBridge("unused", 0)

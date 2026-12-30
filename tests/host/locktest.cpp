@@ -639,8 +639,8 @@ int main() {
       failures++;
     }
     const proc::ShedLevels tiny = proc::shed_levels(3700000);  // a 4 GB phone
-    if (tiny.ondemand_pct != 34 || tiny.severe_pct != 11) {
-      printf("shed_levels(4 GB): FAILED (got %ld/%ld, expected 34/11: severe stays under 12)\n",
+    if (tiny.ondemand_pct != 18 || tiny.severe_pct != 11) {
+      printf("shed_levels(4 GB): FAILED (got %ld/%ld, expected 18/11: on-demand capped, severe under 12)\n",
              tiny.ondemand_pct, tiny.severe_pct);
       failures++;
     }

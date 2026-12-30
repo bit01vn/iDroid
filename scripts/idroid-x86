@@ -6,7 +6,7 @@
 #   scripts/idroid-x86 install-runtime [--dir ~/.local/share/idroid-x86/runtime]
 #   scripts/idroid-x86 init --ipsw /path/to/Restore.ipsw --root ~/idroid-ipad/root [--device iPad14,1]
 #   scripts/idroid-x86 smoke
-#   scripts/idroid-x86 session start --root ~/idroid-ipad/root [--panel-port 27042] [--web-port 8080] [--translation-cache-mib 64]
+#   scripts/idroid-x86 session start --root ~/idroid-ipad/root [--panel-port 27042] [--web-port 18080] [--translation-cache-mib 64]
 #   scripts/idroid-x86 status
 #   scripts/idroid-x86 show-full-ui [--web | --native]
 #   scripts/idroid-x86 session stop
@@ -185,7 +185,7 @@ cmd_status() {
   cmd_session_lifecycle status
 }
 cmd_show_ui() {
-  WEB_PORT="$(cat "$STATE_DIR/web.port" 2>/dev/null || echo 8080)"
+  WEB_PORT="$(cat "$STATE_DIR/web.port" 2>/dev/null || echo 18080)"
   URL="http://127.0.0.1:$WEB_PORT"
   echo "Open iDroid UI in browser: $URL"
   if [ "${1:-}" != "--web" ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then

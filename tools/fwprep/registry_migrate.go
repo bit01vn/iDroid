@@ -275,8 +275,24 @@ func clampBacklightEDR(v value) {
 	}
 }
 
-// removeDeviceTreeNodes strips removed DeviceTree nodes (e.g. ane) from legacy
-// registries migrated without a retained DeviceTree.
+func registryHasFramebufferService(v value) bool {
+	node, children, ok := registryNodes(v)
+	if !ok {
+		return false
+	}
+	if class, _ := node.get("class"); class == vStr("IOMobileFramebufferShim") {
+		return true
+	}
+	for _, child := range children {
+		if registryHasFramebufferService(child) {
+			return true
+		}
+	}
+	return false
+}
+
+// removeDeviceTreeNodes strips removed DeviceTree nodes (e.g. ane) and display pipes that
+// have no framebuffer service from legacy registries migrated without a retained DeviceTree.
 func removeDeviceTreeNodes(v value) {
 	node, children, ok := registryNodes(v)
 	if !ok {
@@ -287,7 +303,8 @@ func removeDeviceTreeNodes(v value) {
 		if cn, _, ok := registryNodes(child); ok {
 			if planes, _ := cn.get("planes"); planes == vNum(2) {
 				if name, _ := cn.get("name"); name != nil {
-					if s, ok := name.(vStr); ok && removed[string(s)] {
+					if s, ok := name.(vStr); ok &&
+						(removed[string(s)] || (s == "dispext0" && !registryHasFramebufferService(child))) {
 						if kept == nil {
 							kept = append(make(vArray, 0, len(children)-1), children[:i]...)
 						}

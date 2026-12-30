@@ -2066,6 +2066,11 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
     if (fd >= 0) close(fd);
   }
   ThreadHost* th = current_thread();
+  struct timespec dump_clock{};
+  clock_gettime(CLOCK_MONOTONIC, &dump_clock);
+  logf("timeline: guest_dump tid=%d thread_port=%#x ns=%llu", self,
+       th ? th->thread_port : 0,
+       static_cast<unsigned long long>(dump_clock.tv_sec) * 1000000000ull + dump_clock.tv_nsec);
   ucontext_t* g = vm::in_guest(uc->uc_mcontext.pc) ? uc : th ? th->in_call : nullptr;
   if (!g) {
     logf("ikernel: thread %d (%s pid %d): not in guest code", self, g_exe_path, proc::self_pid());
@@ -2075,6 +2080,10 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
          g_exe_path, proc::self_pid(), g == uc ? "running" : "in a call", (unsigned long long)m.pc,
          (unsigned long long)m.regs[30], (long long)m.regs[16], (unsigned long long)m.regs[0],
          (unsigned long long)m.regs[1], (unsigned long long)m.regs[2]);
+    logf("timeline: guest_dump_args tid=%d x3=%#llx x4=%#llx x5=%#llx x6=%#llx x7=%#llx", self,
+         (unsigned long long)m.regs[3], (unsigned long long)m.regs[4],
+         (unsigned long long)m.regs[5], (unsigned long long)m.regs[6],
+         (unsigned long long)m.regs[7]);
     log_guest_frames(m.regs[29]);
   }
   errno = saved;

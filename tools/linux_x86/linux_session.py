@@ -585,7 +585,7 @@ def main():
     parser.add_argument("action", choices=("start", "stop", "status"))
     parser.add_argument("--root", default="")
     parser.add_argument("--panel-port", type=int, default=27042)
-    parser.add_argument("--web-port", type=int, default=8080)
+    parser.add_argument("--web-port", type=int, default=18080)
     parser.add_argument("--program", default="/sbin/launchd")
     parser.add_argument("--trace-timeline", action="store_true",
                         help="enable ikernel bounded touch and swap diagnostic logging")

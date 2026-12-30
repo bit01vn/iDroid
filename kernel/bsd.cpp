@@ -3549,12 +3549,37 @@ Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, ui
   if (did_futex) {
     threads::BlockingGuard bg;
     const int fop = shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE;
+    const bool trace_ulock = type == 2 && log_on(Log::kTimeline);
+    timespec wait_start{};
+    if (trace_ulock) clock_gettime(CLOCK_MONOTONIC, &wait_start);
     long r = pthread_cancel::use_cancel_syscall()
                  ? pthread_cancel::raw_or_cancel(SYS_futex, static_cast<long>(addr), fop,
                                                  static_cast<long>(static_cast<uint32_t>(value)),
                                                  reinterpret_cast<long>(tp), 0, 0)
                  : syscall(SYS_futex, addr, fop, static_cast<uint32_t>(value), tp, 0, 0);
     err = r < 0 ? errno : 0;
+    if (trace_ulock) {
+      timespec wait_end{};
+      clock_gettime(CLOCK_MONOTONIC, &wait_end);
+      const int64_t elapsed_ns =
+          static_cast<int64_t>(wait_end.tv_sec - wait_start.tv_sec) * 1000000000ll +
+          static_cast<int64_t>(wait_end.tv_nsec - wait_start.tv_nsec);
+      // Keep slow-wait traces bounded. Resolve the expected word only through the live local
+      // thread-port lookup, which validates the stable kThread key while holding retirement.
+      static std::atomic<uint32_t> slow_ulock_logs{0};
+      uint32_t log_slot = slow_ulock_logs.load(std::memory_order_relaxed);
+      while (elapsed_ns >= 100000000ll && log_slot < 32 &&
+             !slow_ulock_logs.compare_exchange_weak(log_slot, log_slot + 1,
+                                                    std::memory_order_relaxed)) {}
+      if (elapsed_ns >= 100000000ll && log_slot < 32) {
+        logf("timeline: ulock_wait pid=%d tid=%d thread_port=%#x op=%#x addr=%#llx "
+             "expected=%#llx duration_ns=%lld err=%d",
+             proc::self_pid(), th ? th->host_tid : 0,
+             th ? __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) : 0, op,
+             static_cast<unsigned long long>(addr), static_cast<unsigned long long>(value),
+             static_cast<long long>(elapsed_ns), err);
+      }
+    }
   }
   uint64_t left = type == 2 ? static_cast<uint64_t>(ulock_waiter_leave(addr)) : 1;
   if (err == ETIMEDOUT) return ulock_result(op, d::ETIMEDOUT_);

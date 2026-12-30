@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Bound mapping refresh to explicit mutation epochs; unknown PCs stay private.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -233,19 +233,23 @@
+ }
+ 
+ #define IDROID_MAP_CACHE_MAX 2048
+-#define IDROID_ANON_PAGE_CACHE_MAX 256
+ static struct IdroidMapEntry idroid_map_cache[IDROID_MAP_CACHE_MAX];
+ static size_t idroid_map_cache_count;
+-static uint64_t idroid_anon_pages[IDROID_ANON_PAGE_CACHE_MAX];
+-static unsigned idroid_anon_cursor;
++static bool idroid_map_cache_valid;
++static uint64_t idroid_map_cache_refreshes;
+ 
+ static void idroid_refresh_map_cache_locked(void)
+ {
++    /* Missing/truncated entries stay private for this mapping epoch. Retrying
++     * the whole /proc scan on every unknown PC cannot make them trustworthy. */
++    idroid_map_cache_valid = true;
++    idroid_map_cache_count = 0;
++    if (idroid_shared_profile)
++        __atomic_add_fetch(&idroid_map_cache_refreshes, 1, __ATOMIC_RELAXED);
+     FILE *f = fopen("/proc/self/maps", "r");
+     if (!f) {
+         return;
+     }
+-    idroid_map_cache_count = 0;
+     char line[512];
+     while (fgets(line, sizeof line, f)) {
+         unsigned long long start, end, pgoff;
+@@ -264,6 +268,7 @@
+             }
+         }
+     }
++    if (ferror(f)) idroid_map_cache_count = 0;
+     fclose(f);
+ }
+ 
+@@ -294,8 +299,7 @@
+     if (!idroid_shared_tb_multi) return;
+     pthread_mutex_lock(&idroid_map_cache_lock);
+     idroid_map_cache_count = 0;
+-    memset(idroid_anon_pages, 0, sizeof idroid_anon_pages);
+-    idroid_anon_cursor = 0;
++    idroid_map_cache_valid = false;
+     pthread_mutex_unlock(&idroid_map_cache_lock);
+ }
+ 
+@@ -303,22 +307,11 @@
+ static struct IdroidImageKey idroid_normalize_pc(uint64_t pc)
+ {
+     struct IdroidImageKey out = { .image_id = 0, .image_offset = pc };
+-    uint64_t page = pc & ~(uint64_t)4095;
+     pthread_mutex_lock(&idroid_map_cache_lock);
++    if (!idroid_map_cache_valid) idroid_refresh_map_cache_locked();
+     if (idroid_lookup_cached_map_locked(pc, &out)) {
+         pthread_mutex_unlock(&idroid_map_cache_lock);
+         return out;
+-    }
+-    for (unsigned i = 0; i < IDROID_ANON_PAGE_CACHE_MAX; i++) {
+-        if (idroid_anon_pages[i] == page) {
+-            pthread_mutex_unlock(&idroid_map_cache_lock);
+-            return out;
+-        }
+-    }
+-    idroid_refresh_map_cache_locked();
+-    if (!idroid_lookup_cached_map_locked(pc, &out)) {
+-        idroid_anon_pages[idroid_anon_cursor] = page;
+-        idroid_anon_cursor = (idroid_anon_cursor + 1) % IDROID_ANON_PAGE_CACHE_MAX;
+     }
+     pthread_mutex_unlock(&idroid_map_cache_lock);
+     return out;
+@@ -569,7 +562,7 @@
+             "lookup_miss_samples=%llu lookup_miss_sampled_wall_ns=%llu "
+             "lookup_miss_thread_samples=%llu lookup_miss_sampled_thread_ns=%llu "
+             "translate=%llu prehit=%llu prepublish=%llu sent=%llu dropped=%llu full=%llu private_links=%llu private_indirect_samples=%llu private_indirect_rejected=%llu "
+-            "tcg_thread_capacity_bytes=%zu tb_flush_count_inherited=%u\n",
++            "tcg_thread_capacity_bytes=%zu tb_flush_count_inherited=%u map_refreshes=%llu\n",
+             (long)getpid(), kind,
+             (unsigned long long)__atomic_load_n(&idroid_profile_key_calls, __ATOMIC_RELAXED),
+             (unsigned long long)__atomic_load_n(&idroid_profile_key_success, __ATOMIC_RELAXED),
+@@ -601,7 +594,8 @@
+             /* This thread's usable region, not the shared-store file size.
+              * The process-wide flush counter includes its pre-fork history. */
+             tcg_ctx ? tcg_ctx->code_gen_buffer_size : 0,
+-            qatomic_read(&tb_ctx.tb_flush_count));
++            qatomic_read(&tb_ctx.tb_flush_count),
++            (unsigned long long)__atomic_load_n(&idroid_map_cache_refreshes, __ATOMIC_RELAXED));
+     if (length > 0 && (size_t)length < sizeof line) {
+         int fd = idroid_shared_profile_fd;
+         ssize_t written = write(fd, line, (size_t)length);
+@@ -810,8 +804,8 @@
+         pthread_mutex_init(&idroid_map_cache_lock, NULL);
+         pthread_mutex_init(&idroid_init_gate, NULL);
+         idroid_map_cache_count = 0;
+-        memset(idroid_anon_pages, 0, sizeof idroid_anon_pages);
+-        idroid_anon_cursor = 0;
++        idroid_map_cache_valid = false;
++        __atomic_store_n(&idroid_map_cache_refreshes, 0, __ATOMIC_RELAXED);
+         /* fork preserves the exact backing objects and mappings. With live
+          * ownership negotiation, retain those child references too. Map keys
+          * still refresh above; generation checks still fstat before/after use.

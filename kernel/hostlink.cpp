@@ -795,6 +795,13 @@ void* serve_client(void* arg) {
     pacer.note_scan(now_us(), scan_cap_fps);
     uint32_t w = 0, h = 0;
     uint64_t hash = scan(&out, &w, &h);
+    if (log_on(Log::kTimeline)) {
+      static std::atomic<unsigned> logged{0};
+      if (logged.fetch_add(1, std::memory_order_relaxed) < 4096)
+        logf("timeline: panel_scan ns=%llu change=%u width=%u height=%u hash=%016llx outcome=%s",
+             (unsigned long long)(now_us() * 1000), seen, w, h, (unsigned long long)hash,
+             !hash ? "unavailable" : hash == sent_hash ? "unchanged" : "send");
+    }
     if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again
     sent_hash = hash;
     hdr[0] = kFrameMagic;

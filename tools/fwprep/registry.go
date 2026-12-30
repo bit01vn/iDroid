@@ -443,6 +443,21 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	return buildRegistryWithIdentity(dt, camera, nil)
 }
 
+func hasFramebufferService(n *regNode) bool {
+	if n == nil {
+		return false
+	}
+	if n.class == "IOMobileFramebufferShim" {
+		return true
+	}
+	for _, child := range n.children {
+		if hasFramebufferService(child) {
+			return true
+		}
+	}
+	return false
+}
+
 func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *regNode {
 	id := &ids{0x100000100}
 	deviceFills, deviceAdded = nil, phoneAdded
@@ -665,9 +680,10 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
 	// job and the telephony stack answers as on a Wi-Fi-only device, instead of waiting
 	// for a baseband that never boots.
 	drop(tree, "baseband")
-	// Display: the framebuffer service sits on the DeviceTree's display pipe (disp0), where
-	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
-	if tv {
+	// The guest publishes only a virtual framebuffer on disp0. An external display pipe without
+	// a framebuffer service leaves GetMainDisplay waiting for a match the guest cannot provide.
+	externalPipe := find(tree, "dispext0")
+	if tv || (externalPipe != nil && !hasFramebufferService(externalPipe)) {
 		drop(tree, "dispext0")
 	}
 	disp0 := find(tree, "disp0")
@@ -1160,7 +1176,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "21\n"
+const registryVersion = "22\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
@@ -1171,7 +1187,7 @@ const watchRegistryVersion = "3.9\n"
 const macRegistryVersion = "mac-13\n"
 
 // And of an iPad's tree.
-const padRegistryVersion = "pad-12\n"
+const padRegistryVersion = "pad-13\n"
 
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {
@@ -1240,7 +1256,7 @@ func refreshRegistry(root, tree string) (bool, error) {
 		return false, fmt.Errorf("registry.bin is missing or invalid (%w) and no device tree is available", regErr)
 	}
 	switch string(stamp) {
-	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", "8\n", "9\n", "10\n", "11\n", "12\n", "13\n", "14\n", "15\n", "16\n", "17\n", "18\n", "19\n", "20\n":
+	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", "8\n", "9\n", "10\n", "11\n", "12\n", "13\n", "14\n", "15\n", "16\n", "17\n", "18\n", "19\n", "20\n", "21\n", "pad-12\n":
 		if err := migrateRegistry(root, dir); err != nil {
 			return true, err
 		}

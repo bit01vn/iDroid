@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Opt-in fork-safe per-process TCG timing, bounded to 512 records per process.
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -44,6 +44,73 @@
+ #include "exec/idroid-shared-tb.h"
+ #endif
+ 
++static char *idroid_tcg_diag_prefix;
++static unsigned idroid_tcg_diag_records;
++static __thread uint64_t idroid_tcg_diag_count, idroid_tcg_diag_elapsed_us;
++static __thread unsigned idroid_tcg_diag_batches;
++
++void idroid_tcg_diagnostics_after_fork(void)
++{
++    idroid_tcg_diag_records = 0;
++    idroid_tcg_diag_count = idroid_tcg_diag_elapsed_us = 0;
++    idroid_tcg_diag_batches = 0;
++}
++
++void idroid_tcg_diagnostics_init(void)
++{
++    const char *prefix = getenv("IDROID_QEMU_TCG_DIAGNOSTICS");
++
++    if (prefix && *prefix) {
++        idroid_tcg_diag_prefix = g_strdup(prefix);
++    }
++}
++
++static void idroid_tcg_diag_emit(const char *kind, uint64_t count,
++                                 uint64_t elapsed_us)
++{
++    char path[PATH_MAX];
++    char line[256];
++    struct timespec ts;
++    unsigned records;
++    int fd, len;
++    pid_t pid;
++
++    if (!idroid_tcg_diag_prefix) {
++        return;
++    }
++    do {
++        records = qatomic_read(&idroid_tcg_diag_records);
++        if (records >= 512) {
++            return;
++        }
++    } while (qatomic_cmpxchg(&idroid_tcg_diag_records, records,
++                             records + 1) != records);
++    pid = getpid();
++    len = snprintf(path, sizeof(path), "%s.%d", idroid_tcg_diag_prefix, pid);
++    if (len < 0 || len >= sizeof(path) ||
++        clock_gettime(CLOCK_MONOTONIC, &ts) < 0) {
++        return;
++    }
++    len = snprintf(line, sizeof(line),
++                   "pid=%d tid=%ld monotonic_ns=%llu type=%s translation_count=%llu elapsed_us=%llu\n",
++                   pid, (long)syscall(SYS_gettid),
++                   (unsigned long long)ts.tv_sec * 1000000000ULL + ts.tv_nsec,
++                   kind, (unsigned long long)count,
++                   (unsigned long long)elapsed_us);
++    if (len <= 0 || len >= sizeof(line)) {
++        return;
++    }
++    /* Per-record descriptors avoid locks, inherited writers and shared-fd races. */
++    fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
++    if (fd >= 0) {
++        ssize_t written;
++        do {
++            written = write(fd, line, len);
++        } while (written < 0 && errno == EINTR);
++        close(fd);
++    }
++}
++
+ 
+ /*
+  * Encode VAL as a signed leb128 sequence at P.
+@@ -308,6 +382,7 @@
+         trace_tb_gen_code_buffer_overflow("tcg_tb_alloc");
+         if (cpu_in_serial_context(cpu)) {
+             trace_idroid_capacity_flush();
++            idroid_tcg_diag_emit("capacity_flush", 1, 0);
+             tb_flush__exclusive_or_serial();
+             goto buffer_overflow;
+         }
+@@ -354,16 +429,22 @@
+ #endif
+ 
+     /* Bound opt-in timing output to the first 128 complete batches per thread. */
+-    static __thread uint64_t count, elapsed_us;
+-    static __thread unsigned batches;
+-    if (trace_event_get_state(TRACE_IDROID_TRANSLATION_BATCH) && batches < 128) {
++    if (((idroid_tcg_diag_prefix &&
++          qatomic_read(&idroid_tcg_diag_records) < 512) ||
++         trace_event_get_state(TRACE_IDROID_TRANSLATION_BATCH)) &&
++        idroid_tcg_diag_batches < (idroid_tcg_diag_prefix ? 512 : 128)) {
+         gint64 start = g_get_monotonic_time();
+         gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
+-        elapsed_us += g_get_monotonic_time() - start;
+-        if (++count == 1024) {
+-            trace_idroid_translation_batch(count, elapsed_us);
+-            count = elapsed_us = 0;
+-            batches++;
++        idroid_tcg_diag_elapsed_us += g_get_monotonic_time() - start;
++        if (++idroid_tcg_diag_count == 1024) {
++            if (trace_event_get_state(TRACE_IDROID_TRANSLATION_BATCH)) {
++                trace_idroid_translation_batch(idroid_tcg_diag_count,
++                                               idroid_tcg_diag_elapsed_us);
++            }
++            idroid_tcg_diag_emit("translation_batch", idroid_tcg_diag_count,
++                                 idroid_tcg_diag_elapsed_us);
++            idroid_tcg_diag_count = idroid_tcg_diag_elapsed_us = 0;
++            idroid_tcg_diag_batches++;
+         }
+     } else {
+         gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -59,6 +59,9 @@
+ #include "tcg/perf.h"
+ #include "exec/page-vary.h"
+ 
++void idroid_tcg_diagnostics_init(void);
++void idroid_tcg_diagnostics_after_fork(void);
++
+ #ifdef CONFIG_SEMIHOSTING
+ #include "semihosting/semihost.h"
+ #endif
+@@ -163,6 +166,7 @@
+     idroid_async_fork_end(child);
+     mmap_fork_end(child);
+     if (child) {
++        idroid_tcg_diagnostics_after_fork();
+         CPUState *cpu, *next_cpu;
+         /* Child processes created by fork() only have a single thread.
+            Discard information about the parent threads.  */
+@@ -743,6 +747,8 @@
+ 
+     optind = parse_args(argc, argv);
+ 
++    idroid_tcg_diagnostics_init();
++
+     qemu_set_log_filename_flags(last_log_filename,
+                                 last_log_mask | (enable_strace * LOG_STRACE),
+                                 &error_fatal);

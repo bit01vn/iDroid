@@ -6,7 +6,32 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#if __has_include(<linux/memfd.h>)
+#include <linux/memfd.h>
+#endif
 #include <pthread.h>
+
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001U
+#endif
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 0x0002U
+#endif
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#endif
+#ifndef F_SEAL_SEAL
+#define F_SEAL_SEAL 0x0001
+#endif
+#ifndef F_SEAL_SHRINK
+#define F_SEAL_SHRINK 0x0002
+#endif
+#ifndef F_SEAL_GROW
+#define F_SEAL_GROW 0x0004
+#endif
+#ifndef F_SEAL_WRITE
+#define F_SEAL_WRITE 0x0008
+#endif
 #include <sched.h>
 #include <sys/mman.h>
 #include <sys/random.h>
@@ -847,7 +872,11 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
   // we could fall back to the ordinary page writer.
   struct rlimit limit;
   if (getrlimit(RLIMIT_FSIZE, &limit) || size > limit.rlim_cur) return false;
-  int fd = static_cast<int>(syscall(SYS_memfd_create, "ikernel-tsd", 1 /* MFD_CLOEXEC */));
+  int fd = static_cast<int>(
+      syscall(SYS_memfd_create, "ikernel-tsd", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+  if (fd < 0 && errno == EINVAL) {
+    fd = static_cast<int>(syscall(SYS_memfd_create, "ikernel-tsd", MFD_CLOEXEC));
+  }
   if (fd < 0) return false;
   auto* at = reinterpret_cast<char*>(lo);
   // A short write (e.g. out of space) or denied executable memfd must
@@ -864,6 +893,9 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
       return false;
     }
   }
+  // Seal completed TSD-copy objects as immutable; ignore failure on legacy
+  // kernels or unsealable fallback fds.
+  (void)fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
   void* rx = mmap(nullptr, size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
   if (rx == MAP_FAILED) {
     close(fd);

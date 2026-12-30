@@ -3182,6 +3182,15 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
   const bool valid = surface_id && (!changed || prepare_picture(swap_id, surface_id, &picture));
   const uint64_t period_ns = hostlink::g_refresh_hz > 0 ? 1000000000ull / hostlink::g_refresh_hz : 0;
   Result result = Result::Separate;
+  auto trace_present = [&](const char* outcome, bool on_host, bool copied) {
+    if (!log_on(Log::kTimeline)) return;
+    static std::atomic<unsigned> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) >= 4096) return;
+    logf("timeline: present swap=%u surface=%u valid=%u changed=%u result=%u outcome=%s on_host=%u copied=%u ns=%llu",
+         swap_id, surface_id, static_cast<unsigned>(valid), static_cast<unsigned>(changed),
+         static_cast<unsigned>(result), outcome, static_cast<unsigned>(on_host),
+         static_cast<unsigned>(copied), (unsigned long long)frames_now_ns());
+  };
   if (swap && valid && combine && swap->waits.size() == 1 && swap->signals.size() == 1) {
     const auto& w = swap->waits.front();
     const auto& s = swap->signals.front();
@@ -3206,6 +3215,7 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
       gpu::present_surface(0);
       if (old) iosurface::unhold(old);
       if (changed) iosurface::unhold(surface_id);
+      trace_present("unconfirmed", false, false);
       return false;
     }
     if (result == Result::WaitFailed) wait_failed(swap_id, w);
@@ -3222,7 +3232,10 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
     for (const SwapEvent& e : swap->waits)
       if (!gpu::event_wait(e.name, e.value, kSwapWaitMs)) wait_failed(swap_id, e);
   }
-  if (!valid) return false;
+  if (!valid) {
+    trace_present("invalid", false, false);
+    return false;
+  }
   // Both presentation paths have a readable front. Publish it while the new
   // surface is pinned, before releasing the old one. IDNP is per client.
   if (g_shared_front) g_shared_front->store(surface_id);
@@ -3252,6 +3265,7 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
   g_front_on_host.store(on_host);
   if (on_host && hidden) *hidden = false;
   if (!on_host) hostlink::changed();
+  trace_present(on_host ? "host" : "panel", on_host, copied);
   // The host's screen tells of its swaps itself (carry_frame_info); of any other nothing does,
   // nor of those an older host shows.
   if (!on_host || frame_info_untold()) frame_info_tell(swap_id, 0, 0);
@@ -3564,7 +3578,15 @@ void* show_swaps(void*) {
     swap.layers.clear();
     if (trace_frames) frames_note(taken_ms, swap.queued_ns / 1000000);
     // The surfaces of the swap before are off the glass.
+    static std::atomic<unsigned> timeline_releases{0};
+    const bool trace_release = trace_timeline && !shown.empty() &&
+        timeline_releases.fetch_add(1, std::memory_order_relaxed) < 4096;
+    if (trace_release)
+      logf("timeline: swap_release_begin swap=%u count=%zu ns=%llu", swap.id, shown.size(),
+           (unsigned long long)frames_now_ns());
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
+    if (trace_release)
+      logf("timeline: swap_release_end swap=%u ns=%llu", swap.id, (unsigned long long)frames_now_ns());
     shown = std::move(swap.signals);
     // And this swap's own, where the screen shows a copy of it the host's display made: a
     // phone's panel scans the surface out until the next swap, this one does not. The
@@ -7727,6 +7749,15 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           oscal[0] = ++swap_id;
           home_cores::end();
         } else if (selector == 5 && inband.size() >= (identity::tv() ? 0xecu : 0xacu)) {  // SwapEnd(swap state)
+          const size_t trace_delta = (identity::tv() || inband.size() >= 0x830) ? 0x40 : 0;
+          uint32_t trace_id;
+          memcpy(&trace_id, inband.data() + 0x98 + trace_delta, sizeof trace_id);
+          static std::atomic<unsigned> timeline_swap_ends{0};
+          const bool trace_swap_end = log_on(Log::kTimeline) &&
+              timeline_swap_ends.fetch_add(1, std::memory_order_relaxed) < 4096;
+          if (trace_swap_end)
+            logf("timeline: swap_end_enter swap=%u pid=%d thread=%lu ns=%llu", trace_id, getpid(),
+                 (unsigned long)pthread_self(), (unsigned long long)frames_now_ns());
           // The thread that gives the swaps renders the compositor's frames: the GPU's host
           // puts it under the frame's performance hint (gpu.h), once.
           static thread_local bool frame_thread = false;
@@ -7848,6 +7879,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           if (!mac || swap.surface || Composer::composes(swap) || !swap.waits.empty() || !swap.signals.empty()) {
             swap_end(std::move(swap));
           }
+          if (trace_swap_end)
+            logf("timeline: swap_end_exit swap=%u pid=%d thread=%lu ns=%llu", ids[0], getpid(),
+                 (unsigned long)pthread_self(), (unsigned long long)frames_now_ns());
         }
       } else if (conforms(g_nodes[cn.node], "AppleSMC")) {
         // AppleSMCClient: 0 open, 1 close, 2 a command in libSMC's parameter block (0xa8

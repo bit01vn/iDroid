@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+--- a/include/exec/idroid-shared-tb.h
++++ b/include/exec/idroid-shared-tb.h
+@@ -5,6 +5,7 @@
+ #include "exec/translation-block.h"
+ extern bool idroid_portable_tb;
+ extern bool idroid_precache;
++extern bool idroid_private_fallback_indirect;
+ bool idroid_can_chain_private(void);
+ bool idroid_can_chain_indirect_private(void);
+ bool idroid_private_indirect_target(const TranslationBlock *tb);
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -49,3 +49,3 @@
+ static bool idroid_private_fallback_option;
+-static bool idroid_private_fallback_indirect;
++bool idroid_private_fallback_indirect;
+ static bool idroid_private_fallback_active;
+@@ -308,7 +308,7 @@
+     return found;
+ }
+ 
+-#define IDROID_MAP_CACHE_MAX 2048
++#define IDROID_MAP_CACHE_MAX 8192
+ static struct IdroidMapEntry idroid_map_cache[IDROID_MAP_CACHE_MAX];
+ static size_t idroid_map_cache_count;
+ static bool idroid_map_cache_valid;
+@@ -505,9 +505,10 @@
+  * portable TBs. Fence the target explicitly too; never jump into an import. */
+ bool idroid_private_indirect_target(const TranslationBlock *tb)
+ {
+-    bool allowed = idroid_can_chain_indirect_private() &&
+-                   !(tb_cflags(tb) & (CF_NO_GOTO_TB | CF_NO_GOTO_PTR | CF_PCREL)) &&
+-                   !idroid_external_contains(tb->tc.ptr);
++    bool allowed = idroid_private_fallback_indirect ? (tb != NULL) :
++                   (idroid_can_chain_indirect_private() &&
++                    !(tb_cflags(tb) & (CF_NO_GOTO_TB | CF_NO_GOTO_PTR | CF_PCREL)) &&
++                    !idroid_external_contains(tb->tc.ptr));
+     if (idroid_shared_profile) {
+         if (allowed) {
+             if (!(++idroid_private_indirect_tick & 1023u))
+@@ -1008,7 +1009,7 @@
+         (!idroid_async_requested || idroid_async_fd < 0))) return false;
+     memset(key, 0, sizeof *key);
+     if (!idroid_arm_cpu_digest(current_cpu, key->cpu_digest)) return false;
+-    memcpy(key->tag, idroid_private_fallback_indirect ? "IDPRE007" :
++    memcpy(key->tag, idroid_private_fallback_indirect ? "IDPRE008" :
+                      idroid_private_fallback_option ? "IDPRE006" : "IDPRE005", 8);
+     memcpy(key->binary, idroid_binary_hash, 32);
+     /* Generated host code embeds guest_base; never reuse across bases. */
+@@ -1036,7 +1037,7 @@
+                 return false;
+             }
+             if (content_id_used) {
+-                memcpy(key->tag, idroid_private_fallback_indirect ? "IDCRE007" :
++                memcpy(key->tag, idroid_private_fallback_indirect ? "IDCRE008" :
+                                  idroid_private_fallback_option ? "IDCRE006" : "IDCRE005", 8);
+                 memcpy(key->binary, content_digest, 32);
+                 memset(&key->file_generation, 0, sizeof key->file_generation);
+--- a/accel/tcg/cpu-exec-common.c
++++ b/accel/tcg/cpu-exec-common.c
+@@ -44,9 +44,9 @@
+ 
+ #ifdef CONFIG_USER_ONLY
+     if (idroid_portable_tb) {
+-        /* Indirect lookup is allowed only for the latched private TB class. */
+-        if (!idroid_can_chain_indirect_private()) cflags |= CF_NO_GOTO_PTR;
+-        else cflags &= ~CF_PCREL; /* Fully private: use the ordinary user-mode PC policy. */
++        /* Mode 2 enables GOTO_PTR for all TBs (portable/imported and local). */
++        if (!idroid_private_fallback_indirect) cflags |= CF_NO_GOTO_PTR;
++        if (idroid_can_chain_indirect_private()) cflags &= ~CF_PCREL;
+         if (!idroid_can_chain_private()) cflags |= CF_NO_GOTO_TB;
+     }
+ #endif
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -459,9 +459,8 @@
+      * double the host TLB pressure.
+      */
+ #ifdef CONFIG_USER_ONLY
+-    if (idroid_portable_tb && (!idroid_precache ||
+-        ((ret & ~TB_EXIT_MASK) == 0 && (tb_cflags(itb) & CF_NO_GOTO_TB)))) {
++    if (idroid_portable_tb && (!idroid_precache || (ret & ~TB_EXIT_MASK) == 0)) {
+         last_tb = itb;
+     } else
+ #endif
+     {
+@@ -502,4 +501,9 @@
+     }
+ 
++#ifdef CONFIG_USER_ONLY
++    if (idroid_portable_tb && (ret & ~TB_EXIT_MASK) == 0) {
++        return NULL;
++    }
++#endif
+     return last_tb;
+ }

@@ -15,7 +15,7 @@ int main(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[1], "--repeat")) {
         char *end = NULL;
         unsigned long count = strtoul(argv[2], &end, 10);
-        if (!end || *end || count < 2 || count > 4096) return 1;
+        if (!end || *end || count < 2 || count > 16384) return 1;
         void *last = NULL;
         for (unsigned long i = 0; i < count; i++) {
             int fd = open(argv[3], O_RDONLY);

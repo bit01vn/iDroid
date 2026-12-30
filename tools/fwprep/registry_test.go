@@ -21,6 +21,96 @@ func tinyTree() []byte {
 	return append(b, []byte("device-tree\x00")...)
 }
 
+func TestUnservedExternalDisplayPipeIsNotAdvertised(t *testing.T) {
+	displayPipe := func(name, kind string) *dtNode {
+		return &dtNode{props: []dtProp{
+			{name: "name", value: []byte(name + "\x00")},
+			{name: "device_type", value: []byte(kind + "\x00")},
+		}}
+	}
+	dt := &dtNode{props: []dtProp{{name: "name", value: []byte("device-tree\x00")},
+		{name: "model", value: []byte("iPhone14,7\x00")}}, children: []*dtNode{{
+		props: []dtProp{{name: "name", value: []byte("arm-io\x00")}},
+		children: []*dtNode{displayPipe("disp0", "display-subsystem"),
+			displayPipe("dispext0", "ext-display-subsystem")},
+	}}}
+	reg := buildRegistry(dt, false)
+	advertised, served, external := 0, 0, false
+	var visit func(*regNode)
+	visit = func(n *regNode) {
+		if n.planes == 2 {
+			if _, index := n.props.get("device_type"); index >= 0 {
+				advertised++
+				if n.name == "dispext0" {
+					external = true
+				}
+			}
+		}
+		if n.class == "IOMobileFramebufferShim" {
+			served++
+		}
+		for _, child := range n.children {
+			visit(child)
+		}
+	}
+	visit(reg)
+	if external || advertised != served || advertised != 1 {
+		t.Fatalf("advertised display pipes=%d, framebuffer services=%d, dispext0 present=%t; want 1/1/false",
+			advertised, served, external)
+	}
+}
+
+func TestRefreshPad12RebuildsDisplayPipeRegistry(t *testing.T) {
+	dt := &dtNode{props: []dtProp{{name: "name", value: []byte("device-tree\x00")},
+		{name: "model", value: []byte("iPad14,1\x00")}}, children: []*dtNode{{
+		props: []dtProp{{name: "name", value: []byte("arm-io\x00")}}, children: []*dtNode{{
+			props: []dtProp{{name: "name", value: []byte("disp0\x00")},
+				{name: "device_type", value: []byte("display-subsystem\x00")}},
+		}, {
+			props: []dtProp{{name: "name", value: []byte("dispext0\x00")},
+				{name: "device_type", value: []byte("ext-display-subsystem\x00")}},
+		}},
+	}}}
+	root := t.TempDir()
+	dir := filepath.Join(root, registryDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, registryTree), encodeDT(dt), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRegistryAndStamp(dir, nodeValue(buildRegistry(dt, false)), "pad-12\n"); err != nil {
+		t.Fatal(err)
+	}
+	if made, err := refreshRegistry(root, ""); err != nil || !made {
+		t.Fatalf("pad-12 refresh: made=%v err=%v", made, err)
+	}
+	stamp, err := os.ReadFile(filepath.Join(dir, registryStamp))
+	if err != nil || string(stamp) != padRegistryVersion || string(stamp) == "pad-12\n" {
+		t.Fatalf("iPad upgrade stamp=%q err=%v", stamp, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, registryFile))
+	if err != nil || bytes.Contains(data, []byte("ext-display-subsystem")) {
+		t.Fatalf("unserved external display still advertised after refresh: %v", err)
+	}
+}
+
+func TestMigrateExternalDisplayPipePreservesBackedService(t *testing.T) {
+	for _, backed := range []bool{false, true} {
+		pipe := &regNode{name: "dispext0", class: "IOService", planes: 2}
+		if backed {
+			pipe.children = []*regNode{{name: "display", class: "IOMobileFramebufferShim", planes: 1}}
+		}
+		v := nodeValue(&regNode{name: "Root", class: "IORegistryEntry", planes: 3,
+			children: []*regNode{pipe}})
+		removeDeviceTreeNodes(v)
+		present := bytes.Contains(serializeRegistry(v), []byte("dispext0"))
+		if present != backed {
+			t.Fatalf("external pipe with framebuffer=%v: retained=%v", backed, present)
+		}
+	}
+}
+
 func TestParseDTRejectsTruncatedPropertyPadding(t *testing.T) {
 	b := u32(1)
 	b = append(b, u32(0)...)
