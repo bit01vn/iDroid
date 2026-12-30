@@ -34,6 +34,7 @@ class FakeTree:
         self.tid = 322
         self.start = 88
         self.ticks = 100
+        write(self.proc / "sys/kernel/random/boot_id", "boot-test\n")
         self.runtime = 1_000_000
         self.wait = 2_000_000
         self.make_proc()
@@ -94,7 +95,26 @@ class Boot90SamplerTests(unittest.TestCase):
             sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc)
             self.assertTrue(sample.register_exec("SpringBoard", tree.pid))
             self.assertFalse(sample.register_exec("asd", tree.pid))
-            self.assertEqual(sample.targets["SpringBoard"]["source"], "exec_log+cmdline/comm")
+            self.assertEqual(sample.targets["SpringBoard"]["source"], "exec_record+cmdline/comm")
+            sample.close()
+
+    def test_role_matching_ignores_option_values_after_executable(self):
+        argv = ["/usr/bin/python3", "scripts/validate_async_ui.py", "--gpu-host",
+                "/home/user/build/gpu-host"]
+        self.assertIsNone(sampler._role(argv))
+        self.assertEqual(sampler._role(["/usr/bin/gpu-host", "--worker"]), "gpu-host")
+        self.assertEqual(sampler._role(["/usr/bin/python3", "/opt/tools/gpu-host"]), "gpu-host")
+
+    def test_session_registration_requires_matching_boot_id_and_starttime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = FakeTree(tmp)
+            out = Path(tmp) / "samples.jsonl"
+            sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc)
+            self.assertTrue(sample.register_exec("gpu-host", tree.pid,
+                                                 expected_identity="boot-test:88"))
+            self.assertEqual(sample.targets["gpu-host"]["source"], "session+identity")
+            self.assertFalse(sample.register_exec("gpu-host", tree.pid,
+                                                  expected_identity="boot-test:87"))
             sample.close()
 
     def test_guest_comm_maps_when_host_cmdline_is_only_the_ikernel_launcher(self):
@@ -104,7 +124,7 @@ class Boot90SamplerTests(unittest.TestCase):
             out = Path(tmp) / "samples.jsonl"
             sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc)
             self.assertTrue(sample.register_exec("SpringBoard", tree.pid))
-            self.assertEqual(sample.targets["SpringBoard"]["source"], "exec_log+cmdline/comm")
+            self.assertEqual(sample.targets["SpringBoard"]["source"], "exec_record+cmdline/comm")
             sample.close()
 
     def test_pid_reuse_drops_stale_mapping_and_marks_missing_sample(self):

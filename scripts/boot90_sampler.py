@@ -39,9 +39,16 @@ def _cmdline(path: Path) -> list[str]:
 
 
 def _role(argv: list[str]) -> str | None:
-    names = [Path(arg).name for arg in argv]
+    """Identify the executable, never an unrelated option value later in argv."""
+    if not argv:
+        return None
+    names = [Path(argv[0]).name]
+    # Script-backed roles use argv[1] as their script path. Keep this whitelist
+    # narrow so a runner argument such as `--gpu-host /path/gpu-host` cannot match.
+    if names[0] in {"python", "python3", "python3.12", "sh", "bash"} and len(argv) > 1:
+        names.append(Path(argv[1]).name)
     for role in ROLES:
-        if role in names or (role == "gpu-host" and any("gpu-host" in n for n in names)):
+        if role in names:
             return role
     return None
 
@@ -88,23 +95,35 @@ class Boot90Sampler:
             return None
         return stat["starttime"]
 
-    def register_exec(self, role: str, pid: int) -> bool:
-        """Register PID from a namespace exec event, verifying cmdline and starttime."""
+    def register_exec(self, role: str, pid: int, *, expected_identity: str | None = None) -> bool:
+        """Register a target from an exec/session record with PID reuse checks.
+
+        When expected_identity is supplied by a trusted session record, it must
+        match Linux boot_id:starttime. Otherwise cmdline argv[0]/script or Linux
+        comm must independently identify the requested role.
+        """
         if role not in ROLES or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
             return False
         base = self.proc_root / str(pid)
         try:
             argv = _cmdline(base / "cmdline")
             comm = _read(base / "comm").strip()
-            if _role(argv) != role and Path(comm).name != role and not (role == "gpu-host" and "gpu-host" in comm):
-                return False
             identity = self._identity(pid)
             if identity is None:
                 return False
+            if expected_identity is not None:
+                boot_id = _read(self.proc_root / "sys/kernel/random/boot_id").strip()
+                if expected_identity != f"{boot_id}:{identity}":
+                    return False
+                source = "session+identity"
+            else:
+                if _role(argv) != role and Path(comm).name != role:
+                    return False
+                source = "exec_record+cmdline/comm"
         except (OSError, ValueError, IndexError):
             return False
         self.targets[role] = {"pid": pid, "starttime": identity, "argv": argv,
-                              "source": "exec_log+cmdline/comm"}
+                              "source": source}
         return True
 
     def discover(self, now_ns: int | None = None) -> None:
