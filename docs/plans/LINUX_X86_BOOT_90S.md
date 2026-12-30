@@ -66,6 +66,16 @@ Tách riêng migration, resume, Android và WSL.
   stamp/hash vẫn `pad-12` và khớp trước/sau candidate; kết quả overlay là
   `pad-13`, registry SHA256
   `7257eed6745330a4ae87ab7778bd0d6f12c0b862df86564b0e9252c88e40ed95`.
+- T09 profile-on cặp dùng cùng refresh `pad-13`; bảng chuẩn là
+  `build/boot90/T09-profile-report.csv`, phần diễn giải ở
+  `build/boot90/T09-profile-summary.md`. A confirmed cold/warm là
+  99,390/88,032 s; B confirmed 111,145/96,509 s; B upper bound
+  111,965/97,019 s. Cả hai phase hợp lệ, soak xong và xác nhận B. Chỉ A warm
+  của một cặp profile-on dưới 90 s; không phải nghiệm thu. So với cặp
+  profile-off T09, A cold muộn 2,407 s và A warm sớm 0,971 s; một cặp không
+  đủ tách nhiễu hay kết luận về profile.
+- T10 đang chạy các phép X/Y và Y/X; chưa chọn treatment hoặc tuyên bố đạt
+  mục tiêu.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
   `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`, `9c139fdc`.
