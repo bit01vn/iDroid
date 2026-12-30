@@ -1,5 +1,47 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 21: rebuilt fast-miss candidate passes protected guest smoke
+
+The separate `fast16c` cold diagnostic reached visually verified Home and
+passed the 30-second same-stream soak. First connection/frame were
+23.83/74.12 seconds. Manual Home verification was at 255.58 seconds after
+launch; inspection timing is not a precise readiness measure. Writer final
+counters: 21,697 received/stored, zero rejected/errors. The whole-run scope
+recorded zero memory.max/OOM events. Session stop and collector exited zero;
+root independently verified the scope inactive and both ports without
+listeners. Runtime/source Data/disk and the original pilot binary remain
+unchanged. Only ignored build and temporary artifacts contain candidate media.
+
+Its approximately 180.10-second window consumed 2,217.23 CPU seconds versus
+2,198.11 for the old async cold pilot. First-frame difference was about one
+second. With one sample per candidate, these numbers establish no whole-boot
+improvement; the host microbenchmark benefit does not imply UI acceleration.
+The change is retained for its tested removal of unnecessary syscalls, not as
+a claim of native responsiveness. No warm/full app/endurance acceptance was
+performed for this new candidate. Production async remains OFF.
+
+Current validated scope: five successful protected Home/short-soak boots
+(private cold/warm, old async cold/warm, new async cold), six native suites
+and the same six under ASan/UBSan, 13 translated compatibility/fork/map/FD tests,
+one synthetic ikernel cold/warm/writer-down test, and 17 runner/collector tests
+including real namespace/source/disk isolation. Setup failures are documented
+separately and are not successful guest trials. Raw logs/images stay in `/tmp`.
+
+Next gates, in order:
+
+1. Add low-volume summary counters for prehit/translate, lookup miss and
+   generation-key cost in a diagnostic candidate; distinguish producer drops
+   from writer accepts without per-TB logging contaminating timing. Keep all
+   CPU/file-generation/fork compatibility gates mandatory.
+2. Diagnose input end-to-end on a private control: panel receipt, HID queue
+   delivery and rendered page/app completion. API HTTP 204 is insufficient.
+   Retest Settings and Files, preserving widget/watchdog evidence.
+3. Only after functional input/app gates pass, run repeated AB/BA with matched
+   caches/resource limits and a real writer control, then longer endurance.
+   Whole-cgroup I/O and input-to-glass latency are still unknown. Do not enable
+   async by default, call P1b/P2a complete, or advance a native-smoothness claim
+   from the current short boot/stream smoke results.
+
 ## Async writer phase 20: cold/warm pilot complete; no rollout acceptance
 
 All four protected boots reached visually verified Home and passed the
@@ -39,11 +81,15 @@ hash matched the pinned pilot. New candidate SHA256:
 `e503d35777abe6d3b00e3aac20ab1ebd7954f2915dbd2f550436cb618840f408`.
 It passed 13 translated tests covering async/fork/map, CPU identity,
 file-generation and FD lifecycle, plus synthetic ikernel cold/warm/writer-down.
-A fresh one-boot `fast16` protected diagnostic is now running with the same
-16 GiB/16-core bounds, original matched GPU pair and unchanged private source.
-It uses a transient systemd service with RuntimeMaxSec=650 and control-group
-cleanup so a tool-wrapper lifetime cannot orphan an unbounded experiment.
-The original pinned pilot binary and production runtime remain unchanged.
+The attempted one-boot `fast16` transient-service diagnostic failed before
+guest launch: that service context could not write `/proc/self/uid_map`.
+`fast16b` confirmed the same restriction with controller logging. No global
+namespace/security policy was changed. A fresh `fast16c` diagnostic now uses
+the previously validated scope launch context, independent controller logs,
+16 GiB/16-core caps and the runner's finite 480-second boot/30-second soak
+deadlines. Source root/disk remain read only, and PID-namespace teardown is
+retained. The original pinned pilot binary and production runtime remain
+unchanged. Do not count either service setup attempt as a guest result.
 
 ## Async writer phase 19: host-tested unchanged-store miss fast path
 
