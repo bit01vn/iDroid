@@ -1,5 +1,7 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+Kế hoạch tiếp theo cho GPT‑6 Luna — [Boot đến Home trong ≤90 giây](LINUX_X86_BOOT_90S.md). Bắt đầu từ T00.
+
 ## Private mode phase 46: Patch 22 Async GOTO_TB bring-up, QEMU LTO/PGO/Clang trials, and build cleanup
 
 - **Patch 22 (`tools/linux_x86/patches/qemu-10.2-shared-tb-copy-goto-tb.patch`, `build/host-kernel-tools/qemu-copy-goto-tb/qemu-aarch64`):**

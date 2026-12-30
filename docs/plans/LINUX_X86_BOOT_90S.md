@@ -1,0 +1,240 @@
+# Linux x86_64 — kế hoạch giảm thời gian boot xuống ≤90 giây
+
+**Trạng thái đề xuất. Chưa có lần chạy đạt 90 giây.** Đọc [handoff pha 45–46](LINUX_X86_HANDOFF.md)
+và AGENTS.md. Dùng kế hoạch này cho mốc 90 giây trước khi quay lại
+[kế hoạch 30 giây](LINUX_X86_BOOT_30S.md). Phạm vi là Ubuntu native, i5-13500,
+iPadOS đã khởi tạo Data, NVIDIA, độ phân giải gốc, panel native, QEMU private.
+Tách riêng migration, resume, Android và WSL.
+
+## Cách giao việc cho GPT‑6 Luna
+
+Sao chép đoạn sau vào phiên mới và thay mã việc.
+
+> Đọc AGENTS.md và docs/plans/LINUX_X86_BOOT_90S.md. Thực hiện đúng một việc T00.
+> Đọc đầu vào của việc đó, kiểm tra git status và kết quả bước trước. Nếu thiếu
+> bằng chứng, chỉ hoàn thành phần kiểm thử độc lập và ghi rõ phần bị chặn.
+> Với thay đổi mã, viết test tái hiện trước, sửa nhỏ nhất, chạy lại test.
+> Giữ mặc định sản phẩm. Ghi biên bản theo mẫu cuối file. Không tự chuyển sang
+> việc khác, không commit nếu chưa được yêu cầu.
+
+Mỗi ô chỉ đánh dấu sau khi có bằng chứng. Với T05–T09, hoàn thành một phép
+thử dù kết quả âm cũng được đánh dấu, ghi rõ giữ hay loại. Không yêu cầu
+một phiên vừa sửa QEMU vừa sửa kernel. Tách công việc đo khỏi sửa hành vi.
+
+## Định nghĩa đạt và khoảng cách
+
+Giữ chỉ tiêu của handoff là **A xác nhận ≤90,000 giây**. Ngoài ra báo riêng
+**B xác nhận ≤90,000 giây** cho mục tiêu Home tương tác. Nếu chỉ A đạt,
+ghi “Home hiển thị đạt, tương tác chưa đạt”. B phải thành công trong mọi lượt.
+Không dùng logo, đồng hồ web, exit 0 hay một lần thấy A để kết luận.
+
+| Pha 45, O3 native | Frame 1 theo poll | A xác nhận | B xác nhận | Cần giảm tới A / B |
+|---|---:|---:|---:|---:|
+| Cold | 44,87 | 129,09 | 148,43 | 39,09 / 58,43 s |
+| Warm | 43,87 | 125,11 | 139,62 | 35,11 / 49,62 s |
+
+Mỗi hàng là một quan sát lịch sử. Nếu frame đầu vẫn ở 45 s thì còn 45 s
+cho cả đoạn tới A, so với khoảng 84 s cold hiện tại. Để cả B đạt, thử phân
+bổ 38 s đến frame 1, 40 s đến A và 12 s đến B. Đây là ngân sách để chọn
+đoạn cần khảo sát, không phải dự báo mức cải thiện.
+
+Trong từng thư mục cold hoặc warm, lấy t0 từ result.json/start_ns. Tính
+(t_ns − t0)/1e9 trước khi làm tròn. Dùng observation.json, trường
+a.confirmed.published_ns và b.confirmed.published_ns. Đối chiếu với
+home_verification trong result.json. Báo thêm home_appearance_ns (A đầu tiên)
+và home_response_ns (cận trên quan sát B). Kiểm tra outcome b_confirmed,
+cùng stream và generation, revision tăng từ A đến B. Tách first_frame_s
+theo poll khỏi mốc encode của collector. Không trộn hai nguồn khi so sánh.
+
+## T00–T03 · Khóa phép đo trước khi tối ưu
+
+- [ ] **T00 · Kiểm kê, không boot.** Chạy khối dưới ở gốc repo bằng Bash.
+  Lưu revision, diff liên quan, topology, phiên bản driver, SHA256 các binary,
+  ảnh chuẩn và từng file bundle vào build/boot90/. Xác minh hai ảnh đúng trang,
+  cùng kích thước, khác nhau và lấy từ phiên độc lập đã kiểm tra. Nếu thư mục
+  tạm hết hạn, dùng cặp chuẩn cục bộ đã xác thực khác và khóa lại baseline.
+  Không đưa ảnh, firmware, log thô vào Git. Kiểm tra nguồn không có phiên
+  đang ghi, cổng trống và đủ dung lượng. Binary có sẵn có thể cũ hơn HEAD.
+
+```bash
+git status --short
+git rev-parse HEAD
+lscpu -e=CPU,CORE,SOCKET,ONLINE,MAXMHZ
+nvidia-smi --query-gpu=name,driver_version --format=csv
+mkdir -p build/boot90
+bin="$HOME/.local/share/idroid-x86/runtime/bin"
+qemu="$PWD/build/host-kernel-tools/qemu-native-o3-build/qemu-aarch64"
+ik="$PWD/build/sealed-tsd-candidate/ikernel"
+bundle="$PWD/build/gpu/bundle/reims-graphics.bundle"
+refs=/tmp/idroid-timeline-o3native-v1/cold
+sha256sum "$qemu" "$ik" "$bin"/{exec-validation-helper,gpu-host,libidroid-panel-encoder.so} \
+  build/host-kernel-tools/shared-tb-writer "$refs"/{a,b}-confirmed.jpg
+find "$bundle" -type f -exec sha256sum {} + | sort
+PYTHONPATH=scripts python3 -m unittest scripts/test_{validate_async_ui,observe_private_home,collect_linux_x86_ui_soak}.py
+```
+
+- [ ] **T01 · Báo cáo chỉ đọc.** Tạo scripts/report_boot90.py và
+  scripts/test_report_boot90.py. CLI nhận một hoặc nhiều thư mục lượt chạy,
+  in CSV mỗi pha một dòng, kể cả pha thiếu. Cột run, phase, connected,
+  frame_poll, frame_encode, A_first, A_confirmed, B_confirmed, B_upper,
+  frame_to_A, A_to_B, valid, reason. Đọc metrics.jsonl.summary.json theo
+  schema thực của scripts/collect_linux_x86_ui_soak.py. Để trống mốc phụ
+  thiếu. Kiểm tra t0 hai file khớp, thời gian tăng hợp lệ, không vượt end_ns,
+  start_exit/collector_exit/stop_exit đều 0, soak_completed true, không error.
+  Phân biệt lỗi đo với vượt 90 s. Test JSON tổng hợp cho đúng 90 s, 90 s + 1 ns,
+  đảo mốc, đổi stream/generation, thiếu B, timeout, collector -9 và thiếu warm.
+  Đối chiếu thủ công bằng đoạn dưới, dự kiến 129.75 và 152.53 nếu mẫu còn.
+
+```bash
+python3 - "$refs" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+r, o = [json.loads((p / f'{n}.json').read_text()) for n in ('result','observation')]
+assert r['start_ns'] == o['start_ns']
+for page in ('a','b'):
+    print(page, round((o[page]['confirmed']['published_ns']-r['start_ns'])/1e9, 2))
+PY
+```
+
+- [ ] **T02a · Dọn trùng có kiểm thử.** Trong scripts/validate_async_ui.py
+  có ba định nghĩa run_home_observer và hai đoạn kiểm tra reference.
+  So sánh từng bản với bản cuối đang chạy, giữ nguyên hành vi bản cuối.
+  Test thiếu ảnh và xác nhận retry 3 s, interval 0,5 s, stable 1 s.
+  Chạy lại bộ T00 và test T01. Không đổi ngưỡng nhận dạng.
+- [ ] **T02b · Soak thật sau B.** observe_boot hiện đặt soak_end từ frame
+  đầu rồi gọi observer đồng bộ. Khi observer trả về, hạn soak có thể đã qua.
+  Thêm cờ opt-in mới `--soak-after-b` yêu cầu --observe-home và loại trừ
+  --require-home-marker. Khi bật, chỉ đặt soak_end sau b_confirmed hợp lệ,
+  quá deadline hoặc thiếu B phải fail và vẫn chạy finally. Dùng đồng hồ giả
+  kiểm tra frame 45, B 140, soak 30 thì dừng sớm nhất 170. Test B timeout,
+  đổi stream khi soak, tiến trình chết, cleanup và đường mặc định. Ghi thời
+  điểm bắt đầu/kết thúc soak. Giữ kiểm tra giới hạn log và tài nguyên.
+- [ ] **T03 · Baseline mới.** Sau T02b, chạy lệnh sau 3 lần độc lập, mỗi
+  lần tạo out mới trong cùng shell đã khai báo T00. Cold là overlay mới,
+  warm là boot thứ hai cùng overlay. Không xóa page cache máy. Không dùng
+  session đang chạy. Nếu systemd hoặc namespace lỗi, lưu stderr và sửa
+  môi trường trước khi đo. Giữ nguyên mọi kiểm tra an toàn của validator.
+
+```bash
+out="$(mktemp -d /tmp/b90.XXXXXX)/run"
+systemd-run --user --scope -p MemoryMax=16G -p CPUQuota=1600% \
+  python3 scripts/validate_async_ui.py --mode private --boots 2 \
+  --source "$HOME/idroid-ipad/root" --output "$out" --qemu "$qemu" --ikernel "$ik" \
+  --helper "$bin/exec-validation-helper" --gpu-host "$bin/gpu-host" \
+  --gpu-bundle "$bundle" --panel-encoder "$bin/libidroid-panel-encoder.so" \
+  --writer "$PWD/build/host-kernel-tools/shared-tb-writer" \
+  --panel-port 19601 --web-port 19602 --tb-mib 128 --surface-mib 128 \
+  --boot-seconds 180 --soak-seconds 30 --boot-metrics --observe-home \
+  --reference-a "$refs/a-confirmed.jpg" --reference-b "$refs/b-confirmed.jpg" \
+  --soak-after-b
+python3 scripts/report_boot90.py "$out"
+```
+
+Lệnh T03 phụ thuộc hai tiện ích mới T01 và T02b. Để tái hiện harness cũ,
+bỏ cờ cuối và lệnh report, dùng đoạn Python T01 cho từng pha. Không trộn
+kết quả cũ với baseline mới. Báo median, min, max riêng cold và warm. Nếu
+A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trước T04.
+
+## T04–T09 · Chọn thay đổi từ số đo
+
+- [ ] **T04a · Định vị thời gian.** Thêm bộ lấy mẫu Python opt-in cho
+  collector và test bằng procfs giả. Mỗi 1 s ghi monotonic_ns, cpu.stat,
+  memory.events, memory.current, memory.swap.current, cpu.pressure của cgroup
+  đang chạy. Trong namespace, ánh xạ PID theo log exec và cmdline, phân biệt
+  PID tái sử dụng bằng starttime. Với SpringBoard, backboardd, asd và
+  gpu-host, ghi delta utime+stime chia SC_CLK_TCK, schedstat theo TID
+  (runtime, runqueue wait), nice, CPU và Cpus_allowed_list. Bỏ qua PID vừa
+  thoát, đánh dấu số mẫu thiếu. Giới hạn file 16 MiB và dừng cùng collector.
+  Không cộng CPU toàn process với CPU từng thread.
+- [ ] **T04b · Phân tích.** Chạy profile cold/warm, chia cửa sổ t0→connect,
+  connect→frame, frame→A, A→B. In top 5 TID, CPU/s, chờ runnable, số lần
+  restart và delta throttled_usec từng đoạn. Đối chiếu một cặp không profile.
+  Nếu A lệch >3% lặp lại và giảm tần suất. Pha 45 ghi 82,83 CPU-s trong
+  85 s cho cả SpringBoard, chưa chứng minh một thread chiếm hết. Throttling
+  toàn cgroup cũng không quy đổi trực tiếp thành giây boot tiết kiệm được.
+- [ ] **T05 · Nhánh CPU bận, ưu tiên nếu một TID chạy ≥80% đoạn frame→A.**
+  Lấy mẫu riêng tiến trình SpringBoard bằng perf ở 99 Hz trong đoạn này,
+  ví dụ `perf record -F 99 -p "$pid" -o "$out/sb.data" -- sleep 30`
+  với PID nhìn từ nơi chạy perf. Kiểm tra PID và starttime trước/sau.
+  Dùng `perf report --stdio -i "$out/sb.data"`. Ghi tỷ trọng TCG dịch,
+  lookup, helper, JIT, syscall và unknown. Nếu thiếu quyền hoặc JIT không
+  có symbol, dùng counter opt-in theo process trong bản QEMU chẩn đoán,
+  tổng hợp mỗi 5 s, không log từng TB. Đếm lookup, miss, dịch lại, flush,
+  tổng thời gian dịch. Không gán unknown cho dịch mã. Chọn đúng một nhánh.
+  - **T05a** Nếu thấy flush lặp trước A, thử riêng --tb-mib 192 so với
+    128, giữ bg mặc định. Loại nếu áp lực bộ nhớ tăng hoặc flush không giảm.
+  - **T05b** Nếu lookup nóng, đọc mục “jump-cache experiment” trong handoff,
+    kiểm tra kích thước hiện hành trong nguồn build. Thử một mức tiếp theo
+    trên binary riêng, đo miss/triệu lookup và RSS. Không đổi invalidation.
+  - **T05c** Nếu một helper nóng, viết fixture so sánh đầu ra với QEMU gốc
+    gồm biên, alias và dữ liệu ngẫu nhiên seed cố định. Chỉ tối ưu helper
+    đó trong patch riêng dưới tools/linux_x86/patches/. Nếu chủ yếu là JIT
+    chưa phân loại, dừng sửa mã, thu profile chi tiết hơn. Không suy diễn
+    từ tốc độ microbenchmark sang Home.
+- [ ] **T06 · Nhánh chờ CPU.** Nếu TID chính chờ runnable ≥5 s và trùng
+  cửa sổ throttling, thử giới hạn scope T03 bằng thuộc tính AllowedCPUs
+  gồm 12 luồng P và 4 lõi E theo topology thực. Xác minh tập CPU hiệu lực
+  của từng vai trò và không có mask rỗng. Giữ CPUQuota 1600%. Không coi
+  12 luồng P là 12 lõi vật lý. Nếu wait giảm mà A chậm, loại cấu hình.
+  inner() lọc biến IDROID_ và QEMU_, không dựa vào export bên ngoài.
+- [ ] **T07 · Nhánh daemon.** Đếm exec → abort → restart của /usr/libexec/asd
+  theo PID trong ikernel.log trước A. Đối chiếu GS namespace 1024 code 1
+  với request và reply ngay trước abort. Nếu chưa đủ dấu vết, thêm log
+  opt-in giới hạn theo process và operation trong bản chẩn đoán. Chỉ sửa
+  khi có bằng chứng về sai lệch giao diện, sau khi đọc docs/architecture.md
+  và tests/abi/README.md. Viết regression test trả lời đúng cả trường hợp
+  lỗi. Không nuốt abort, giả thành công hoặc tắt daemon. Đo số restart,
+  CPU và A. Nếu không ảnh hưởng A, ghi nhận riêng là sửa ổn định.
+- [ ] **T08 · Nhánh chờ dịch vụ.** Nếu TID chính ít chạy và ít chờ runnable,
+  đối chiếu các khoảng nghỉ dài nhất với IPC, timer và service restart.
+  Ghi 3 khoảng lớn nhất kèm client, server, thời điểm gửi/nhận. Chỉ thử
+  bỏ demotion của một server có bằng chứng đang chặn SpringBoard. Xác nhận
+  nice thực qua /proc. Không hạ ưu tiên toàn bộ .appex, dasd, geod, sharingd
+  vì pha 45 từng tăng A lên 149,78 s. Nếu khoảng chờ là timer hợp lệ,
+  giữ nguyên và tìm việc độc lập có thể làm sớm hơn.
+- [ ] **T09 · Đo riêng A→B và trước frame 1.** Từ observation.json tính
+  thời gian A→swipe đầu, số retry, swipe→B đầu, B đầu→xác nhận. Đối chiếu
+  revision và tải backboardd/SpringBoard. Nếu chậm sau swipe, áp dụng T05
+  hoặc T08 vào đúng đoạn đó. Nếu trước frame chiếm tỷ lệ lớn hơn sau tối ưu,
+  dựng timeline launchd, SpringBoard exec, GPU đầu, connect và encode đầu.
+  Tìm một phụ thuộc nối tiếp có thể chạy sớm, kiểm tra thứ tự khởi tạo và
+  rollback khi lỗi. Không giảm độ phân giải, đổi ảnh chuẩn, bỏ xác nhận,
+  tăng tốc đồng hồ, bỏ job hoặc sửa firmware để đạt số đo.
+
+## T10–T11 · Quyết định giữ, loại và nghiệm thu
+
+- [ ] **T10 · Mỗi thay đổi một phép so sánh.** X là baseline gần nhất,
+  Y chỉ khác một biến. Chạy X,Y rồi Y,X, mỗi ký hiệu là một lệnh T03
+  đủ cold/warm, tắt profile. So riêng từng pha, lấy delta Y−X trong mỗi
+  cặp. Chỉ đưa vào vòng dài nếu A giảm cùng chiều cả hai cặp và median
+  giảm ≥3% ở cả hai pha, B không chậm quá 3%. Với thay đổi dành riêng cho
+  tương tác, đảo vai trò A và B. Nếu nhiễu lớn hơn mức giảm, thêm hai cặp
+  đảo thứ tự. Loại khi vẫn chưa rõ. Giữ manifest X để rollback bằng cách
+  chọn lại binary/cờ cũ. Đo lại tổ hợp đã giữ, không cộng số giây từng thử nghiệm.
+  Không quay lại async Patch 22, LTO, PGO hoặc thay compiler nếu thiếu bằng
+  chứng mới. Pha 46 async chỉ có một frame trong 180 s.
+- [ ] **T11 · Nghiệm thu độc lập.** Chạy scripts/build-linux-x86.sh nếu
+  sửa kernel/launcher, test T00–T02 và nếu sửa QEMU chạy
+  `PYTHONPATH=scripts python3 -m unittest discover -s scripts -p 'test_qemu_*.py'`
+  sau khi kiểm tra test trỏ đúng binary. Ghi rõ test skip. Chạy 5 overlay
+  X và 5 overlay Y xen kẽ, mỗi overlay cold rồi warm. Báo từng lượt,
+  median, max, số lượt ≤90 s trên 5 mỗi pha. Y cần 5/5 cold và 5/5 warm
+  cho từng chỉ tiêu công bố. Không bỏ lượt timeout. Mọi lượt Y cần đủ B,
+  soak 30 s sau B, không disconnect, không crash mới, không watchdog mới,
+  delta memory.events max/oom/oom_kill bằng 0. Kiểm tra thủ công một phiên
+  riêng mở Settings, về Home, vuốt hai chiều và xem hình có lỗi không.
+  Nếu chưa đạt, ghi số giây còn thiếu theo pha và quay T04 trên baseline
+  tốt nhất. Nếu đạt, ghi kết quả ở đầu handoff kèm hash và phạm vi kiểm chứng.
+
+### Biên bản sau mỗi phiên
+
+Lưu cục bộ ở build/boot90/Txx-runID.md. Chỉ chuyển số liệu tổng hợp vào docs.
+
+```text
+Mã việc / revision / phiên bản binary / biến duy nhất đã đổi
+Lệnh đã chạy / thư mục kết quả / test pass, fail, skip
+Pha | frame | A | B | A→B | CPU TID chính | wait | throttle | memory.events
+Bằng chứng ủng hộ hoặc bác bỏ giả thuyết
+Quyết định giữ, loại hoặc bị chặn / cách rollback
+Việc tiếp theo / file và test cần đọc / số giây còn thiếu
+```
