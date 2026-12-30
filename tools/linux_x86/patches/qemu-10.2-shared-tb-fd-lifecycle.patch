@@ -100,82 +100,68 @@
  bool idroid_preload_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
 --- a/linux-user/syscall.c
 +++ b/linux-user/syscall.c
-@@ -9685,11 +9685,30 @@
+@@ -9685,11 +9685,27 @@
          return get_errno(pidfd_getfd(arg1, arg2, arg3));
  #endif
      case TARGET_NR_close:
-+    {
-+        bool tracking = idroid_shared_fd_tracking();
-+        if (tracking) mmap_lock();
-         fd_trans_unregister(arg1);
--        return get_errno(close(arg1));
-+        ret = get_errno(close(arg1));
-+        if (tracking) {
++        if (idroid_shared_fd_tracking()) {
++            mmap_lock();
 +            idroid_shared_fds_forget((unsigned)(int)arg1, (unsigned)(int)arg1, false);
 +            mmap_unlock();
 +        }
-+        return ret;
-+    }
+         fd_trans_unregister(arg1);
+         return get_errno(close(arg1));
  #if defined(__NR_close_range) && defined(TARGET_NR_close_range)
      case TARGET_NR_close_range:
-+    {
-+        bool tracking = idroid_shared_fd_tracking();
-+        if (tracking) mmap_lock();
-         ret = get_errno(sys_close_range(arg1, arg2, arg3));
-+        if (tracking && ret == 0) {
++        if (idroid_shared_fd_tracking()) {
 +            if (arg3 & CLOSE_RANGE_UNSHARE) {
++                mmap_lock();
 +                idroid_shared_fds_forget(0, UINT_MAX, true);
++                mmap_unlock();
 +            } else if (!(arg3 & CLOSE_RANGE_CLOEXEC)) {
++                mmap_lock();
 +                idroid_shared_fds_forget(arg1, arg2, false);
++                mmap_unlock();
 +            }
 +        }
+         ret = get_errno(sys_close_range(arg1, arg2, arg3));
          if (ret == 0 && !(arg3 & CLOSE_RANGE_CLOEXEC)) {
              abi_long fd, maxfd;
              maxfd = MIN(arg2, target_fd_max);
-@@ -9697,7 +9716,9 @@
-                 fd_trans_unregister(fd);
-             }
-         }
-+        if (tracking) mmap_unlock();
-         return ret;
-+    }
- #endif
- 
-     case TARGET_NR_brk:
-@@ -10246,11 +10267,17 @@
+@@ -10246,11 +10262,16 @@
          return ret;
  #ifdef TARGET_NR_dup2
      case TARGET_NR_dup2:
-+    {
-+        bool tracking = idroid_shared_fd_tracking();
-+        if (tracking) mmap_lock();
++        if (idroid_shared_fd_tracking() && arg1 != arg2) {
++            mmap_lock();
++            idroid_shared_fds_forget(arg2, arg2, false);
++            mmap_unlock();
++        }
          ret = get_errno(dup2(arg1, arg2));
          if (ret >= 0) {
-+            if (tracking && arg1 != arg2) idroid_shared_fds_forget(arg2, arg2, false);
              fd_trans_dup(arg1, arg2);
          }
-+        if (tracking) mmap_unlock();
          return ret;
-+    }
  #endif
  #if defined(CONFIG_DUP3) && defined(TARGET_NR_dup3)
      case TARGET_NR_dup3:
-@@ -10261,10 +10288,14 @@
+@@ -10261,10 +10282,15 @@
              return -EINVAL;
          }
          host_flags = target_to_host_bitmask(arg3, fcntl_flags_tbl);
-+        bool tracking = idroid_shared_fd_tracking();
-+        if (tracking) mmap_lock();
++        if (idroid_shared_fd_tracking() && arg1 != arg2) {
++            mmap_lock();
++            idroid_shared_fds_forget(arg2, arg2, false);
++            mmap_unlock();
++        }
          ret = get_errno(dup3(arg1, arg2, host_flags));
          if (ret >= 0) {
-+            if (tracking) idroid_shared_fds_forget(arg2, arg2, false);
              fd_trans_dup(arg1, arg2);
          }
-+        if (tracking) mmap_unlock();
          return ret;
      }
  #endif
-@@ -14119,7 +14150,16 @@
+@@ -14119,7 +14145,16 @@
  #endif
  #if defined(TARGET_NR_unshare) && defined(CONFIG_SETNS)
      case TARGET_NR_unshare:

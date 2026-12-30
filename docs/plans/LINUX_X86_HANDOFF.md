@@ -1,5 +1,24 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 11: pre-close `mmap_lock` release & blocking-close serialization fix
+
+Measured the blocking-close serialization cost of `tools/linux_x86/patches/qemu-10.2-shared-tb-fd-lifecycle.patch` on `/tmp/idroid-cpu-key-work/sourcebuild/qemu-aarch64` with `IDROID_QEMU_ASYNC_TB=1` active:
+
+- **Uncontended overhead (`n=10,000`):** `close(dup(/dev/null))` 421.3 ns vs 416.7 ns private (~5 ns); `dup2(/dev/null)` 426.6 ns vs 412.5 ns private (~14 ns); `close_range(1 fd)` 406.5 ns vs 397.9 ns private (~9 ns).
+- **Contended blocking `close(SO_LINGER=1s)` with concurrent `mmap+exec+munmap`:** private mode completed 9,611 iterations (mean 9,986.7 ns, max 183,047 ns), whereas holding `mmap_lock()` across the host `close()` under `IDROID_QEMU_ASYNC_TB=1` stalled the worker for the full 1.020 s close (346 iterations, mean 2,962,012.8 ns, max 1,020,362,420 ns).
+
+**Fix:** Updated `tools/linux_x86/patches/qemu-10.2-shared-tb-fd-lifecycle.patch` so `TARGET_NR_close`, `TARGET_NR_close_range`, `TARGET_NR_dup2`, and `TARGET_NR_dup3` acquire `mmap_lock()`, call `idroid_shared_fds_forget(...)`, and `mmap_unlock()` **before** invoking `close` / `sys_close_range` / `dup2` / `dup3` (`TARGET_NR_unshare` retains `mmap_lock()` around `unshare(CLONE_FILES)`). Internal cache FD handles are cleared before the kernel frees the guest FD number, preventing reuse races without holding `mmap_lock()` across blocking host closes.
+
+**Verification (after final edit):**
+- Rebuilt `/tmp/idroid-cpu-key-work/sourcebuild/qemu-aarch64` (`ninja -j2`) and re-ran the `SO_LINGER=1s` `IDROID_QEMU_ASYNC_TB=1` benchmark: `close_ms=41.20 max_mmap_exec_ms=0.20 mmap_iters=12147` (1.020 s stall eliminated).
+- `tests/host/linux_x86/test_qemu_shared_async.py`: **8/8 PASS** (2.621 s).
+- `tests.host.linux_x86.integration.test_async_ikernel_smoke`: **1/1 PASS** (1.240 s).
+- `tests.host.linux_x86.test_session_async_tb`: **9/9 PASS** (4.822 s).
+- `tests.host.linux_x86.{test_qemu_shared_fd_lifecycle,test_qemu_shared_child_reconnect,test_qemu_shared_tb_file_generation,test_qemu_shared_cpu_identity}`: **8/8 PASS** (4.571 s).
+- `tests.host.linux_x86.integration.test_build_qemu_shared_experimental`: **2/2 PASS** (1.352 s, zero-fuzz patch application verified).
+
+**Remaining open:** Full firmware UI boot/soak, GPU frames/input, app-launch watchdogs, and matched CPU/I/O/latency A/B (source firmware rootfs not present in this workspace/sandbox). Note that `tools/linux_x86/linux_session.py` currently hardcodes `IDROID_QEMU_ASYNC_CORE_STORE` and `IDROID_QEMU_SHARED_TB_DIR` under `root.parent/cache/tb_multi/async-v1`, so protected A/B runs should use an isolated overlay `root` or add an explicit cache-dir override; `benchmark_linux_x86_ipad.py` scans `/proc` globally and must run A/B arms sequentially. Normal runtime async remains OFF.
+
 ## Async writer phase 10: protected firmware command validation
 
 Root ran actual firmware `/bin/ps` and `/bin/df` through the final candidate
