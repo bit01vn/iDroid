@@ -564,6 +564,10 @@ def collect(args, stop_event: threading.Event | None = None, boot_metrics: bool 
             session = _read_json(state_dir / "session.json") or {}
             if session:
                 last_session = session
+            gpu_host = session.get("gpu-host")
+            if profile is not None and isinstance(gpu_host, dict):
+                profile.register_exec("gpu-host", gpu_host.get("pid"),
+                                      expected_identity=gpu_host.get("start"))
             process_data = {}
             for role in ROLES:
                 record = session.get(role)

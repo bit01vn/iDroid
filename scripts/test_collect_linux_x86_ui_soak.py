@@ -57,8 +57,12 @@ class CollectorTest(unittest.TestCase):
                 '--cgroup-root', str(cgroup_root)])
             args.profile_proc_root = proc
             payload = {'connected': False, 'frames': 0, 'recent_frames': []}
+            (root / 'session.json').write_text(json.dumps({
+                'gpu-host': {'pid': 123, 'start': 'boot-test:77'}}))
             with patch.object(collector, 'fetch_metrics', return_value=payload), \
-                 patch.object(collector, 'self_cgroup_snapshot', return_value={'status': 'unknown'}):
+                 patch.object(collector, 'self_cgroup_snapshot', return_value={'status': 'unknown'}), \
+                 patch.object(collector.Boot90Sampler, 'register_exec', autospec=True,
+                              return_value=True) as register_exec:
                 summary = collector.collect(args)
             profile_path = root / 'metrics.boot90-profile.jsonl'
             rows = [json.loads(line) for line in profile_path.read_text().splitlines()]
@@ -68,6 +72,8 @@ class CollectorTest(unittest.TestCase):
             self.assertEqual(summary['boot90_profile']['sample_interval_s'], 1.0)
             self.assertEqual(summary['boot90_profile']['max_bytes'], 16 * 1024 * 1024)
             self.assertEqual(collector.sampler_cgroup_dir(proc, cgroup_root), cgroup.resolve())
+            register_exec.assert_any_call(unittest.mock.ANY, 'gpu-host', 123,
+                                          expected_identity='boot-test:77')
 
     def test_existing_metrics_output_does_not_leave_profile_sidecar(self):
         with tempfile.TemporaryDirectory() as temp:
