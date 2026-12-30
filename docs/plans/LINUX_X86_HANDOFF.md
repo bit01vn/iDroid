@@ -1,5 +1,86 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Private mode phase 42: measurement harness, cgroup-aware swap pressure, and E-core daemon placement (128 MiB TB)
+
+- **Measurement harness (Step 1 of `LINUX_X86_BOOT_30S.md`):** added `--boot-metrics` (`boot_milestones`) in `scripts/collect_linux_x86_ui_soak.py`, integrated `--observe-home` / `--reference-a` / `--reference-b` / `retry_swipe_seconds=3.0` in `scripts/validate_async_ui.py`, and added synthetic labeled-image suite and boundary tests in `scripts/test_observe_private_home.py`, `scripts/test_validate_async_ui.py`, and `scripts/test_collect_linux_x86_ui_soak.py` (39 tests: 38 passed, 1 opt-in skip).
+- **Cgroup-aware swap pressure (`kernel/proc.h`, `kernel/proc.cpp`, `tests/host/memoryswaptest.cpp`):** `shed_under_pressure()` now uses the finite cgroup `memory.max` as `swap_basis_kb` when `window.limited` is true and engages `swap_pressure_policy` before the 60 s grace period when `pct < ondemand_pct` and `swap_used_pct >= 15` (with `cgroup_limited` lowering `fg_daemon_pressure` swap threshold from 45% to 25%). Verified in `/tmp/idroid-private-cgswap-v2/cold` (`--tb-mib 128`, 16 GiB / 16 cores): `memory_peak_bytes = 15.04 GiB`, `memory_events.max = 0`, `sock_throttled = 0` (vs `15,477` / `15,448` in `gap54`), `first_connected_s = 12.82 s`, `first_frame_s = 45.95 s` (cold shader cache), `Home A = 130.48 s`, `Home B = 150.97 s`, `cpu_throttled_usec = 59.88 s`.
+- **E-core daemon placement (`scripts/idroid-x86`):** expanded default `E_CORES` with `audiomxd,UserEventAgent,PerfPowerServices,locationd,passd,imagent,amsaccountsd,searchd,searchpartyd,asd,PosterBoard` (keeping `chronod` excluded per `test_session_forwards_hybrid_core_placement_flags_to_ikernel`). Verified in `/tmp/idroid-private-ecores-v1/cold` (`--tb-mib 128`): `cpu_throttled_usec = 50.67 s` (`nr_throttled = 300`), `memory_peak_bytes = 14.75 GiB`, `memory_events.max = 0`, `first_connected_s = 11.80 s`, `first_frame_s = 45.91 s`, `Home A = 128.93 s`, `Home B = 138.96 s` (-12.01 s vs `cgswap-v2`).
+- **Build & host tests:** `scripts/build-linux-x86.sh` passed (15/15 C++20 platform tests, 136/136 Python tests).
+- **Open issue:** `collect_linux_x86_ui_soak.py` still exits `-9` during `stop_collector` inside `validate_async_ui.py` after `stop`, blocking `--boots 2` warm-phase completion.
+
+## Async writer phase 41: Private mode baseline (45.96 s) and Patch-20 CF_PCREL+GOTO_TB revert
+
+- Patch 20 (`qemu-10.2-shared-tb-local-goto-tb.patch`) enabled `GOTO_TB` alongside `CF_PCREL` for non-precacheable TBs, passed all 8 `test_qemu_*.py` modules (31/31), and ran the 20M-loop microbenchmark in 19.9 ms (down from 246 ms on Patch 19). However, on the real guest boot (`/tmp/idgototb-V9w2Gl`), `ikernel` failed at 47 s with `host fault signal 11 pc 0x4bc590 lr 0x4bb708 addr 0xf600 (/sbin/launchd)`. `CF_PCREL` + `GOTO_TB` is unsafe in QEMU user-mode; Patch 20 was reverted from `scripts/build-qemu-shared-experimental.sh` and deleted.
+- A fresh 1-boot Private-mode baseline (`/tmp/idpriv-60BNvn/private`, `--mode private`, `--tb-mib 128`, `--soak-seconds 30`, using `build/sealed-tsd-candidate/ikernel` and `build/host-kernel-tools/qemu-private-chaining/qemu-aarch64`) completed cleanly (`start_exit=0`, `stop_exit=0`, `collector_exit=0`, 0 OOM/`memory.max` events):
+  - `first_connected_s = 12.81` s, `first_frame_s = 45.96` s (`45.45` s in `metrics.jsonl`), whole-cgroup CPU `903.63` s (`ikernel` `21.0` s, `gpu-host` `3.78` s; first GPU activity at `+19.4` s), `/usr/libexec/asd` `abort_with_payload` occurred 6 times.
+- Next boot-time work toward a 30 s target splits into two tracks:
+  1. Close the Async-vs-Private gap (87.41 s -> ~46 s) safely without `CF_PCREL + GOTO_TB` (e.g. testing `idroid_cflags_for_pc` clearing `CF_PCREL | CF_NO_GOTO_TB | CF_NO_GOTO_PTR` for private-only PCs together with Patch 19's zero-rejection `idroid_private_indirect_target`).
+  2. Reduce Private-mode boot time (45.96 s -> ~30 s) by addressing guest boot-time waste (such as `/usr/libexec/asd` crash-loops and widget watchdogs) and `ikernel`/TCG translation overhead.
+
+## Async writer phase 40: universal GOTO_PTR indirect chaining and map cache expansion
+
+- Boot bottleneck analysis of phase-39 warm logs (`/tmp/idsealed2-No7fQW/async/warm/`) showed `gpu-host` sat idle for ~57s before first GPU activity and compiled pipelines in milliseconds, while guest translation/execution remained the bottleneck (e.g. `pid=4328`: `key_calls=2,097,152`, `key_success=329,527`, `translate=1,283,132`, `prehit=169,236`, `map_refreshes=1,933`).
+- An initial per-PC `idroid_cflags_for_pc()` prototype regressed boot (`first_connected_s` 55.89/58.99s, `first_frame_s` 140.36/138.49s, `private_indirect_rejected=13,860,111` in `pid=5414`) and was discarded.
+- Patch 19 (`tools/linux_x86/patches/qemu-10.2-shared-tb-private-chaining.patch`) replaces it with universal `GOTO_PTR` indirect chaining (mode 2 leaves `CF_NO_GOTO_PTR` unset for both portable/imported and local TBs, `idroid_private_indirect_target` accepts all non-NULL TBs, `cpu_tb_exec` sets `last_tb = itb` and returns `NULL` when `(ret & ~TB_EXIT_MASK) == 0`, key tags bumped to `IDPRE008`/`IDCRE008`, `IDROID_MAP_CACHE_MAX` raised from 2048 to 8192).
+- Build & validation (`build/host-kernel-tools/qemu-private-chaining/qemu-aarch64`, SHA256 `30ea99041a284511c11c7bf518861302a83c10cca77aa37104dbb9963fc7b953`): 8 `test_qemu_*.py` modules passed 31/31 with `IDROID_TEST_PRIVATE_FALLBACK_CHAIN=1` (`translated_file_generation_fixture.c` `--repeat` cap raised from 4096 to 16384 to test >8192 VMAs).
+- Protected 2-boot cold/warm guest trial `/tmp/idgotoptr-RIpb86/async` (16 GiB / 16 cores, `--tb-mib 128`, bg 64, mode 2, `IDROID_QEMU_FD_OWNERSHIP=1`, 120s soak each, no `--require-home-marker`): both cold and warm exited zero (`start_exit=0`, `stop_exit=0`, `collector_exit=0`, 0 OOM/`memory.max` events).
+  - Cold: `first_connected_s=23.81` (vs 28.82s in phase 39), `first_frame_s=88.18` (vs 94.26s), `writer.stored=85,921` (0 errors/rejects), store `351,576,064` bytes, cgroup CPU `2,857.95` s.
+  - Warm: `first_connected_s=25.07` (vs 31.12s in phase 39), `first_frame_s=87.41` (vs 96.52s, **-9.11 s**), `writer.stored=86,962` (0 errors/rejects), store `707,297,280` bytes (`172,679` slots: `135,178` `IDCRE008`, `37,501` `IDPRE008`), `1,719` positive `prehit` lines (top `147,310` prehits / `19,295` sent), cgroup CPU `2,403.29` s (vs 2,504.13s).
+- Normal-runtime experimental options remain OFF.
+
+## Async writer phase 39: sealed TSD memfds and versioned content-based identity
+
+`kernel/loader.cpp` (`map_tsd_run`) now creates completed `ikernel-tsd` memfds
+with `MFD_CLOEXEC | MFD_ALLOW_SEALING` (falling back to `MFD_CLOEXEC` on
+`EINVAL`) and seals them with `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE |
+F_SEAL_SEAL` only after all page writes succeed, preserving `MAP_PRIVATE` COW
+edits and legacy fallback. Mutable arena/surface memfds (`shm.cpp`,
+`commpage.cpp`, `vm.cpp`) remain unsealed.
+`tests/host/linux_x86/unit/test_tsd_memfd_sealing.py` (2/2) and
+`scripts/build-linux-x86.sh` (15/15 C++20 platform tests, 136/136 Python tests)
+passed.
+
+Patch 17 (`tools/linux_x86/patches/qemu-10.2-shared-tb-map-epochs.patch`) built
+cleanly (`build/host-kernel-tools/qemu-map-epochs/qemu-aarch64`, SHA256
+`4a9930b763d89a85218935647850ef5b589f35a3756316b80bf1747d71dc85df`) and passed
+24/24 (1 opt-in skip) across 7 `test_qemu_*.py` modules.
+
+Patch 18 (`tools/linux_x86/patches/qemu-10.2-shared-tb-sealed-content-id.patch`)
+adds versioned content-based identity (`IDCRE005`/`IDCRE006`/`IDCRE007`) ONLY
+after verifying full `F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE`
+protection and hashing the full memfd contents (<= 256 MiB) once per lease,
+omitting `device`/`inode`/`mtime`/`ctime` while retaining `file_generation.size`,
+`norm.image_offset`, `cpu_digest`, and actual `guest[256]` /
+`idroid_guest_subset` code-byte checks. Unsealed, regular, and
+`F_SEAL_FUTURE_WRITE`-only files retain `IDPRE00*` and full `file_generation`.
+
+Build & host validation
+(`build/host-kernel-tools/qemu-sealed-content-id/qemu-aarch64`, SHA256
+`31af6cae2cc5fb8cef51fa03496e20bcd704f33ebff5ee639efb7fdff988c6c9`;
+`build/sealed-tsd-candidate/ikernel`, SHA256
+`bb4e6dc69f5ed918da67bf40e5cd478184aaa97594e5829b904772e283c16303`):
+`tests/host/linux_x86/test_qemu_sealed_content_id.py` passed all 6 required
+cases (cross-inode reuse, changed contents, unsealed & future-write-only
+rejection, COW, fork/FD reuse, CPU-model separation); 8 `test_qemu_*.py` modules
+passed 30/30 (1 opt-in skip); `test_session_async_tb.py` +
+`IDROID_TEST_PRIVATE_FALLBACK_CHAIN=1` `test_qemu_shared_fd_lifecycle.py` passed
+12/12.
+
+Protected 2-boot cold/warm guest trial `/tmp/idsealed2-No7fQW/async` (16 GiB /
+16 cores, `--tb-mib 128`, bg 64, mode 2, `IDROID_QEMU_FD_OWNERSHIP=1`, 120s soak
+each, no `--require-home-marker`): both cold and warm completed with
+`start_exit=0`, `stop_exit=0`, `collector_exit=0`, 0 OOM/`memory.max` events.
+Cold: `first_connected_s=28.82`, `first_frame_s=94.26`, `writer.stored=92,601`
+(0 rejected/errors), store `364,863,488` bytes, cgroup CPU `2,938.54` s. Warm:
+`first_connected_s=31.12`, `first_frame_s=96.52`, `writer.stored=6,559` (0
+rejected/errors, down from 89,792 in patch-15), store `389,447,680` bytes
+(+24.58 MB vs +358.18 MB in patch-15), cgroup CPU `2,504.13` s (-14.8% vs
+cold). Store `shared_core.tb` contained `95,079` slots: `75,761` `IDCRE007` and
+`19,318` `IDPRE007`. Warm `ikernel.log` recorded `1,622` positive `prehit`
+profile lines (top snapshot `169,236` prehits / `779` sent). Note: first-frame
+latency (`96.52` s warm vs `94.26` s cold) did not drop in this single
+non-UI-marker run, and normal-runtime experimental options remain OFF.
+
 ## Async writer phase 38: cold/warm complete; backing identity blocks promotion
 
 Patch-15 cold/warm in `/tmp/idleas-n9oviy7h/async` both completed the manual
