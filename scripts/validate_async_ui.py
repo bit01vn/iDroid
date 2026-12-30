@@ -158,7 +158,9 @@ class LogPump:
             fifo = state / (role + '.log')
             os.mkfifo(fifo, 0o600)
             fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
-            output = (destination / (role + '.log')).open('wb')
+            # Small timeline/profile records must be visible before shutdown;
+            # the FIFO reader already batches bytes and enforces the byte cap.
+            output = (destination / (role + '.log')).open('wb', buffering=0)
             self.entries.append([fd, output, 0])
         self.thread = threading.Thread(target=self._run, daemon=True)
 

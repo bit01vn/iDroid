@@ -1,5 +1,37 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 22: locate input delay beyond panel-to-HID delivery
+
+Terra remains out of workspace quota, so root did not retry paid work. Luna
+is implementing opt-in low-volume cache profiling; root is running a private
+(no shared-cache feature) input/app diagnostic at `/tmp/idt-6_9a3ya8/private`.
+It retains read-only source/disk bindings, a disposable overlay/sparse disk,
+16 GiB/16-core scope, a finite 600-second Home deadline and 120-second short
+soak. The pinned QEMU and matched runtime GPU pair are unchanged. Existing
+`--log timeline` is injected only for this diagnostic, so its timings are not
+an acceptance A/B cohort. No production defaults or firmware data changed.
+
+After visual Home verification, a 0.5-second horizontal swipe and a Files tap
+were sent separately. All four down/up timeline records reported queued=1.
+Source-to-HID-result intervals were approximately 1.662/0.212 ms (swipe) and
+0.127/0.140 ms (Files tap). These are timestamps through HID enqueue, not
+input-to-glass latency or proof that every swipe move was consumed. Page
+navigation was not visually verified. Files did start, showed a black launch
+screen, and later rendered its actual Recent view. The observation was about
+92 seconds after the tap and included a diagnostic stack request; it is not
+a clean measured app-ready latency. Its Browse control also visibly changed
+selection after a separate tap; completion of Browse content remains open.
+This evidence moves investigation downstream of transport/HID enqueue for
+these samples; it does not establish the guest-side root cause.
+
+The log pump now makes each drained, byte-capped FIFO chunk visible immediately
+instead of buffering small timeline/profile records until later activity or
+shutdown. No fsync/per-record logging was added. A regression checks a small
+record can be read while the pump is still alive. Root passed all 18
+runner/collector tests including the real user/mount/PID namespace test.
+The active diagnostic started before this harness change and still has the
+old buffering; subsequent trials will have live visibility.
+
 ## Async writer phase 21: rebuilt fast-miss candidate passes protected guest smoke
 
 The separate `fast16c` cold diagnostic reached visually verified Home and

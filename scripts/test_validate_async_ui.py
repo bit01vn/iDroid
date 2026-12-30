@@ -183,6 +183,27 @@ class UiRunnerTest(unittest.TestCase):
             self.assertTrue(pump.overflow)
             self.assertEqual((output / 'ikernel.log').stat().st_size, 10)
 
+    def test_small_log_record_is_visible_before_pump_shutdown(self):
+        import time
+        with tempfile.TemporaryDirectory() as temp:
+            state, output = Path(temp) / 'state', Path(temp) / 'out'
+            state.mkdir(); output.mkdir()
+            pump = runner.LogPump(state, output, 1024)
+            pump.start()
+            try:
+                with (state / 'ikernel.log').open('wb', buffering=0) as sink:
+                    sink.write(b'timeline: queued=1\n')
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    if (output / 'ikernel.log').read_bytes():
+                        break
+                    time.sleep(.01)
+                self.assertEqual((output / 'ikernel.log').read_bytes(), b'timeline: queued=1\n')
+                self.assertTrue(pump.thread.is_alive())
+                self.assertFalse(pump.overflow)
+            finally:
+                pump.close()
+
     def test_protected_artifacts_are_bounded(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
