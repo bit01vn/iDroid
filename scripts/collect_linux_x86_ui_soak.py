@@ -229,7 +229,8 @@ class FrameTracker:
         self.encode_ms = []
         self.queue_ms = []
 
-    def observe(self, payload: dict, observed_ns: int) -> None:
+    def observe(self, payload: dict, observed_ns: int) -> list:
+        new_records = []
         stream = payload.get("stream_id")
         generation = payload.get("connection_generation")
         if not isinstance(stream, str) or not stream or not isinstance(generation, int):
@@ -237,18 +238,20 @@ class FrameTracker:
         self.stream_id = stream
         frames = payload.get("recent_frames")
         if not isinstance(frames, list):
-            return
+            return new_records
         for frame in frames:
             if not isinstance(frame, dict):
                 continue
             sequence, stamp = frame.get("sequence", frame.get("frame")), frame.get("monotonic_ns")
             if not isinstance(sequence, int) or not isinstance(stamp, int):
                 self.unsequenced_frames += 1
+                new_records.append(frame)
                 continue
             key = (stream, generation, sequence, stamp)
             if key in self.seen:
                 continue
             self.seen.add(key)
+            new_records.append(frame)
             if stamp < self.launch_ns:
                 self.old_frames += 1
                 continue
@@ -269,6 +272,7 @@ class FrameTracker:
                 value = frame.get(name)
                 if isinstance(value, (int, float)) and value >= 0:
                     dest.append(float(value))
+        return new_records
 
     @staticmethod
     def _stats(values):
@@ -394,7 +398,14 @@ def collect(args, stop_event: threading.Event | None = None) -> dict:
                 panel = fetch_metrics(args.panel_url, args.http_timeout_s)
                 if first_api_window is None:
                     first_api_window = (sample_start, time.monotonic_ns())
-                tracker.observe(panel, time.monotonic_ns())
+                new_frames = tracker.observe(panel, time.monotonic_ns())
+                # The API repeats a rolling window on every poll. Keep each
+                # identified frame once in JSONL without changing tracker stats
+                # or confusing an idle screen with newly delivered frames.
+                panel = dict(panel, recent_frames=new_frames,
+                             recent_frames_reported_count=len(panel.get("recent_frames", []))
+                             if isinstance(panel.get("recent_frames"), list) else None,
+                             recent_frames_compacted=True)
                 if panel.get("connected") is True and first_connected_window is None:
                     first_connected_window = (sample_start, time.monotonic_ns())
             except (OSError, ValueError, TypeError) as error:

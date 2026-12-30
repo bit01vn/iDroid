@@ -1,5 +1,33 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 28: mode-2 guest interaction; collector bound found
+
+The protected mode-2 diagnostic `/tmp/idff-n4as39lj/async` reached its first
+connection/frame at 21.80/55.92 seconds. Whole-scope CPU over 180.06 seconds
+was 1,666.98 CPU seconds, versus 2,112.8 for the earlier routed-profile
+control and 1,876.0 for mode 1. These are sequential single-run diagnostics,
+not randomized repeated A/B or isolated writer cost. The same 64 MiB TCG,
+16 GiB/16-core bounds, matched GPU pair and read-only source protections apply.
+
+Visual checks confirmed forward and reverse Home paging at y=.585, including
+the web button endpoints .82/.18. Files rendered the Recent view after tap;
+the Browse control visibly selected, but its content had not switched at the
+four-second snapshot. Settings did not finish launch: Preferences PID 326
+was terminated by runningboardd (watchdog). This is not native UI acceptance.
+No SIGSEGV or rejected private indirect target was observed; memory.max/OOM
+counters remained zero. Production async and fallback options remain OFF.
+
+The run is NOT a soak pass: after 564 collector samples the 16 MiB JSONL
+bound was reached, before completing the manually started 120-second soak.
+Session stop returned zero; collector exit 1 correctly failed the gate.
+The API's rolling frame history was redundantly serialized on every poll.
+The collector now records each identified frame once while retaining summary
+statistics, epoch identity, total frame counters and the existing byte bound.
+Rows explicitly mark compacted history and report the original window count.
+Repeated idle polls and reconnect identity are covered by a regression test.
+Runner/collector checks: 18 passed, one user-namespace opt-in test skipped.
+Repeat the firmware soak with this bounded collection fix before acceptance.
+
 ## Async writer phase 27: direct fallback guest result; full-private gate passed
 
 The mode-1 guest (`/tmp/idfb-58nwsf47/async`) completed Home plus 120-second

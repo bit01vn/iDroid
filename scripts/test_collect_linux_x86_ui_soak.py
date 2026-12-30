@@ -14,6 +14,20 @@ from scripts import collect_linux_x86_ui_soak as collector
 
 
 class CollectorTest(unittest.TestCase):
+    def test_frame_records_are_compacted_without_losing_reconnect_or_summary(self):
+        tracker = collector.FrameTracker(100)
+        frame = {"frame": 1, "monotonic_ns": 110, "encode_ms": 2}
+        payload = {"stream_id": "a", "connection_generation": 1, "recent_frames": [frame]}
+        self.assertEqual(tracker.observe(payload, 120), [frame])
+        for _ in range(100):
+            self.assertEqual(tracker.observe(payload, 130), [])
+        self.assertEqual(tracker.fresh_frames, 1)
+        self.assertEqual(tracker.encode_ms, [2])
+        payload['connection_generation'] = 2
+        self.assertEqual(tracker.observe(payload, 140), [frame])
+        self.assertEqual(tracker.fresh_frames, 2)
+        self.assertEqual(tracker.encode_ms, [2, 2])
+
     def proc_fixture(self, root: Path, *, start=77):
         proc = root / "proc"
         pid = proc / "123"
