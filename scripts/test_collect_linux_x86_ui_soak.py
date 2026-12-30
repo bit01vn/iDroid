@@ -69,6 +69,26 @@ class CollectorTest(unittest.TestCase):
             self.assertEqual(summary['boot90_profile']['max_bytes'], 16 * 1024 * 1024)
             self.assertEqual(collector.sampler_cgroup_dir(proc, cgroup_root), cgroup.resolve())
 
+    def test_existing_metrics_output_does_not_leave_profile_sidecar(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            proc, cgroup_root, _ = self.proc_fixture(root)
+            output = root / 'metrics.jsonl'
+            output.write_text('existing output\n')
+            args = collector.parser().parse_args([
+                '--state-dir', str(root), '--out', str(output), '--run-id', 'existing',
+                '--panel-url', 'http://unused', '--arm', 'private',
+                '--launch-monotonic-ns', '100', '--duration-s', '.1',
+                '--boot90-profile', '--cgroup-root', str(cgroup_root)])
+            args.profile_proc_root = proc
+            profile_path = root / 'metrics.boot90-profile.jsonl'
+            with patch.object(collector, 'Boot90Sampler') as sampler_cls:
+                with self.assertRaises(FileExistsError):
+                    collector.collect(args)
+            sampler_cls.assert_not_called()
+            self.assertEqual(output.read_text(), 'existing output\n')
+            self.assertFalse(profile_path.exists())
+
     def test_sampler_cgroup_path_rejects_mount_escape(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

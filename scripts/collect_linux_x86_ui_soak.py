@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -524,16 +524,18 @@ def collect(args, stop_event: threading.Event | None = None, boot_metrics: bool 
     sample_count = 0
     profile_enabled = bool(getattr(args, "boot90_profile", False))
     profile_proc_root = Path(getattr(args, "profile_proc_root", "/proc"))
-    profile_context = nullcontext(None)
-    if profile_enabled:
-        try:
-            profile_cgroup = sampler_cgroup_dir(profile_proc_root, Path(args.cgroup_root))
-        except (OSError, StopIteration, ValueError) as error:
-            raise RuntimeError(f"boot90 profile cannot resolve collector cgroup: {error}") from error
-        profile_path = output.with_name(output.stem + ".boot90-profile.jsonl")
-        profile_context = Boot90Sampler(profile_path, profile_cgroup, proc_root=profile_proc_root,
-                                         interval_s=1.0, max_bytes=16 * 1024 * 1024)
-    with output.open("xb") as sink, profile_context as profile:
+    with ExitStack() as stack:
+        sink = stack.enter_context(output.open("xb"))
+        profile = None
+        if profile_enabled:
+            try:
+                profile_cgroup = sampler_cgroup_dir(profile_proc_root, Path(args.cgroup_root))
+            except (OSError, StopIteration, ValueError) as error:
+                raise RuntimeError(f"boot90 profile cannot resolve collector cgroup: {error}") from error
+            profile_path = output.with_name(output.stem + ".boot90-profile.jsonl")
+            profile = stack.enter_context(Boot90Sampler(
+                profile_path, profile_cgroup, proc_root=profile_proc_root,
+                interval_s=1.0, max_bytes=16 * 1024 * 1024))
         tracker = FrameTracker(args.launch_monotonic_ns)
         last_profile_ns = None
         first_api_window = first_connected_window = None
