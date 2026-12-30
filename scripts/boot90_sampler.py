@@ -170,7 +170,11 @@ class Boot90Sampler:
 
     def _process_threads(self, role: str, target: dict) -> list:
         pid, identity = target["pid"], target["starttime"]
-        if self._identity(pid) != identity:
+        try:
+            current_identity = self._identity(pid)
+        except (OSError, ValueError, IndexError):
+            current_identity = None  # The process may exit between discovery and this read.
+        if current_identity != identity:
             self.targets.pop(role, None)
             self._last_discovery_ns = None
             self.missing_process[role] += 1

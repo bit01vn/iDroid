@@ -122,6 +122,19 @@ class Boot90SamplerTests(unittest.TestCase):
             self.assertEqual(rows[1]["processes"]["SpringBoard"]["status"], "identity_changed")
             self.assertEqual(sample.missing_process["SpringBoard"], 1)
 
+    def test_process_exit_between_discovery_and_sample_is_recorded_as_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = FakeTree(tmp)
+            out = Path(tmp) / "samples.jsonl"
+            sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc)
+            self.assertTrue(sample.register_exec("SpringBoard", tree.pid))
+            (tree.proc / str(tree.pid) / "stat").unlink()
+            self.assertTrue(sample.sample())
+            sample.close()
+            row = json.loads(out.read_text().splitlines()[0])
+            self.assertEqual(row["processes"]["SpringBoard"]["status"], "identity_changed")
+            self.assertEqual(row["missing_process_samples"]["SpringBoard"], 1)
+
     def test_exited_thread_is_omitted_and_counted(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = FakeTree(tmp)
