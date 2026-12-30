@@ -63,6 +63,12 @@ class UiRunnerTest(unittest.TestCase):
             listener.close()
             runner.available_ports(port, other)
 
+    def test_web_port_cannot_overlap_panel_audio_port(self):
+        with self.assertRaisesRegex(ValueError, 'panel audio'):
+            runner.available_ports(19601, 19602)
+        with self.assertRaisesRegex(ValueError, 'panel audio'):
+            runner.available_ports(65535, 19603)
+
     def test_args_use_isolated_cache_only_for_async(self):
         with tempfile.TemporaryDirectory() as temp:
             args = argparse.Namespace(output=Path(temp), surface_mib=128, panel_port=32100,

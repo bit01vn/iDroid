@@ -83,11 +83,12 @@ def validate_socket_paths(output):
 
 
 def available_ports(panel, web):
-    if panel == web or not all(1024 <= p <= 65535 for p in (panel, web)):
-        raise ValueError('two distinct unprivileged ports are required')
+    if (not all(1024 <= p <= 65535 for p in (panel, web)) or panel >= 65535 or
+            web in (panel, panel + 1)):
+        raise ValueError('panel and web ports must be distinct, and web must not overlap panel audio (panel + 1)')
     sockets = []
     try:
-        for port in (panel, web):
+        for port in (panel, panel + 1, web):
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sockets.append(sock)
             # A stopped HTTP session can leave TIME_WAIT sockets. Match the

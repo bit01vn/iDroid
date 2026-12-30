@@ -123,12 +123,15 @@ systemd-run --user --scope -p MemoryMax=16G -p CPUQuota=1600% \
   --helper "$bin/exec-validation-helper" --gpu-host "$bin/gpu-host" \
   --gpu-bundle "$bundle" --panel-encoder "$bin/libidroid-panel-encoder.so" \
   --writer "$PWD/build/host-kernel-tools/shared-tb-writer" \
-  --panel-port 19601 --web-port 19602 --tb-mib 128 --surface-mib 128 \
+  --panel-port 19601 --web-port 19603 --tb-mib 128 --surface-mib 128 \
   --boot-seconds 180 --soak-seconds 30 --boot-metrics --observe-home \
   --reference-a "$refs/a-confirmed.jpg" --reference-b "$refs/b-confirmed.jpg" \
   --soak-after-b
 python3 scripts/report_boot90.py "$out"
 ```
+
+Keep web port 19603 separate from the panel's implicit audio port 19602
+(`panel + 1`). The validator reserves all three ports before a run.
 
 Lệnh T03 phụ thuộc hai tiện ích mới T01 và T02b. Để tái hiện harness cũ,
 bỏ cờ cuối và lệnh report, dùng đoạn Python T01 cho từng pha. Không trộn
