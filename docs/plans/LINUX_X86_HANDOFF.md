@@ -1,5 +1,60 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Current checkpoint: generation/child integration and descriptor blocker
+
+Completed and committed this continuation:
+
+- `7a248316` (DCO): realized CPU-model compatibility key, instruction eligibility,
+  focused CPU regression, builder integration and version-aware corruption test.
+  Root independently passed CPU/async/synthetic-ikernel tests and source provenance
+  checks. Details are in phase 7 below.
+- `562c2f46` (DCO): protected disposable firmware runner and seven independently
+  passing safety tests, plus a stronger CPU RED/GREEN control. Details are in
+  phase 8 below. No original firmware/Data was modified.
+
+Staged work, NOT yet committed or accepted:
+
+- Luna's IDPRE005 file-generation patch duplicates the exact backing FD before
+  mmap, retains bounded deduplicated leases (at most 128, also capped at one
+  eighth of RLIMIT_NOFILE), and validates regular-file dev/inode, size and
+  nanosecond mtime/ctime around the instruction-byte snapshot. Failed identity,
+  anonymous mappings and bounded-map-cache misses fall back to private code.
+  This uses ordinary filesystem metadata, not a hostile timestamp-integrity
+  guarantee. It avoids the unavailable map_files descriptor path on this host.
+- Terra's child reconnect patch gives each fork child/grandchild one independent
+  nonblocking connection attempt from normal translation context. This is needed
+  because ikernel executes Mach-O images in place, without a Linux exec. The
+  prior child-close-until-host-exec policy prevented spawned apps from recording.
+  Preliminary child tests passed on Terra's isolated build; root is testing the
+  final combination. No synchronous persistence fallback was added.
+- Root incrementally built the combined candidate in
+  `/tmp/idroid-cpu-key-work/sourcebuild` under a 4 GiB/two-core scope, preserving
+  the CPU-only binary as `/tmp/idroid-cpu-key-work/qemu-aarch64.cpu-only`.
+  The first combined run was 14/16 passing: generation overflow test omitted
+  writer startup, and its warm test incorrectly required global store size to
+  remain fixed despite unrelated startup records. These test issues are being
+  corrected; they are not accepted results.
+
+**Firmware remains blocked by a reproduced descriptor-lifetime bug.** After
+guest close_range or a close loop, reused guest FD numbers were still present
+in cache ownership state; fork-child cleanup could then close a newly opened
+guest descriptor. A local synthetic ARM64 reproduction lost FD 4 in the child.
+No firmware was run with that candidate. Root staged a conservative follow-on
+fix that forgets destroyed cache handles under the mmap lock for close/range
+and dup replacement, and disables sharing after host FD-table separation.
+It preserves guest descriptor operations and falls back privately; it does not
+hide descriptors or promise cache usefulness after closefrom. The fix is only
+compiled so far and still needs direct reproduction/regression verification.
+Serialization may add latency for blocking closes and must be measured before
+any performance claim.
+
+Next acceptance steps: correct and rerun the three generation tests; validate
+the FD-lifetime reproduction plus nested-fork/reconnect and existing async
+suites; freshly prepare and compare all final patches with tested sources;
+commit each accepted phase. Only then run protected firmware cold/warm and
+writer-down probes. Async remains OFF in the normal runtime; no full iPadOS
+boot, cold-launch/watchdog improvement or native-smoothness claim is made.
+
 ## Async writer phase 8: protected firmware validation runner
 
 `scripts/validate_async_firmware.py` is an opt-in runner for `/bin/ps` or
