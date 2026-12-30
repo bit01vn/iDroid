@@ -1,5 +1,56 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 26: safe private fallback after descriptor loss (opt-in)
+
+Routed-FD profiling (`/tmp/idpf-vxq0_0v0/async`) exposed 312 processes in
+2,554 snapshots/summaries. SpringBoard reached a snapshot of 8,388,608 key
+calls with zero successes/lookups/prehits/submissions; several other major
+daemons had the same zero-success pattern. This supports the FD-loss/private
+fallback diagnosis rather than synchronous writer cost in those processes.
+The run reached Home, passed 120-second stream observation and cleaned up;
+writer received/stored 21,904, rejected/errors zero; memory.max/OOM deltas zero.
+The attempted exact old-button endpoint gesture was not visually confirmed;
+paging acceptance still needs a repeated next/previous guest check.
+
+Patch 10 adds DEFAULT-OFF `IDROID_QEMU_PRIVATE_FALLBACK_CHAIN=1`. If guest FD
+operations destroy both reader and producer handles, it latches permanently
+into private compilation for that process and descendants. It never reconnects
+or reopens stale handles, stops creating file leases/publishing/importing,
+and retains the existing FD invalidation, CPU-model and generation gates.
+CF_NO_GOTO_PTR stays set. Direct links are allowed only between local private
+TBs with neither endpoint marked no-goto or in an imported range. Existing
+portable/imported mappings remain intact and unpatched. Enabled-mode cache
+keys use IDPRE006, leaving default keys at IDPRE005. Profiling counts newly
+patched private edges separately and resets that count at child fork.
+
+The first host prototype FAILED the existing FD-close-loop test (SIGSEGV)
+and was never enabled on firmware. Root isolated its cause: ordinary private
+indirect-return exit `ret=0` was mistaken for a portable exit and assigned
+`last_tb=itb`, permitting a nonexistent jump slot to be patched. Portable
+fallback handling is now restricted to no-goto TBs; normal private NULL exits
+retain upstream semantics. After this fix, all 17 opt-in translated tests
+passed, default mode passed 16 plus the intentionally opt-in skip, synthetic
+ikernel passed, and five repetitions of range/loop/dup/fork checks passed.
+A strengthened warm-code regression verifies real prehits BEFORE descriptor
+loss, successful new private links AFTER it, correct computation through an
+indirect call, and intact reused descriptors across fork.
+
+Original range-work fixture ABBA CPU seconds (same binary, 20M additions):
+option OFF 0.313/0.300, ON 0.050/0.045. Its warm enabled run executed 635
+import hits before fallback and created private links afterward. This narrow
+fixture demonstrates benefit without claiming whole-guest/native speed.
+Evidence: `/tmp/idroid-private-fallback-bench-jtxtg5sz`; failed-prototype debug
+is `/tmp/idroid-fallback-debug-uapjn9k3` (no firmware involved).
+
+An isolated one-boot firmware diagnostic is now running at
+`/tmp/idfb-58nwsf47/async`, with 16 GiB/16-core caps, read-only source/disk,
+profile fd 1000, finite deadlines and original matched GPU pair. Candidate:
+`b92b94bca59c8a5d79b2bbbf58e22dc7a6ab2697009756c3cf0a341d64d14507`.
+Guest acceptance is PENDING. Production async and this option remain OFF.
+This prevents wasted portable-mode cost after failure; it does NOT restore
+cache ownership/benefit in daemon children. A correct ownership protocol is
+still required; moving descriptors high alone fails CLOEXEC_DEFAULT scanning.
+
 ## Async writer phase 25: cache-policy CPU cost and daemon FD loss identified
 
 Luna supplied separate opt-in profile patch 9, applied after the existing

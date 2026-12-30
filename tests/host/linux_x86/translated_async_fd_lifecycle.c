@@ -2,15 +2,27 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+__attribute__((noinline)) static uint64_t work(unsigned count)
+{
+    uint64_t result = 0;
+    for (unsigned i = 0; i < count; ++i)
+        __asm__ volatile("add %0, %0, #1" : "+r"(result));
+    return result;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 1;
-    if (!strcmp(argv[1], "range")) {
+    int exercise = !strcmp(argv[1], "range-work");
+    uint64_t (*volatile function)(unsigned) = work;
+    if (exercise && function(1000) != 1000) return 14;
+    if (!strcmp(argv[1], "range") || exercise) {
         if (syscall(SYS_close_range, 3u, 1023u, 0u)) return 2;
     } else if (!strcmp(argv[1], "loop")) {
         for (int fd = 3; fd < 1024; fd++) close(fd);
@@ -31,6 +43,7 @@ int main(int argc, char **argv)
         fds[i] = open("/dev/null", O_RDONLY);
         if (fds[i] < 0) return 7;
     }
+    if (exercise && function(20000000) != 20000000) return 15;
     pid_t child = fork();
     if (child < 0) return 8;
     if (!child) {

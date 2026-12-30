@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Opt-in direct chaining only after async cache handles are irreversibly lost.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -32,4 +32,8 @@
+ static int idroid_async_fd = -1;
+ static bool idroid_fdtable_lost;
++static bool idroid_private_fallback_option;
++static bool idroid_private_fallback_active;
++static uint64_t idroid_private_links;
++static void idroid_profile_emit(const char *kind);
+ static bool idroid_child_reconnect_pending;
+ static uint64_t idroid_map_trace_pc;
+@@ -112,5 +116,6 @@
+ {
+     struct stat st;
+-    if (!idroid_shared_tb_multi || idroid_fdtable_lost || fd < 0 || fstat(fd, &st) < 0 ||
++    if (!idroid_shared_tb_multi || idroid_fdtable_lost || idroid_can_chain_private() ||
++        fd < 0 || fstat(fd, &st) < 0 ||
+         !S_ISREG(st.st_mode)) {
+         return -1;
+@@ -361,4 +366,6 @@
+     const char *trace = getenv("IDROID_QEMU_SHARED_TB_TRACE");
+     idroid_shared_trace = trace && !strcmp(trace, "1");
++    const char *fallback = getenv("IDROID_QEMU_PRIVATE_FALLBACK_CHAIN");
++    idroid_private_fallback_option = fallback && !strcmp(fallback, "1");
+     const char *profile = getenv("IDROID_QEMU_SHARED_TB_PROFILE");
+     idroid_shared_profile = profile && !strcmp(profile, "1");
+@@ -389,4 +396,17 @@
+ static SharedTbStore idroid_app_store = { .fd = -1 };
+ 
++/* A one-way process fallback. Existing portable TBs keep their no-goto flags. */
++bool idroid_can_chain_private(void)
++{
++    return idroid_precache &&
++           __atomic_load_n(&idroid_private_fallback_active, __ATOMIC_ACQUIRE);
++}
++
++void idroid_note_private_link(void)
++{
++    if (idroid_shared_profile && idroid_can_chain_private())
++        __atomic_add_fetch(&idroid_private_links, 1, __ATOMIC_RELAXED);
++}
++
+ bool idroid_shared_fd_tracking(void)
+ {
+@@ -408,4 +428,5 @@
+     }
+ #define LOST_FD(fd) ((fd) >= 0 && (unsigned)(fd) >= first && (unsigned)(fd) <= last)
++    bool lost_cache = LOST_FD(idroid_async_fd) || LOST_FD(idroid_store.fd);
+     if (LOST_FD(idroid_async_fd)) {
+         idroid_async_fd = -1;
+@@ -418,4 +439,12 @@
+     }
+ #undef LOST_FD
++    if (idroid_private_fallback_option && lost_cache &&
++        idroid_async_fd < 0 && idroid_store.fd < 0 &&
++        !__atomic_exchange_n(&idroid_private_fallback_active, true, __ATOMIC_ACQ_REL)) {
++        /* No reconnect/reopen after descriptor ownership is lost. Inherited
++         * imported mappings remain intact but are never patched or reused. */
++        __atomic_store_n(&idroid_child_reconnect_pending, false, __ATOMIC_RELEASE);
++        if (idroid_shared_profile) idroid_profile_emit("private-fallback");
++    }
+ }
+ 
+@@ -478,5 +507,5 @@
+             "lookup_miss_samples=%llu lookup_miss_sampled_wall_ns=%llu "
+             "lookup_miss_thread_samples=%llu lookup_miss_sampled_thread_ns=%llu "
+-            "translate=%llu prehit=%llu prepublish=%llu sent=%llu dropped=%llu full=%llu\n",
++            "translate=%llu prehit=%llu prepublish=%llu sent=%llu dropped=%llu full=%llu private_links=%llu\n",
+             (long)getpid(), kind,
+             (unsigned long long)__atomic_load_n(&idroid_profile_key_calls, __ATOMIC_RELAXED),
+@@ -503,5 +532,6 @@
+             (unsigned long long)__atomic_load_n(&idroid_async_sent, __ATOMIC_RELAXED),
+             (unsigned long long)__atomic_load_n(&idroid_async_dropped, __ATOMIC_RELAXED),
+-            (unsigned long long)__atomic_load_n(&idroid_async_full, __ATOMIC_RELAXED));
++            (unsigned long long)__atomic_load_n(&idroid_async_full, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&idroid_private_links, __ATOMIC_RELAXED));
+     if (length > 0 && (size_t)length < sizeof line) {
+         int fd = idroid_shared_profile_fd;
+@@ -747,4 +777,5 @@
+         __atomic_store_n(&idroid_profile_lookup_miss_thread_ns, 0, __ATOMIC_RELAXED);
+         __atomic_store_n(&idroid_profile_snapshots, 0, __ATOMIC_RELAXED);
++        __atomic_store_n(&idroid_private_links, 0, __ATOMIC_RELAXED);
+     } else {
+         if (idroid_fork_store_locked) pthread_mutex_unlock(&idroid_store.lock);
+@@ -784,5 +815,6 @@
+ static bool idroid_pre_key_impl(TCGTBCPUState state, void *guest, struct IdroidPreKey *key)
+ {
+-    if (idroid_fdtable_lost || !idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
++    if (idroid_can_chain_private() || idroid_fdtable_lost || !idroid_precache ||
++        !idroid_shared_store_path || !idroid_portable_tb ||
+         !guest || (state.pc & 4095) > 4096 - 256) return false;
+     int flags = page_get_flags(state.pc);
+@@ -793,5 +825,6 @@
+     memset(key, 0, sizeof *key);
+     if (!idroid_arm_cpu_digest(current_cpu, key->cpu_digest)) return false;
+-    memcpy(key->tag, "IDPRE005", 8); memcpy(key->binary, idroid_binary_hash, 32);
++    memcpy(key->tag, idroid_private_fallback_option ? "IDPRE006" : "IDPRE005", 8);
++    memcpy(key->binary, idroid_binary_hash, 32);
+     /* Generated host code embeds guest_base; never reuse across bases. */
+     key->guest_base = guest_base;
+@@ -993,5 +1026,6 @@
+ bool idroid_is_precache_candidate(TCGTBCPUState state, const void *guest)
+ {
+-    if (!idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
++    if (idroid_can_chain_private() || !idroid_precache ||
++        !idroid_shared_store_path || !idroid_portable_tb ||
+         !guest || (state.pc & 4095) > 4096 - 256) {
+         return false;
+@@ -1030,5 +1064,7 @@
+     unsigned char data[4096]; off_t offset; int reused;
+     size_t total = code_size + search_size;
+-    if (!idroid_tcg_cacheable || !tb->size || tb->size > 256 ||
++    if (idroid_can_chain_private() ||
++        (idroid_portable_tb && idroid_precache && !(tb_cflags(tb) & CF_NO_GOTO_TB)) ||
++        !idroid_tcg_cacheable || !tb->size || tb->size > 256 ||
+         code_size <= 0 || search_size <= 0 || total > sizeof data - sizeof meta ||
+         !idroid_pre_key(state, guest, &key) || !idroid_guest_subset(key.guest, tb->size)) return;
+--- a/accel/tcg/cpu-exec-common.c
++++ b/accel/tcg/cpu-exec-common.c
+@@ -45,5 +45,7 @@
+ #ifdef CONFIG_USER_ONLY
+     if (idroid_portable_tb) {
+-        cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR;
++        /* Never allow indirect jumps into imported portable code. */
++        cflags |= CF_NO_GOTO_PTR;
++        if (!idroid_can_chain_private()) cflags |= CF_NO_GOTO_TB;
+     }
+ #endif
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -452,5 +452,6 @@
+      */
+ #ifdef CONFIG_USER_ONLY
+-    if (idroid_portable_tb && (!idroid_precache || (ret & ~TB_EXIT_MASK) == 0)) {
++    if (idroid_portable_tb && (!idroid_precache ||
++        ((ret & ~TB_EXIT_MASK) == 0 && (tb_cflags(itb) & CF_NO_GOTO_TB)))) {
+         last_tb = itb;
+     } else
+@@ -646,4 +647,7 @@
+     /* patch the native jump address */
+     tb_set_jmp_target(tb, n, (uintptr_t)tb_next->tc.ptr);
++#ifdef CONFIG_USER_ONLY
++    if (idroid_portable_tb) idroid_note_private_link();
++#endif
+ 
+     /* add in TB jmp list */
+@@ -1015,4 +1019,5 @@
+                 && (!idroid_portable_tb ||
+                     (idroid_precache && !(tb_cflags(last_tb) & CF_NO_GOTO_TB) &&
++                     !(tb_cflags(tb) & CF_NO_GOTO_TB) &&
+                      !idroid_external_contains(last_tb->tc.ptr) &&
+                      !idroid_external_contains(tb->tc.ptr)))
+--- a/include/exec/idroid-shared-tb.h
++++ b/include/exec/idroid-shared-tb.h
+@@ -6,4 +6,6 @@
+ extern bool idroid_portable_tb;
+ extern bool idroid_precache;
++bool idroid_can_chain_private(void);
++void idroid_note_private_link(void);
+ extern __thread bool idroid_tcg_cacheable;
+ extern __thread bool idroid_tb_has_helper;

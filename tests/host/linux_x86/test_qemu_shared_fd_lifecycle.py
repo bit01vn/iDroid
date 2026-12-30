@@ -2,9 +2,11 @@
 """Guest descriptor replacement must not leave stale cache ownership at fork."""
 import importlib.util
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
+import time
 import unittest
 
 spec = importlib.util.spec_from_file_location(
@@ -48,6 +50,45 @@ class FdLifecycleTest(unittest.TestCase):
                     self.assertEqual(out.strip(), 'FD_LIFECYCLE_OK')
                 finally:
                     self.fixture.tearDown()
+
+    @unittest.skipUnless(os.environ.get('IDROID_TEST_PRIVATE_FALLBACK_CHAIN') == '1',
+                         'set IDROID_TEST_PRIVATE_FALLBACK_CHAIN for chaining experiment')
+    def test_private_fallback_preserves_warm_code_and_descriptor_reuse(self):
+        self.fixture.setUp()
+        try:
+            self.fixture.start_writer()
+            for iteration, enabled in enumerate(('0', '1', '1')):
+                if iteration == 2:
+                    store = self.fixture.path / 'shared_core.tb'
+                    previous, stable = -1, 0
+                    for _ in range(100):
+                        size = store.stat().st_size
+                        stable = stable + 1 if size == previous else 0
+                        if stable >= 3:
+                            break
+                        previous = size
+                        time.sleep(.02)
+                    self.assertGreaterEqual(stable, 3, 'writer did not settle before warm run')
+                env = self.fixture.environment()
+                env.update(IDROID_QEMU_PRIVATE_FALLBACK_CHAIN=enabled,
+                           IDROID_QEMU_SHARED_TB_PROFILE='1', IDROID_QEMU_SHARED_TB_TRACE='')
+                result = subprocess.run([support.QEMU, str(self.binary), 'range-work'],
+                                        env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+                self.assertEqual(result.stdout.strip(), 'FD_LIFECYCLE_OK')
+                if enabled == '0':
+                    self.assertNotIn('kind=private-fallback', result.stderr)
+                else:
+                    self.assertEqual(result.stderr.count('kind=private-fallback'), 1)
+                    links = re.findall(r'private_links=(\d+)', result.stderr)
+                    self.assertTrue(links, result.stderr[-3000:])
+                    self.assertGreater(max(map(int, links)), 0)
+                    if iteration == 2:
+                        hits = re.findall(r'prehit=(\d+)', result.stderr)
+                        self.assertGreater(max(map(int, hits)), 0,
+                                           'warm imported code must execute before private fallback')
+        finally:
+            self.fixture.tearDown()
 
 
 if __name__ == '__main__':
