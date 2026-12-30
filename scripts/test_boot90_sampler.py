@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fake procfs/cgroup tests for the boot90 sampler."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import boot90_sampler as sampler
+
+
+def proc_stat(pid, *, ticks=100, start=77, cpu=2, nice=0, state="S"):
+    # After comm, proc stat fields 3..39; target fields are state, utime, stime,
+    # nice, starttime and processor.
+    fields = [state] + ["0"] * 36
+    fields[11] = str(ticks // 2)
+    fields[12] = str(ticks - ticks // 2)
+    fields[16] = str(nice)
+    fields[19] = str(start)
+    fields[36] = str(cpu)
+    return f"{pid} (name with ) paren) " + " ".join(fields) + "\n"
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+class FakeTree:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.proc = self.root / "proc"
+        self.cgroup = self.root / "cgroup"
+        self.pid = 321
+        self.tid = 322
+        self.start = 88
+        self.ticks = 100
+        self.runtime = 1_000_000
+        self.wait = 2_000_000
+        self.make_proc()
+        self.make_cgroup()
+
+    def make_proc(self):
+        base = self.proc / str(self.pid)
+        write(base / "stat", proc_stat(self.pid, start=self.start))
+        (base / "cmdline").parent.mkdir(parents=True, exist_ok=True)
+        (base / "cmdline").write_bytes(b"/System/Library/CoreServices/SpringBoard\0")
+        write(base / "task" / str(self.tid) / "stat",
+              proc_stat(self.tid, ticks=self.ticks, start=self.start, nice=3, cpu=5))
+        write(base / "task" / str(self.tid) / "schedstat",
+              f"{self.runtime} {self.wait} 9\n")
+        write(base / "task" / str(self.tid) / "status", "Name:\tSpringBoard\nCpus_allowed_list:\t0-3\n")
+
+    def make_cgroup(self):
+        write(self.cgroup / "cpu.stat", "usage_usec 123\nthrottled_usec 8\n")
+        write(self.cgroup / "memory.events", "max 1\noom 0\n")
+        write(self.cgroup / "memory.current", "4096\n")
+        write(self.cgroup / "memory.swap.current", "0\n")
+        write(self.cgroup / "cpu.pressure", "some avg10=0.00 avg60=0.00 avg300=0.00 total=12\n")
+
+    def advance(self, *, ticks=160, runtime=6_000_000, wait=5_500_000):
+        self.ticks, self.runtime, self.wait = ticks, runtime, wait
+        self.make_proc()
+
+
+class Boot90SamplerTests(unittest.TestCase):
+    def test_discovers_cmdline_and_records_thread_deltas_and_cgroup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = FakeTree(tmp)
+            out = Path(tmp) / "samples.jsonl"
+            ticks = iter((1_000_000_000, 2_000_000_000))
+            sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc,
+                                           ticks_per_second=100, clock=lambda: next(ticks))
+            self.assertTrue(sample.sample())
+            tree.advance()
+            self.assertTrue(sample.sample())
+            sample.close()
+            lines = [json.loads(x) for x in out.read_text().splitlines()]
+            thread = lines[1]["processes"]["SpringBoard"]["threads"][0]
+            self.assertEqual(thread["cpu_seconds_delta"], 0.6)
+            self.assertEqual(thread["sched_runtime_ns_delta"], 5_000_000)
+            self.assertEqual(thread["runqueue_wait_ns_delta"], 3_500_000)
+            self.assertEqual(thread["nice"], 3)
+            self.assertEqual(thread["cpu"], 5)
+            self.assertEqual(thread["cpus_allowed_list"], "0-3")
+            self.assertEqual(lines[1]["cgroup"]["memory_current_bytes"], 4096)
+            self.assertEqual(lines[1]["cgroup"]["memory_events"]["oom"], 0)
+            self.assertEqual(lines[1]["cgroup"]["cpu_stat"]["throttled_usec"], 8)
+
+    def test_exec_registration_checks_cmdline_and_starttime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = FakeTree(tmp)
+            out = Path(tmp) / "samples.jsonl"
+            sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc)
+            self.assertTrue(sample.register_exec("SpringBoard", tree.pid))
+            self.assertFalse(sample.register_exec("asd", tree.pid))
+            self.assertEqual(sample.targets["SpringBoard"]["source"], "exec_log+cmdline")
+            sample.close()
+
+    def test_pid_reuse_drops_stale_mapping_and_marks_missing_sample(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = FakeTree(tmp)
+            out = Path(tmp) / "samples.jsonl"
+            sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc)
+            sample.register_exec("SpringBoard", tree.pid)
+            sample.sample()
+            tree.start += 1
+            tree.make_proc()
+            sample.sample()
+            sample.close()
+            rows = [json.loads(x) for x in out.read_text().splitlines()]
+            self.assertEqual(rows[1]["processes"]["SpringBoard"]["status"], "identity_changed")
+            self.assertEqual(sample.missing_process["SpringBoard"], 1)
+
+    def test_exited_thread_is_omitted_and_counted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = FakeTree(tmp)
+            out = Path(tmp) / "samples.jsonl"
+            sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc)
+            sample.register_exec("SpringBoard", tree.pid)
+            sample.sample()
+            (tree.proc / str(tree.pid) / "task" / str(tree.tid)).rename(
+                tree.proc / str(tree.pid) / "task" / "gone")
+            sample.sample()
+            sample.close()
+            row = json.loads(out.read_text().splitlines()[1])
+            self.assertEqual(row["processes"]["SpringBoard"]["threads"], [])
+            self.assertEqual(row["processes"]["SpringBoard"]["missing_thread_samples"], 1)
+
+    def test_output_bound_stops_before_writing_over_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = FakeTree(tmp)
+            out = Path(tmp) / "samples.jsonl"
+            sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc, max_bytes=1)
+            self.assertFalse(sample.sample())
+            self.assertTrue(sample.stopped)
+            self.assertEqual(out.stat().st_size, 0)
+            self.assertFalse(sample.sample())
+
+
+if __name__ == "__main__":
+    unittest.main()
