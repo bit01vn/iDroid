@@ -1,5 +1,20 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 13: live iPadOS A/B boot validation (`/home/bit01/idroid-ipad/root`)
+
+Ran sequential 60-second CPU-mode (`--no-host-network --no-host-audio`) A/B boots on `/home/bit01/idroid-ipad/root` with isolated state directories (`IDROID_X86_STATE=/tmp/idroid-ab-state-*`) and an isolated `0700` `--shared-tb-dir` (`/tmp/idroid-ab-async-tb`):
+
+- **Build-flag hazard caught & fixed:** The earlier `/tmp/idroid-cpu-key-work/sourcebuild/qemu-aarch64` had been configured without `--disable-plugins`, causing `qemu_plugin_vcpu_init__async` (`plugins/core.c:292`) to abort with `SIGABRT` on `launchd` child fork (`pid 1` exited `0x5200` via `reboot(0xc00)`). Reconfigured with `--disable-plugins` (matching `scripts/build-qemu-shared-experimental.sh`) and restaged `build/host-kernel-tools/qemu-shared-build/qemu-aarch64` (SHA256 `cd7902466b64b42841f089fd50ac56c7961d2f8259843198257caa47e1775221`).
+- **A/B Results (60s window per arm):**
+
+| Arm | `first_connected_s` | `first_frame_s` | `max_frames` | `sig11` / `watchdog` | `shared_core.tb` bytes | Writer (`received/stored/rejected/errors`) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `private` (Arm A) | `12.70 s` | `44.85 s` (`1488x2266`) | `1` | `0` / `0` | N/A | N/A |
+| `async-cold` (Arm B) | `24.76 s` | `null` | `0` | `0` / `0` | `108,269,568` | `26447 / 26447 / 0 / 0` |
+| `async-warm` (Arm B) | `24.78 s` | `null` | `0` | `0` / `0` | `150,118,400` | `11907 / 11907 / 0 / 0` |
+
+- **Assessment:** `--shared-tb-async` booted iPadOS cleanly in both cold and warm runs with zero `SIGSEGV`/`SIGABRT` or watchdogs and zero writer errors. However, in this 60s CPU-mode boot, async was slower than private TB (`first_connected_s` 24.76–24.78 s vs 12.70 s; 0 frames vs 1 frame) and `async-warm` did not yet improve over `async-cold`. Normal runtime async MUST remain **OFF** pending profiling of warm hit/invalidation overhead and `--gpu` mode A/B validation.
+
 ## Async writer phase 12: binary staging & `--shared-tb-dir` session cache isolation
 
 Staged the updated async runtime binaries into `build/host-kernel-tools/` and added explicit `--shared-tb-dir` cache isolation to `linux_session.py`:
