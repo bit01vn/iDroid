@@ -6,6 +6,22 @@ và AGENTS.md. Dùng kế hoạch này cho mốc 90 giây trước khi quay lạ
 iPadOS đã khởi tạo Data, NVIDIA, độ phân giải gốc, panel native, QEMU private.
 Tách riêng migration, resume, Android và WSL.
 
+## Tiến độ và bằng chứng hiện tại · 2026-12-31
+
+- T00, T01, T02a, T02b và phần triển khai/kiểm thử giả procfs của T04a đã xong.
+  Bộ kiểm thử tích hợp gần nhất: 67 pass, 1 skip; test báo cáo riêng: 10 pass;
+  test observer riêng: 13 pass. Kiểm thử port mới cũng pass.
+- T03 chưa có baseline hợp lệ. Lượt đầu có frame poll ở 44,94 s nhưng observer
+  không khớp A/B sau 264 poll; collector thoát 1 vì web port 19602 trùng cổng
+  audio panel (`19601 + 1`). Validator và lệnh T03 đã chuyển web sang 19603;
+  cần chạy lại lượt cold/warm. Không dùng lượt sai cổng làm baseline.
+- T04a chưa đo overhead khi chạy thật. Bộ lấy mẫu có test procfs giả; chưa có
+  profile cold/warm để xác nhận tác động của sampler lên A/B.
+- Tham chiếu A/B đã kiểm tra bằng mắt, kích thước 720×1096 và gắn với một
+  observation cũ có B xác nhận. Chưa có bằng chứng một phiên độc lập thứ hai.
+- Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
+  `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`.
+
 ## Cách giao việc cho GPT‑6 Luna
 
 Sao chép đoạn sau vào phiên mới và thay mã việc.
@@ -48,7 +64,7 @@ theo poll khỏi mốc encode của collector. Không trộn hai nguồn khi so 
 
 ## T00–T03 · Khóa phép đo trước khi tối ưu
 
-- [ ] **T00 · Kiểm kê, không boot.** Chạy khối dưới ở gốc repo bằng Bash.
+- [x] **T00 · Kiểm kê, không boot.** Chạy khối dưới ở gốc repo bằng Bash.
   Lưu revision, diff liên quan, topology, phiên bản driver, SHA256 các binary,
   ảnh chuẩn và từng file bundle vào build/boot90/. Xác minh hai ảnh đúng trang,
   cùng kích thước, khác nhau và lấy từ phiên độc lập đã kiểm tra. Nếu thư mục
@@ -73,7 +89,7 @@ find "$bundle" -type f -exec sha256sum {} + | sort
 PYTHONPATH=scripts python3 -m unittest scripts/test_{validate_async_ui,observe_private_home,collect_linux_x86_ui_soak}.py
 ```
 
-- [ ] **T01 · Báo cáo chỉ đọc.** Tạo scripts/report_boot90.py và
+- [x] **T01 · Báo cáo chỉ đọc.** Tạo scripts/report_boot90.py và
   scripts/test_report_boot90.py. CLI nhận một hoặc nhiều thư mục lượt chạy,
   in CSV mỗi pha một dòng, kể cả pha thiếu. Cột run, phase, connected,
   frame_poll, frame_encode, A_first, A_confirmed, B_confirmed, B_upper,
@@ -96,12 +112,12 @@ for page in ('a','b'):
 PY
 ```
 
-- [ ] **T02a · Dọn trùng có kiểm thử.** Trong scripts/validate_async_ui.py
+- [x] **T02a · Dọn trùng có kiểm thử.** Trong scripts/validate_async_ui.py
   có ba định nghĩa run_home_observer và hai đoạn kiểm tra reference.
   So sánh từng bản với bản cuối đang chạy, giữ nguyên hành vi bản cuối.
   Test thiếu ảnh và xác nhận retry 3 s, interval 0,5 s, stable 1 s.
   Chạy lại bộ T00 và test T01. Không đổi ngưỡng nhận dạng.
-- [ ] **T02b · Soak thật sau B.** observe_boot hiện đặt soak_end từ frame
+- [x] **T02b · Soak thật sau B.** observe_boot hiện đặt soak_end từ frame
   đầu rồi gọi observer đồng bộ. Khi observer trả về, hạn soak có thể đã qua.
   Thêm cờ opt-in mới `--soak-after-b` yêu cầu --observe-home và loại trừ
   --require-home-marker. Khi bật, chỉ đặt soak_end sau b_confirmed hợp lệ,
@@ -140,7 +156,7 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
 
 ## T04–T09 · Chọn thay đổi từ số đo
 
-- [ ] **T04a · Định vị thời gian.** Thêm bộ lấy mẫu Python opt-in cho
+- [x] **T04a · Định vị thời gian.** Thêm bộ lấy mẫu Python opt-in cho
   collector và test bằng procfs giả. Mỗi 1 s ghi monotonic_ns, cpu.stat,
   memory.events, memory.current, memory.swap.current, cpu.pressure của cgroup
   đang chạy. Trong namespace, ánh xạ PID theo log exec và cmdline, phân biệt
