@@ -9,11 +9,37 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from scripts import collect_linux_x86_ui_soak as collector
 
 
 class CollectorTest(unittest.TestCase):
+    def test_collector_writes_only_new_frames_within_existing_byte_bound(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / 'metrics.jsonl'
+            args = collector.parser().parse_args([
+                '--state-dir', str(root), '--out', str(output), '--run-id', 'compact',
+                '--panel-url', 'http://unused', '--arm', 'private',
+                '--launch-monotonic-ns', '100', '--duration-s', '.13',
+                '--interval-s', '.05', '--max-output-bytes', '16384'])
+            frame = {'frame': 1, 'monotonic_ns': 110, 'encode_ms': 2}
+            payload = {'stream_id': 'a', 'connection_generation': 1, 'connected': True,
+                       'frames': 1, 'recent_frames': [frame] * 200}
+            with patch.object(collector, 'fetch_metrics', return_value=payload), \
+                 patch.object(collector, 'self_cgroup_snapshot', return_value={'status': 'unknown'}):
+                summary = collector.collect(args)
+            rows = [json.loads(line) for line in output.read_text().splitlines()]
+            self.assertGreaterEqual(len(rows), 2)
+            self.assertEqual(sum(len(row['panel']['recent_frames']) for row in rows), 1)
+            self.assertTrue(all(row['panel']['recent_frames_compacted'] for row in rows))
+            self.assertTrue(all(row['panel']['recent_frames_reported_count'] == 200 for row in rows))
+            self.assertTrue(all(row['panel']['frames'] == 1 for row in rows))
+            self.assertLess(output.stat().st_size, args.max_output_bytes)
+            self.assertEqual(summary['frames']['fresh_frame_count'], 1)
+            self.assertEqual(len(payload['recent_frames']), 200)
+
     def test_frame_records_are_compacted_without_losing_reconnect_or_summary(self):
         tracker = collector.FrameTracker(100)
         frame = {"frame": 1, "monotonic_ns": 110, "encode_ms": 2}

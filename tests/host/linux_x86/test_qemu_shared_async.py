@@ -26,7 +26,7 @@ class AsyncQemuTest(unittest.TestCase):
         cls.root = Path(cls.tmp.name)
         cls.daemon = cls.root / 'writer'
         subprocess.run([str(ROOT / 'scripts/build-shared-tb-writer.sh'), str(cls.daemon)], check=True)
-        for name, source in [('fork', 'translated_async_fork_fixture.c'), ('smc', 'translated_shared_tb_fixture.c'), ('map', 'translated_async_map_fixture.c')]:
+        for name, source in [('fork', 'translated_async_fork_fixture.c'), ('smc', 'translated_shared_tb_fixture.c'), ('map', 'translated_async_map_fixture.c'), ('capacity', 'translated_tcg_capacity.c')]:
             subprocess.run(['aarch64-linux-gnu-gcc', '-D_GNU_SOURCE', '-O2', '-static', '-pthread',
                             str(ROOT / 'tests/host/linux_x86' / source), '-o', str(cls.root / name)], check=True)
         subprocess.run(['aarch64-linux-gnu-gcc', '-nostdlib', '-static',
@@ -176,6 +176,31 @@ class AsyncQemuTest(unittest.TestCase):
             self.assertRegex(summaries[-1], r'tb_flush_count_inherited=\d+')
             capacities.append(capacity)
         self.assertGreater(capacities[1], capacities[0])
+
+    def test_foreground_roles_keep_larger_region_and_background_cap_is_opt_in(self):
+        self.start_writer()
+        env = self.environment()
+        env.update(IDROID_QEMU_SHARED_TB_TRACE='', IDROID_QEMU_SHARED_TB_PROFILE='1',
+                   IDROID_QEMU_BG_TB_MIB='64', IDROID_QEMU_FG_APPS='')
+        for role, cap, extra in [('launchd', 128, []), ('SpringBoard', 128, []),
+                                 ('Preferences', 128, []), ('background-test', 64, []),
+                                 ('SpringBoardX', 64, []), ('background-test', 64, ['threaded'])]:
+            with self.subTest(role=role):
+                result = subprocess.run([QEMU, '-tb-size', '128', str(self.root / 'capacity'), role, *extra],
+                                        env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual((result.returncode, result.stdout.strip()),
+                                 (0, 'TCG_CAPACITY_OK'), result.stderr[-3000:])
+                summaries = re.findall(r'idroid-shared-tb-profile pid=\d+ kind=exit .*', result.stderr)
+                self.assertTrue(summaries, result.stderr[-3000:])
+                capacity = int(re.search(r'tcg_thread_capacity_bytes=(\d+)', summaries[-1])[1])
+                self.assertGreater(capacity, (cap - 1) * 1024 * 1024)
+                self.assertLessEqual(capacity, cap * 1024 * 1024)
+        env['IDROID_QEMU_BG_TB_MIB'] = ''
+        result = subprocess.run([QEMU, '-tb-size', '128', str(self.root / 'capacity'), 'background-test'],
+                                env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+        capacity = int(re.findall(r'tcg_thread_capacity_bytes=(\d+)', result.stderr)[-1])
+        self.assertGreater(capacity, 127 * 1024 * 1024)
 
     def test_profile_fd_routes_summary_and_invalid_setting_uses_stderr(self):
         self.start_writer()

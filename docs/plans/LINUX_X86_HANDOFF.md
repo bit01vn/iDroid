@@ -1,5 +1,39 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 30: repeated soak passed; background-cap bug fixed
+
+`/tmp/idfc-xuuczhmt/async` completed the Home gate and 120-second same-stream
+soak, with stop/collector exits zero. First connection/frame: 21.87/55.99 s;
+180-second whole-scope CPU: 1,751.05 CPU seconds (previous mode-2 pilot
+1,666.98). These two sequential pilots support investigation, not a controlled
+writer-only A/B. Compacted metrics remained 2,038,326 bytes for 351 samples and
+200 unique fresh frames. Five collector API errors include shutdown sampling;
+the runner observed zero poll errors. Writer stored 21,985, rejected/errors zero;
+memory.max/OOM deltas zero. Settings still failed launch/watchdog. SpringBoard
+PID 179 snapshots showed 67,104,723 usable bytes and flush count rising to 62
+by its 8M-key-call snapshot. Flush counts include pre-fork history and all flush
+causes; this does not isolate capacity flushes or establish the watchdog cause.
+
+Before a larger foreground-cache trial, a new translated role fixture exposed
+that the existing background cap changed total_size without updating the actual
+context: it compared code_gen_buffer to start_aligned, although QEMU moves region
+zero past its generated prologue. Background and near-match names incorrectly
+retained the 128 MiB context. Patch 13 now compares against after_prologue,
+subtracts its offset from usable size, refuses unexpected context layouts or
+already-used space beyond the proposed highwater, and holds QEMU's mmap lock
+around shrink to serialize with user-mode translation. No region is expanded
+or unmapped. Default background capping remains OFF; shrink cannot restore a
+larger region inherited from an already-capped parent.
+
+Validation after the fix: 19 mode-2 translated gates passed; default 18 plus
+the fallback opt-in skip; full 13-patch series applies at fuzz=0. The behavioral
+role test checks launchd/SpringBoard/Preferences retain 128 MiB, background and
+SpringBoardX shrink to 64 MiB, disabled policy retains 128 MiB, and background
+shrink succeeds with a concurrent translated worker. Runner/collector all 20
+passed including user namespace; synthetic ikernel passed. The new end-to-end
+collector regression verifies repeated 200-entry rolling windows stay within
+the byte bound and preserve counters without mutating the API payload.
+
 ## Async writer phase 29: measure actual TCG capacity before changing limits
 
 Patch 12 adds `tcg_thread_capacity_bytes` and `tb_flush_count_inherited` to

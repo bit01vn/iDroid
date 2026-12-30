@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Serialize background TCG shrink and use the post-prologue region boundary.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -6,6 +6,7 @@
+ #include "user/page-protection.h"
+ #include "user/guest-host.h"
+ #include "exec/idroid-shared-tb.h"
++#include "exec/mmap-lock.h"
+ #include "tcg/tcg.h"
+ #include "tb-context.h"
+ #include "store.h"
+@@ -1238,5 +1239,9 @@
+     if (idroid_name_in_list(name, fg)) {
+         return;
+     }
++    /* User threads share one TCGContext. Serialize region boundaries with
++     * translation, just as buffer allocation/reset does. */
++    mmap_lock();
+     idroid_tcg_region_cap((size_t)mib * 1024u * 1024u);
+-}
++    mmap_unlock();
++}
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -447,7 +447,9 @@
+         char *new_hw = (char *)region.start_aligned + aligned - TCG_HIGHWATER;
+         for (unsigned int i = 0; i < n_ctxs; i++) {
+             TCGContext *s = qatomic_read(&tcg_ctxs[i]);
+-            if (s && s->code_gen_buffer == region.start_aligned &&
++            /* Region zero begins AFTER the generated prologue. Refuse an
++             * unexpected context rather than silently changing only total_size. */
++            if (!s || s->code_gen_buffer != region.after_prologue ||
+                 (char *)s->code_gen_ptr >= new_hw) {
+                 safe = false;
+                 break;
+@@ -457,8 +459,9 @@
+             region.total_size = aligned;
+             for (unsigned int i = 0; i < n_ctxs; i++) {
+                 TCGContext *s = qatomic_read(&tcg_ctxs[i]);
+-                if (s && s->code_gen_buffer == region.start_aligned) {
+-                    s->code_gen_buffer_size = aligned;
++                if (s && s->code_gen_buffer == region.after_prologue) {
++                    s->code_gen_buffer_size = (char *)region.start_aligned + aligned -
++                                              (char *)region.after_prologue;
+                     s->code_gen_highwater = new_hw;
+                 }
+             }
