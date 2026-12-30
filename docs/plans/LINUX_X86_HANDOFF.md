@@ -1,5 +1,28 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 17: private cold reaches Home and passes short soak
+
+The new `private16` control reached visually verified Home (wallpaper, app
+icons, dock and partially rendered widgets), then passed the required
+30-second same-stream soak. First panel connection: 11.80 s; first frame:
+46.94 s (boot logo). Manual Home verification was at 190.52 s after launch;
+that is an observation time, not a precise Home-ready latency. The collector
+observed 79 fresh publications over the complete window. Stop and collector
+both exited zero. Warm boot is now running on the SAME overlay/private disk.
+
+Whole cold window: 1,738.16 CPU seconds including observer/start/stop overhead,
+16 GiB peak, 889 memory.max events, zero OOM kills, 58.09 cumulative throttled
+seconds. Resource pressure remains a comparison caveat. One normalized swipe
+was delivered through the web API during soak, but screenshots did not prove
+page navigation; do not claim input acceptance or input-to-glass latency.
+No async arm has passed full UI yet, and production async remains OFF.
+
+Luna's short review confirmed the existing runner uses a 64 MiB per-process
+TCG cap. The old process-name background cap is opt-in and previously rebooted
+before display, so it must not be silently enabled. If memory pressure blocks
+further UI validation, compare 32 vs 64 MiB as a separate controlled private
+experiment under identical resource limits; do not mix it into async A/B.
+
 ## Async writer phase 16: resource-bound control, not UI acceptance
 
 The disk-staged private control completed its 180-second observation but
