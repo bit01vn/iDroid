@@ -363,6 +363,90 @@ class UiRunnerTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 runner.run_home_observer(args, base, 'cold', 100, 20)
 
+    def test_soak_after_b_runs_full_duration_after_confirmation(self):
+        self._run_soak_after_b_case('confirmed')
+
+    def test_soak_after_b_timeout_fails_and_cleans_up(self):
+        self._run_soak_after_b_case('timeout', expected_error='Home B was not confirmed')
+
+    def test_soak_after_b_rejects_stream_change_during_soak(self):
+        self._run_soak_after_b_case('stream-change', expected_error='stream disconnected or changed')
+
+    def test_soak_after_b_rejects_dead_process_and_cleans_up(self):
+        self._run_soak_after_b_case('process-dead', expected_error='exited before observation completed')
+
+    def _run_soak_after_b_case(self, scenario, expected_error=None):
+        class Clock:
+            now = 0.0
+            def monotonic(self): return self.now
+            def monotonic_ns(self): return int(self.now * 1_000_000_000)
+            def sleep(self, duration): self.now += duration
+
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            state = base / 'state'; state.mkdir()
+            args = argparse.Namespace(output=base, boot_seconds=300, soak_seconds=30,
+                                      web_port=32101, log_mib=1, mode='private',
+                                      require_home_marker=False, observe_home=True, soak_after_b=True)
+            session = unittest.mock.Mock()
+            session.load.return_value = {'ikernel': {'pid': 2}, 'gpu-host': {'pid': 3},
+                                         'web-panel': {'pid': 4}}
+            session.alive.side_effect = lambda _proc: not (base / 'cold/session-before-stop.json').exists()
+            collector = unittest.mock.Mock(returncode=0)
+            collector.poll.return_value = None
+            status = {'connected': True, 'encoder': 'cpp', 'frames': 1,
+                      'stream_id': 'stream-a', 'connection_generation': 2}
+            def panel(_port):
+                if clock.now < 45:
+                    return None
+                if scenario == 'stream-change' and clock.now > 140:
+                    return {**status, 'stream_id': 'stream-b', 'connection_generation': 3}
+                return status
+            def observe(*_args):
+                clock.now = 140.0
+                if scenario == 'timeout':
+                    return {'outcome': 'timeout'}, None, None, None
+                a = {'confirmed': {'stream': 'stream-a', 'generation': 2, 'revision': 10}}
+                b = {'confirmed': {'stream': 'stream-a', 'generation': 2, 'revision': 11}}
+                return {'outcome': 'b_confirmed', 'a': a, 'b': b}, {'stream_id': 'stream-a',
+                        'connection_generation': 2}, 45, 140
+            def execute(action, *_args):
+                if action == 'stop':
+                    (base / 'cold/session-before-stop.json').write_text('{}')
+                return 0
+            alive_checks = 0
+            def alive(proc):
+                nonlocal alive_checks
+                alive_checks += 1
+                if scenario == 'process-dead' and clock.now >= 140 and alive_checks > 3:
+                    return False
+                return not (base / 'cold/session-before-stop.json').exists()
+
+            with patch.object(runner, 'LogPump') as pump_cls, \
+                 patch.object(runner, 'start_collector', return_value=collector), \
+                 patch.object(runner, 'execute_session', side_effect=execute) as execute_mock, \
+                 patch.object(runner, 'LinuxSession', return_value=session), \
+                 patch.object(session, 'alive', side_effect=alive), \
+                 patch.object(runner, 'panel_status', side_effect=panel), \
+                 patch.object(runner, 'run_home_observer', side_effect=observe), \
+                 patch.object(runner.safety, 'terminate'), \
+                 patch.object(runner.time, 'monotonic', side_effect=clock.monotonic), \
+                 patch.object(runner.time, 'monotonic_ns', side_effect=clock.monotonic_ns), \
+                 patch.object(runner.time, 'sleep', side_effect=clock.sleep):
+                pump_cls.return_value.overflow = False
+                if expected_error:
+                    with self.assertRaisesRegex(RuntimeError, expected_error):
+                        runner.observe_boot(args, {}, state, 'cold')
+                else:
+                    result = runner.observe_boot(args, {}, state, 'cold')
+                    self.assertEqual(result['soak_started_ns'], 140_000_000_000)
+                    self.assertEqual(result['soak_ends_at_ns'], 170_000_000_000)
+                    self.assertEqual(result['soak_ended_ns'], 170_000_000_000)
+                    self.assertTrue(result['soak_completed'])
+            self.assertEqual([call.args[0] for call in execute_mock.call_args_list],
+                             ['start', 'stop'])
+
 
 @unittest.skipUnless(__import__('os').environ.get('IDROID_TEST_USERNS'), 'set IDROID_TEST_USERNS for namespace test')
 class UiNamespaceTest(unittest.TestCase):

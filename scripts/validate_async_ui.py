@@ -157,6 +157,26 @@ def run_home_observer(args, artifact, name, start_ns, deadline_s):
 
 
 
+def valid_home_b_confirmation(observation):
+    """Require A and B confirmations from one advancing panel stream."""
+    if not isinstance(observation, dict) or observation.get('outcome') != 'b_confirmed':
+        return False
+    a, b = observation.get('a'), observation.get('b')
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    a, b = a.get('confirmed'), b.get('confirmed')
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    stream, generation = a.get('stream'), a.get('generation')
+    return (isinstance(stream, str) and bool(stream) and
+            isinstance(generation, int) and not isinstance(generation, bool) and generation >= 0 and
+            b.get('stream') == stream and isinstance(b.get('generation'), int) and
+            not isinstance(b.get('generation'), bool) and b['generation'] == generation and
+            isinstance(a.get('revision'), int) and not isinstance(a.get('revision'), bool) and
+            isinstance(b.get('revision'), int) and not isinstance(b.get('revision'), bool) and
+            a['revision'] > 0 and b['revision'] > a['revision'])
+
+
 def record_frame_observation(result, status, observed_ns):
     """Record sampled counter progress and source timestamps for the current connection."""
     if not status or status.get('connected') is not True:
@@ -450,6 +470,7 @@ def observe_boot(args, env, state, name):
             raise RuntimeError(f'{name} session start failed')
         deadline = started + args.boot_seconds
         soak_end = None
+        soak_after_b = getattr(args, 'soak_after_b', False)
         while time.monotonic() < (soak_end if soak_end else deadline):
             if collector.poll() is not None:
                 raise RuntimeError('passive collector exited before session stop')
@@ -476,7 +497,7 @@ def observe_boot(args, env, state, name):
                     result['max_frames'] = max(result['max_frames'], frames)
                     if result['first_frame_s'] is None:
                         result['first_frame_s'] = now - started
-                        if not args.require_home_marker:
+                        if not args.require_home_marker and not soak_after_b:
                             soak_end = now + args.soak_seconds
                 if (args.require_home_marker and soak_end is None and result['first_frame_s'] is not None
                         and time.monotonic() <= deadline and status['connected'] is True and isinstance(frames, int) and not isinstance(frames, bool)):
@@ -499,6 +520,12 @@ def observe_boot(args, env, state, name):
                         result['home_response_ns'] = resp_ns
                     if obs_verif is not None and result['home_verification'] is None:
                         result['home_verification'] = obs_verif
+                    if soak_after_b:
+                        if not valid_home_b_confirmation(obs):
+                            raise RuntimeError(f'{name} Home B was not confirmed before soak')
+                        result['soak_started_ns'] = time.monotonic_ns()
+                        soak_end = time.monotonic() + args.soak_seconds
+                        result['soak_ends_at_ns'] = result['soak_started_ns'] + int(args.soak_seconds * 1e9)
             if pump.overflow:
                 raise RuntimeError(f'{name} session log limit exceeded')
             snapshot = session.load()
@@ -512,10 +539,14 @@ def observe_boot(args, env, state, name):
             if any(p.stat().st_size > args.log_mib * 1024**2 for p in state.glob('*.log') if p.is_file()):
                 raise RuntimeError(f'{name} session log limit exceeded')
             time.sleep(min(1, max(0, (soak_end if soak_end else deadline) - time.monotonic())))
+        if soak_after_b and soak_end is not None:
+            result['soak_ended_ns'] = time.monotonic_ns()
         if result['first_frame_s'] is None:
             raise RuntimeError(f'{name} produced no observed frame before deadline')
         if args.require_home_marker and result['home_verification'] is None:
             raise RuntimeError(f'{name} Home verification marker missing or invalid before deadline')
+        if soak_after_b and soak_end is None:
+            raise RuntimeError(f'{name} Home B was not confirmed before deadline')
         result['soak_completed'] = True
     except Exception as exc:
         result['error'] = str(exc)
@@ -626,6 +657,8 @@ def main():
                         help='wait for phase/home-verified.json before starting soak')
     parser.add_argument('--observe-home', action='store_true',
                         help='run observe_private_home alongside panel polling')
+    parser.add_argument('--soak-after-b', action='store_true',
+                        help='start the soak only after Home B is confirmed by --observe-home')
     parser.add_argument('--boot-metrics', action='store_true',
                         help='enable source-timestamped boot milestones in collector')
     parser.add_argument('--reference-a', type=Path,
@@ -666,6 +699,8 @@ def main():
         args.reference_b = args.reference_b.resolve(strict=True)
         if not args.reference_a.is_file() or not args.reference_b.is_file():
             parser.error('--reference-a and --reference-b must be files')
+    if args.soak_after_b and (not args.observe_home or args.require_home_marker):
+        parser.error('--soak-after-b requires --observe-home and excludes --require-home-marker')
     try:
         args.gpu_bundle = validate_gpu_bundle(args.gpu_bundle)
     except ValueError as exc:
