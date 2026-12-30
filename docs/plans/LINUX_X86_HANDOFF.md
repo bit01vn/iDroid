@@ -1,5 +1,16 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Private mode phase 44: chronod nice +15 / E-core placement, Async Patch 21 trial, and web timer
+
+- **`chronod` priority (`kernel/proc.cpp`, `exec_affinity`):** demoted `/chronod` to E-cores and `nice 15` when `g_e_core_programs` and `g_qos_nice` are enabled (preserving `test_session_forwards_hybrid_core_placement_flags_to_ikernel`). `scripts/build-linux-x86.sh` passed 15/15 C++20 and 136/136 Python tests.
+- **2-boot Private validation (`/tmp/idroid-private-chronod-v1`, `--tb-mib 128`, `--observe-home`, 16 GiB / 16 cores):**
+  - Cold: `first_connected_s = 11.82 s`, `first_frame_s = 44.89 s`, `Home A = 129.33 s`, `Home B = 144.17 s` (`start_exit=0`, `stop_exit=0`, `collector_exit=0`).
+  - Warm: `first_connected_s = 11.79 s`, `first_frame_s = 44.89 s`, `Home A = 129.75 s`, `Home B = timeout` (`cpu_throttled_usec = 28.32 s`, `memory_events.max = 0`).
+  - Confirms Private mode is bounded by single-thread `SpringBoard` TCG translation/execution (~45 s to frame 1, ~125–130 s to Home A) rather than background daemon contention alone.
+- **Async Patch 21 2-boot check (`/tmp/idroid-async-patch21-2boot`, `--mode async --async-fallback-mode 2 --async-fd-ownership`):** timed out with no frame in 240 s.
+- **`/usr/libexec/asd` RCA:** `B_abort_with_payload` (`kernel/bsd.cpp`) `namespace 1024 code 0x1: GS` corresponds to a userspace `MobileGestalt` / `GraphicsServices` abort.
+- **Web UI timer (`docker/idroid_web_panel/page.html`):** added `#run-timer` (`00:00.0`) overlay on `#stage`; `scripts/test_web_panel_bridge.py` passed 18/18.
+
 ## Private mode phase 43: E-core/appex nice +15 demotion, full 2-boot pass, and Patch 21 QEMU host gates
 
 - **`RLIMIT_NICE 0` discovery:** `ikernel.log` showed `QoS niceness off: RLIMIT_NICE 0 would not let a thread back to nice 0`, disabling `g_nice_usable` on Ubuntu and leaving all 155+ background daemons at `nice 0`.
