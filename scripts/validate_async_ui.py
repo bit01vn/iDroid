@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Opt-in protected full-UI cold/warm observation in one disposable overlay."""
+import argparse
+import json
+import os
+import resource
+from pathlib import Path
+import shutil
+import select
+import threading
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts import validate_async_firmware as safety
+from tools.linux_x86.linux_session import LinuxSession
+
+
+def effective_cgroup_limits(cgroup, mount):
+    """Read inherited v2 caps, including any stricter ancestor."""
+    mount, current = Path(mount), Path(mount) / str(cgroup).lstrip('/')
+    if not current.is_dir() or mount not in (current, *current.parents):
+        raise RuntimeError('current cgroup not visible')
+    memory, cpu = [], []
+    while True:
+        for name, values in (('memory.max', memory), ('cpu.max', cpu)):
+            path = current / name
+            if not path.exists():
+                continue
+            fields = path.read_text().split()
+            if fields and fields[0] != 'max':
+                values.append(int(fields[0]) if name == 'memory.max' else int(fields[0]) / int(fields[1]))
+        if current == mount:
+            break
+        current = current.parent
+    if not memory or not cpu:
+        raise RuntimeError('a finite inherited cgroup memory and CPU limit is required')
+    return min(memory), min(cpu)
+
+
+def verify_cgroup():
+    lines = Path('/proc/self/cgroup').read_text().splitlines()
+    paths = [line[3:] for line in lines if line.startswith('0::')]
+    if len(paths) != 1:
+        raise RuntimeError('unified cgroup v2 is required')
+    memory, cpu = effective_cgroup_limits(paths[0], '/sys/fs/cgroup')
+    if memory > 10 * 1024**3 or cpu > 8:
+        raise RuntimeError('cgroup must limit memory to <=10 GiB and CPU to <=8 cores')
+    return {'memory_max_bytes': memory, 'cpu_max_cores': cpu}
+
+
+def validate_socket_paths(output):
+    # mkdtemp uses six random characters; sockaddr_un.sun_path includes NUL.
+    candidate = output / 'overlay/state-cold/shared-tb-XXXXXX/writer.sock'
+    if len(os.fsencode(candidate)) >= 108:
+        raise ValueError('output path is too long for session Unix sockets')
+
+
+def available_ports(panel, web):
+    if panel == web or not all(1024 <= p <= 65535 for p in (panel, web)):
+        raise ValueError('two distinct unprivileged ports are required')
+    sockets = []
+    try:
+        for port in (panel, web):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sockets.append(sock)
+            sock.bind(('127.0.0.1', port))
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
+def panel_status(port):
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/metrics', timeout=.5) as response:
+            data = response.read(256 * 1024 + 1)
+        if len(data) > 256 * 1024:
+            raise ValueError('metrics response exceeds limit')
+        metrics = json.loads(data)
+        bridge = metrics.get('panel', metrics)
+        return {'connected': bridge.get('connected'), 'frames': bridge.get('frames'),
+                'encoder': bridge.get('encoder'), 'stream_id': bridge.get('stream_id'),
+                'connection_generation': bridge.get('connection_generation')}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def bounded_artifacts(state, destination, limit=16 * 1024 * 1024):
+    destination.mkdir(mode=0o700)
+    for source in state.glob('*.log'):
+        if not source.is_file() or source.is_symlink():
+            continue
+        with source.open('rb') as src, (destination / source.name).open('wb') as dst:
+            shutil.copyfileobj(_LimitedReader(src, limit), dst, 1024 * 1024)
+    metadata = state / 'session.json'
+    if metadata.is_file() and not metadata.is_symlink() and metadata.stat().st_size <= 1024 * 1024:
+        shutil.copyfile(metadata, destination / 'session.json')
+
+
+class _LimitedReader:
+    def __init__(self, source, remaining):
+        self.source, self.remaining = source, remaining
+    def read(self, size):
+        data = self.source.read(min(size, self.remaining))
+        self.remaining -= len(data)
+        return data
+
+
+class LogPump:
+    """Drain session FIFOs continuously while keeping each artifact bounded."""
+    def __init__(self, state, destination, limit):
+        self.entries = []
+        self.limit = limit
+        self.overflow = False
+        self.stop_event = threading.Event()
+        for role in ('ikernel', 'gpu-host', 'web-panel'):
+            fifo = state / (role + '.log')
+            os.mkfifo(fifo, 0o600)
+            fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+            output = (destination / (role + '.log')).open('wb')
+            self.entries.append([fd, output, 0])
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def _run(self):
+        while True:
+            ready, _, _ = select.select([e[0] for e in self.entries], [], [], .1)
+            if self.stop_event.is_set() and not ready:
+                break
+            for entry in self.entries:
+                if entry[0] not in ready:
+                    continue
+                try:
+                    data = os.read(entry[0], 65536)
+                except BlockingIOError:
+                    continue
+                allowed = max(0, self.limit - entry[2])
+                entry[1].write(data[:allowed])
+                entry[2] += min(len(data), allowed)
+                if len(data) > allowed:
+                    self.overflow = True
+
+    def close(self):
+        self.stop_event.set()
+        self.thread.join(timeout=2)
+        if self.thread.is_alive():
+            raise RuntimeError('log pump did not stop')
+        for fd, output, _ in self.entries:
+            os.close(fd)
+            output.close()
+
+
+def run_command(command, environment, log, timeout, limit=2 * 1024 * 1024):
+    # No preexec_fn: the bounded role-log pump is already running in a thread.
+    process = subprocess.Popen(command, env=environment, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               start_new_session=True)
+    fd = process.stdout.fileno()
+    os.set_blocking(fd, False)
+    written = 0
+    deadline = time.monotonic() + timeout
+    try:
+        with log.open('wb') as output:
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([fd], [], [], .05)
+                if ready:
+                    try:
+                        data = os.read(fd, 65536)
+                    except BlockingIOError:
+                        data = b''
+                    if written + len(data) > limit:
+                        raise RuntimeError('session command log limit exceeded')
+                    output.write(data)
+                    written += len(data)
+                state = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                if state is not None:
+                    safety.terminate(process)
+                    # Drain remaining output after the child has exited.
+                    while True:
+                        try:
+                            data = os.read(fd, 65536)
+                        except BlockingIOError:
+                            break
+                        if not data:
+                            break
+                        if written + len(data) > limit:
+                            raise RuntimeError('session command log limit exceeded')
+                        output.write(data)
+                        written += len(data)
+                    return process.returncode
+        raise TimeoutError('session command exceeded deadline')
+    finally:
+        safety.terminate(process)
+        process.stdout.close()
+
+
+def execute_session(action, environment, args, state, log):
+    cmd = [sys.executable, '-m', 'tools.linux_x86.linux_session', action]
+    if action == 'start':
+        cmd += ['--root', str(args.output / 'merged'), '--gpu', '--surface-ram', str(args.surface_mib),
+                '--no-host-network', '--no-host-audio', '--panel-port', str(args.panel_port),
+                '--web-port', str(args.web_port), '--translation-cache-mib', str(args.tb_mib)]
+        if args.mode == 'async':
+            cmd += ['--shared-tb-multi', '--shared-tb-async', '--shared-tb-dir', str(args.output / 'cache')]
+    return run_command(cmd, environment, log, 45)
+
+
+def start_collector(args, state, artifact, name, started_ns):
+    collector = ROOT / 'scripts/collect_linux_x86_ui_soak.py'
+    if not collector.is_file():
+        raise RuntimeError('passive UI collector is unavailable')
+    arm = 'private' if args.mode == 'private' else 'async-' + name
+    output = artifact / 'metrics.jsonl'
+    command = [sys.executable, str(collector), '--state-dir', str(state),
+               '--panel-url', f'http://127.0.0.1:{args.web_port}', '--run-id', args.output.name,
+               '--arm', arm, '--launch-monotonic-ns', str(started_ns),
+               '--duration-s', str(args.boot_seconds + args.soak_seconds + 90),
+               '--interval-s', '1', '--out', str(output)]
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if output.is_file() and output.stat().st_size:
+                with output.open('rb') as file:
+                    if b'\n' in file.read(65536):
+                        return process
+            if process.poll() is not None:
+                raise RuntimeError('passive collector exited before first sample')
+            time.sleep(.02)
+        raise TimeoutError('passive collector did not publish its first sample')
+    except BaseException:
+        safety.terminate(process)
+        raise
+
+
+def read_home_marker(artifact, run_id, phase, start_ns, now_ns, observed_frames, stream_id, generation):
+    """Accept only a recent manual verification tied to this run and image."""
+    marker = artifact / 'home-verified.json'
+    try:
+        if marker.is_symlink() or marker.stat().st_size > 16384:
+            return None
+        data = json.loads(marker.read_text())
+        if not isinstance(data, dict) or data.get('run_id') != run_id or data.get('phase') != phase:
+            return None
+        verified = data.get('verification_monotonic_ns')
+        frame_count = data.get('frame_count')
+        image = data.get('image')
+        if (not isinstance(verified, int) or isinstance(verified, bool) or not start_ns <= verified <= now_ns or
+                not isinstance(frame_count, int) or isinstance(frame_count, bool) or frame_count <= 0 or
+                frame_count > observed_frames or not isinstance(image, str) or not image or
+                not isinstance(stream_id, str) or not stream_id or
+                not isinstance(generation, int) or isinstance(generation, bool) or generation < 0 or
+                data.get('stream_id') != stream_id or data.get('connection_generation') != generation or
+                isinstance(data.get('connection_generation'), bool)):
+            return None
+        picture = (artifact / image).resolve(strict=True)
+        if artifact.resolve() not in picture.parents or not picture.is_file():
+            return None
+        result = {'run_id': run_id, 'phase': phase, 'verification_monotonic_ns': verified,
+                  'frame_count': frame_count, 'stream_id': stream_id,
+                  'connection_generation': generation, 'image': str(picture)}
+        image_revision = data.get('image_revision')
+        if isinstance(image_revision, (str, int)) and not isinstance(image_revision, bool):
+            result['image_revision'] = image_revision
+        return result
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def observe_boot(args, env, state, name):
+    artifact = args.output / name
+    artifact.mkdir(mode=0o700)
+    started = time.monotonic()
+    result = {'phase': name, 'start_ns': time.monotonic_ns(), 'first_connected_s': None,
+              'first_frame_s': None, 'max_frames': 0, 'polls': 0, 'poll_errors': 0,
+              'soak_completed': False, 'home_marker_required': args.require_home_marker,
+              'home_verification': None}
+    session = LinuxSession(state)
+    pump = LogPump(state, artifact, args.log_mib * 1024**2)
+    pump.start()
+    collector = None
+    snapshot = {}
+    try:
+        collector = start_collector(args, state, artifact, name, result['start_ns'])
+        result['collector_ready_ns'] = time.monotonic_ns()
+        rc = execute_session('start', env, args, state, artifact / 'start.log')
+        result['start_exit'] = rc
+        if rc:
+            raise RuntimeError(f'{name} session start failed')
+        deadline = started + args.boot_seconds
+        soak_end = None
+        while time.monotonic() < (soak_end if soak_end else deadline):
+            if collector.poll() is not None:
+                raise RuntimeError('passive collector exited before session stop')
+            now = time.monotonic()
+            status = panel_status(args.web_port)
+            result['polls'] += 1
+            verified_epoch = result['home_verification']
+            if verified_epoch is not None and (
+                    status is None or status.get('connected') is not True or
+                    (status.get('stream_id'), status.get('connection_generation')) !=
+                    (verified_epoch['stream_id'], verified_epoch['connection_generation'])):
+                raise RuntimeError(f'{name} verified Home stream disconnected or changed during soak')
+            if status is None:
+                result['poll_errors'] += 1
+            else:
+                if status['encoder'] != 'cpp':
+                    raise RuntimeError(f'{name} panel did not load the C++ encoder')
+                if status['connected'] is True and result['first_connected_s'] is None:
+                    result['first_connected_s'] = now - started
+                frames = status['frames']
+                if status['connected'] is True and isinstance(frames, int) and not isinstance(frames, bool) and frames > 0:
+                    result['max_frames'] = max(result['max_frames'], frames)
+                    if result['first_frame_s'] is None:
+                        result['first_frame_s'] = now - started
+                        if not args.require_home_marker:
+                            soak_end = now + args.soak_seconds
+                if (args.require_home_marker and soak_end is None and result['first_frame_s'] is not None
+                        and time.monotonic() <= deadline and status['connected'] is True and isinstance(frames, int) and not isinstance(frames, bool)):
+                    verified = read_home_marker(artifact, args.output.name, name, result['start_ns'],
+                                                time.monotonic_ns(), frames, status['stream_id'],
+                                                status['connection_generation'])
+                    if verified is not None:
+                        result['home_verification'] = verified
+                        soak_end = time.monotonic() + args.soak_seconds
+            if pump.overflow:
+                raise RuntimeError(f'{name} session log limit exceeded')
+            snapshot = session.load()
+            for role in ('ikernel', 'gpu-host', 'web-panel'):
+                if not session.alive(snapshot.get(role)):
+                    raise RuntimeError(f'{name} {role} exited before observation completed')
+            if args.mode == 'async':
+                writer = snapshot.get('shared_tb_async_writer')
+                if not isinstance(writer, dict) or not writer.get('ready') or not session.alive(writer):
+                    raise RuntimeError(f'{name} async writer unavailable or exited')
+            if any(p.stat().st_size > args.log_mib * 1024**2 for p in state.glob('*.log') if p.is_file()):
+                raise RuntimeError(f'{name} session log limit exceeded')
+            time.sleep(min(1, max(0, (soak_end if soak_end else deadline) - time.monotonic())))
+        if result['first_frame_s'] is None:
+            raise RuntimeError(f'{name} produced no observed frame before deadline')
+        if args.require_home_marker and result['home_verification'] is None:
+            raise RuntimeError(f'{name} Home verification marker missing or invalid before deadline')
+        result['soak_completed'] = True
+    except Exception as exc:
+        result['error'] = str(exc)
+        raise
+    finally:
+        try:
+            latest = session.load()
+            if latest:
+                snapshot = latest
+            (artifact / 'session-before-stop.json').write_text(json.dumps(snapshot, indent=2) + '\n')
+            result['stop_exit'] = execute_session('stop', env, args, state, artifact / 'stop.log')
+            if result['stop_exit']:
+                result['cleanup_error'] = 'session stop returned nonzero; namespace teardown required'
+            for role in ('ikernel', 'gpu-host', 'web-panel', 'host-network', 'host-audio', 'shared_tb_async_writer'):
+                if session.alive(snapshot.get(role)):
+                    result['cleanup_error'] = f'{role} survived stop; namespace teardown required'
+        except Exception as exc:
+            result['cleanup_error'] = str(exc)
+        if collector is not None:
+            safety.terminate(collector)
+            result['collector_exit'] = collector.returncode
+            if collector.returncode != 0:
+                result['cleanup_error'] = f'passive collector exited {collector.returncode}'
+        pump.close()
+        if pump.overflow:
+            result['cleanup_error'] = 'session log limit exceeded'
+        result['end_ns'] = time.monotonic_ns()
+        bounded_artifacts(state, artifact / 'session', args.log_mib * 1024**2)
+        (artifact / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    if result.get('cleanup_error'):
+        raise RuntimeError(result['cleanup_error'])
+    return result
+
+
+def inner(args):
+    safety.check_proc_identity()
+    if os.getpid() != 1:
+        raise RuntimeError('runner must be PID 1 in a private PID namespace')
+    resource.setrlimit(resource.RLIMIT_FSIZE, (8 * 1024**3, 8 * 1024**3))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    base = args.output
+    for name in ('lower', 'overlay', 'merged'):
+        (base / name).mkdir(mode=0o700)
+    safety.checked(['mount', '--make-rprivate', '/'])
+    safety.checked(['mount', '--bind', str(args.source), str(args.source)])
+    safety.checked(['mount', '-o', 'remount,bind,ro', str(args.source)])
+    safety.checked(['mount', '--bind', str(args.source), str(base / 'lower')])
+    safety.check_readonly_mounts(Path('/proc/self/mountinfo').read_text(), (args.source, base / 'lower'))
+    safety.checked(['mount', '-t', 'tmpfs', '-o', f'size={args.overlay_mib}m,mode=0700', 'tmpfs', str(base / 'overlay')])
+    for name in ('upper', 'work'):
+        (base / 'overlay' / name).mkdir(mode=0o700)
+    opts = f'lowerdir={base}/lower,upperdir={base}/overlay/upper,workdir={base}/overlay/work,userxattr'
+    safety.checked(['mount', '-t', 'overlay', 'overlay', '-o', opts, str(base / 'merged')])
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('IDROID_', 'QEMU_'))}
+    home = base / 'overlay/home'
+    home.mkdir(mode=0o700)
+    tmp = base / 'overlay/tmp'
+    tmp.mkdir(mode=0o700)
+    wrapper = base / 'overlay/writer-wrapper'
+    wrapper.write_text('#!/usr/bin/python3\nimport os, resource, sys\n'
+                       'n = int(os.environ["IDROID_WRITER_LIMIT_BYTES"])\n'
+                       'resource.setrlimit(resource.RLIMIT_FSIZE, (n, n))\n'
+                       'os.execv(os.environ["IDROID_WRITER_REAL"], [os.environ["IDROID_WRITER_REAL"], *sys.argv[1:]])\n')
+    wrapper.chmod(0o700)
+    env.update(XDG_CACHE_HOME=str(home / '.cache'),
+               MESA_SHADER_CACHE_DIR=str(home / '.cache'), __GL_SHADER_DISK_CACHE_PATH=str(home / '.cache'),
+               XDG_CONFIG_HOME=str(home / '.config'), XDG_DATA_HOME=str(home / '.local/share'), TMPDIR=str(tmp),
+               IDROID_WRITER_REAL=str(args.writer), IDROID_WRITER_LIMIT_BYTES=str(args.cache_mib * 1024**2))
+    env.update(IDROID_SESSION_REPOSITORY=str(ROOT), IDROID_SESSION_TRANSLATOR=str(args.qemu),
+               IDROID_QEMU_AARCH64=str(args.qemu), IDROID_SESSION_IKERNEL=str(args.ikernel),
+               IDROID_SESSION_HELPER=str(args.helper), IDROID_SESSION_GPU_HOST=str(args.gpu_host),
+               IDROID_SESSION_GPU_BUNDLE=str(args.gpu_bundle), IDROID_SESSION_TB_WRITER=str(wrapper),
+               IDROID_PANEL_NATIVE_ENCODER=str(args.panel_encoder))
+    results = []
+    for name in ('cold', 'warm')[:args.boots]:
+        available_ports(args.panel_port, args.web_port)
+        state = base / 'overlay' / ('state-' + name)
+        state.mkdir(mode=0o700)
+        env['IDROID_X86_STATE'] = str(state)
+        results.append(observe_boot(args, env, state, name))
+    (base / 'result.json').write_text(json.dumps({
+        'mode': args.mode, 'boots': results, 'same_overlay_for_boots': True,
+        'cache_limit_mib': args.cache_mib, 'overlay_limit_mib': args.overlay_mib,
+        'log_limit_mib': args.log_mib, 'frame_counter_only_not_ui_acceptance': True,
+    }, indent=2) + '\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('source', 'output', 'qemu', 'ikernel', 'helper', 'gpu-host', 'gpu-bundle', 'panel-encoder', 'writer'):
+        parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument('--mode', choices=('private', 'async'), required=True)
+    parser.add_argument('--panel-port', required=True, type=int)
+    parser.add_argument('--web-port', required=True, type=int)
+    parser.add_argument('--boots', type=int, choices=(1, 2), default=2)
+    parser.add_argument('--require-home-marker', action='store_true',
+                        help='wait for phase/home-verified.json before starting soak')
+    parser.add_argument('--boot-seconds', type=int, default=180)
+    parser.add_argument('--soak-seconds', type=int, default=30)
+    parser.add_argument('--overlay-mib', type=int, default=2048)
+    parser.add_argument('--log-mib', type=int, default=16)
+    parser.add_argument('--cache-mib', type=int, default=1024)
+    parser.add_argument('--surface-mib', type=int, default=128)
+    parser.add_argument('--tb-mib', type=int, default=64)
+    parser.add_argument('--inside-namespace', action='store_true', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if not (1 <= args.boot_seconds <= 600 and 1 <= args.soak_seconds <= 300 and
+            64 <= args.overlay_mib <= 2048 and 1 <= args.log_mib <= 64 and 16 <= args.cache_mib <= 1024 and
+            1 <= args.surface_mib <= 1024 and 1 <= args.tb_mib <= 1024):
+        parser.error('duration or size outside permitted bounds')
+    for name in ('qemu', 'ikernel', 'helper', 'gpu_host', 'writer'):
+        path = getattr(args, name).resolve(strict=True)
+        if not path.is_file() or not os.access(path, os.X_OK):
+            parser.error(f'{name} must be an executable file')
+        setattr(args, name, path)
+    args.panel_encoder = args.panel_encoder.resolve(strict=True)
+    if not args.panel_encoder.is_file():
+        parser.error('panel encoder must be a file')
+    args.gpu_bundle = args.gpu_bundle.resolve(strict=True)
+    if not args.gpu_bundle.is_dir():
+        parser.error('gpu bundle must be a directory')
+    if args.inside_namespace:
+        inner(args)
+        return
+    limits = verify_cgroup()
+    args.source, args.output = safety.validate_paths(args.source, args.output)
+    validate_socket_paths(args.output)
+    available_ports(args.panel_port, args.web_port)
+    args.output.mkdir(mode=0o700)
+    (args.output / 'cache').mkdir(mode=0o700)
+    (args.output / 'limits.json').write_text(json.dumps(limits, indent=2) + '\n')
+    cmd = ['unshare', '--user', '--map-root-user', '--mount', '--pid', '--fork', '--kill-child', '--mount-proc',
+           sys.executable, str(Path(__file__).resolve()), '--inside-namespace'] + sys.argv[1:]
+    process = subprocess.Popen(cmd, start_new_session=True)
+    def interrupted(signum, _frame):
+        raise InterruptedError(f'interrupted by signal {signum}')
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, interrupted)
+    try:
+        rc = process.wait(timeout=args.boots * (args.boot_seconds + args.soak_seconds + 100) + 60)
+    except BaseException:
+        safety.terminate(process)
+        raise
+    if rc:
+        raise SystemExit(rc)
+
+
+if __name__ == '__main__':
+    main()

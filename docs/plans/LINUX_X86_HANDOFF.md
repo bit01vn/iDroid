@@ -1,5 +1,48 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 14: protected GPU UI/soak instrumentation
+
+Terra and Luna added `validate_async_ui.py` and
+`collect_linux_x86_ui_soak.py`. Root independently passed all 10 runner tests
+(including real user/mount/PID namespace isolation) and five collector tests.
+Each mode uses a fresh read-only-source overlay; its cold/warm boots retain
+the SAME overlay mount so file-generation device identity can remain stable.
+State/scratch/shader caches are private, heavy role logs use capped FIFO pumps,
+the writer/cache are bounded, and a finite external cgroup cap is required.
+Home acceptance requires a manual saved-image marker bound to run, phase,
+stream, connection generation, frame count and monotonic timestamp. A first
+frame alone cannot start Home soak, and a changed/disconnected verified stream
+fails the run. Collector CPU/I/O accounting covers its whole dedicated run
+cgroup, including guest children and observer overhead; per-role PID samples
+are explicitly partial. No input-to-glass or native-smoothness claim follows.
+
+GPU preflight found a prerequisite hazard before any firmware launch: staged
+`build/linux-gpu/host/bin/gpu-host` exits 1 with status 1 (InvalidArgument),
+both outside and inside a namespace. The host and staged library have different
+C ABI field offsets despite equal config sizes. A socket path exists before
+this failure, so socket existence alone is not GPU readiness. Hardware itself
+enumerates correctly: GTX 1660 Ti, NVIDIA 595.112.13, Vulkan device 1.4.329.
+
+To keep this an Async Writer comparison without rebuilding/changing the GPU
+stack, root selected the existing matched runtime GPU-host/library pair for
+ALL upcoming arms, explicitly, without replacing any production files. It
+remained alive and announced wire 3/256 MiB surface RAM inside the intended
+namespace. Its library reports no Shared pool (buffers fall back to region);
+that condition is identical across arms and limits representativeness.
+
+Pinned preflight hashes:
+
+- QEMU: `cd7902466b64b42841f089fd50ac56c7961d2f8259843198257caa47e1775221`.
+- Runtime GPU host: `c1a117b0460c0f7166992889192328a0ccdf8aa4d68f4098365e6a9ae12d0372`.
+- Its adjacent library: `62f091a7cb38fbe441044d4d1732cb6ba2a9941785489f39eda21049cf5179c4`.
+
+Preflight evidence: `/tmp/idroid-gpu-pair-ns-hj5vnhnu`. No protected full-UI
+trial has run yet at this checkpoint. Start with private control, require
+visual Home/input evidence, then run the matching async pair only if the
+control is valid. Use identical 10 GiB/8-core limits, 64 MiB TCG and 256 MiB
+surface RAM initially; record throttling/OOM and observer limitations. Prior
+phase-13 60-second CPU-mode observations are not full-UI/soak acceptance.
+
 ## Async writer phase 13: live iPadOS A/B boot validation (`/home/bit01/idroid-ipad/root`)
 
 Ran sequential 60-second CPU-mode (`--no-host-network --no-host-audio`) A/B boots on `/home/bit01/idroid-ipad/root` with isolated state directories (`IDROID_X86_STATE=/tmp/idroid-ab-state-*`) and an isolated `0700` `--shared-tb-dir` (`/tmp/idroid-ab-async-tb`):

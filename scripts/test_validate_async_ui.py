@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import argparse
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts import validate_async_ui as runner
+
+
+class UiRunnerTest(unittest.TestCase):
+    def test_cgroup_uses_stricter_ancestor_and_requires_caps(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            leaf = root / 'user' / 'scope'
+            leaf.mkdir(parents=True)
+            (root / 'memory.max').write_text('max')
+            (root / 'cpu.max').write_text('max 100000')
+            (leaf.parent / 'memory.max').write_text('10737418240')
+            (leaf.parent / 'cpu.max').write_text('800000 100000')
+            (leaf / 'memory.max').write_text('5368709120')
+            (leaf / 'cpu.max').write_text('max 100000')
+            self.assertEqual(runner.effective_cgroup_limits('/user/scope', root), (5368709120, 8))
+            (leaf / 'memory.max').write_text('max')
+            (leaf.parent / 'memory.max').write_text('max')
+            with self.assertRaises(RuntimeError):
+                runner.effective_cgroup_limits('/user/scope', root)
+
+    def test_session_socket_path_length_is_checked(self):
+        runner.validate_socket_paths(Path('/tmp/short'))
+        with self.assertRaises(ValueError):
+            runner.validate_socket_paths(Path('/tmp') / ('x' * 100))
+
+    def test_args_use_isolated_cache_only_for_async(self):
+        with tempfile.TemporaryDirectory() as temp:
+            args = argparse.Namespace(output=Path(temp), surface_mib=128, panel_port=32100,
+                                      web_port=32101, tb_mib=64, mode='async')
+            with patch.object(runner, 'run_command', return_value=0) as call:
+                runner.execute_session('start', {}, args, Path(temp), Path(temp) / 'log')
+                command = call.call_args.args[0]
+                self.assertIn('--shared-tb-async', command)
+                self.assertEqual(command[command.index('--shared-tb-dir') + 1], str(Path(temp) / 'cache'))
+                self.assertIn('--no-host-network', command)
+                args.mode = 'private'
+                runner.execute_session('start', {}, args, Path(temp), Path(temp) / 'log')
+                self.assertNotIn('--shared-tb-async', call.call_args.args[0])
+
+    def test_missing_frames_aborts_without_soak_and_stops(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            state = base / 'state'
+            state.mkdir()
+            args = argparse.Namespace(output=base, boot_seconds=1, soak_seconds=30, web_port=32101, log_mib=1, mode='private', require_home_marker=False)
+            fake_session = unittest.mock.Mock()
+            fake_session.load.return_value = {'ikernel': {'pid': 2}, 'gpu-host': {'pid': 3}, 'web-panel': {'pid': 4}}
+            fake_session.alive.side_effect = lambda value: value is not None and not (base / 'cold/session-before-stop.json').exists()
+            collector = unittest.mock.Mock(returncode=0)
+            collector.poll.return_value = None
+            with patch.object(runner, 'LinuxSession', return_value=fake_session), \
+                 patch.object(runner, 'panel_status', return_value=None), \
+                 patch.object(runner, 'start_collector', return_value=collector), \
+                 patch.object(runner.safety, 'terminate'), \
+                 patch.object(runner, 'execute_session', return_value=0) as execute:
+                with self.assertRaisesRegex(RuntimeError, 'no observed frame'):
+                    runner.observe_boot(args, {}, state, 'cold')
+            self.assertEqual([call.args[0] for call in execute.call_args_list], ['start', 'stop'])
+            result = json.loads((base / 'cold/result.json').read_text())
+            self.assertIsNone(result['first_frame_s'])
+            self.assertFalse(result['soak_completed'])
+            self.assertIn('no observed frame', result['error'])
+
+    def test_home_marker_checks_run_phase_timestamp_and_frame(self):
+        with tempfile.TemporaryDirectory() as temp:
+            artifact = Path(temp)
+            (artifact / 'home.jpg').write_bytes(b'image')
+            marker = artifact / 'home-verified.json'
+            valid = {'run_id': 'run', 'phase': 'cold', 'image': 'home.jpg',
+                     'frame_count': 4, 'stream_id': 'stream-a', 'connection_generation': 3,
+                     'verification_monotonic_ns': 110}
+            def check(data):
+                marker.write_text(json.dumps(data))
+                return runner.read_home_marker(artifact, 'run', 'cold', 100, 120, 5, 'stream-a', 3)
+            self.assertIsNotNone(check(valid))
+            for change in ({'run_id': 'other'}, {'phase': 'warm'}, {'verification_monotonic_ns': 99},
+                           {'verification_monotonic_ns': 121}, {'frame_count': 6}, {'stream_id': 'stream-b'}, {'connection_generation': 2},
+                           {'image': '../outside.jpg'}, {'image': 'missing.jpg'}):
+                with self.subTest(change=change):
+                    self.assertIsNone(check({**valid, **change}))
+
+    def test_home_gate_waits_for_matching_marker_after_first_frame(self):
+        import time
+        for provide_marker in (False, True, 'reconnect'):
+            with self.subTest(provide_marker=provide_marker), tempfile.TemporaryDirectory() as temp:
+                base = Path(temp); state = base / 'state'; state.mkdir()
+                args = argparse.Namespace(output=base, boot_seconds=1, soak_seconds=.05,
+                                          web_port=32101, log_mib=1, mode='private', require_home_marker=True)
+                fake_session = unittest.mock.Mock()
+                fake_session.load.return_value = {'ikernel': {'pid': 2}, 'gpu-host': {'pid': 3}, 'web-panel': {'pid': 4}}
+                fake_session.alive.side_effect = lambda value: value is not None and not (base / 'cold/session-before-stop.json').exists()
+                collector = unittest.mock.Mock(returncode=0)
+                collector.poll.return_value = None
+                def ready(_args, _state, artifact, name, _start):
+                    if provide_marker:
+                        (artifact / 'home.jpg').write_bytes(b'image')
+                        (artifact / 'home-verified.json').write_text(json.dumps({
+                            'run_id': base.name, 'phase': name, 'image': 'home.jpg',
+                            'frame_count': 1, 'stream_id': 'stream-a', 'connection_generation': 3,
+                            'verification_monotonic_ns': time.monotonic_ns()}))
+                    return collector
+                panel = {'connected': True, 'frames': 1, 'encoder': 'cpp',
+                         'stream_id': 'stream-a', 'connection_generation': 3}
+                observations = 0
+                def poll(_port):
+                    nonlocal observations
+                    observations += 1
+                    return dict(panel, stream_id='stream-b') if provide_marker == 'reconnect' and observations > 1 else panel
+                with patch.object(runner, 'LinuxSession', return_value=fake_session), \
+                     patch.object(runner, 'panel_status', side_effect=poll), \
+                     patch.object(runner, 'start_collector', side_effect=ready), \
+                     patch.object(runner.safety, 'terminate'), \
+                     patch.object(runner, 'execute_session', return_value=0), \
+                     patch.object(runner.time, 'sleep', side_effect=lambda _: None):
+                    if provide_marker == 'reconnect':
+                        with self.assertRaisesRegex(RuntimeError, 'Home stream disconnected or changed'):
+                            runner.observe_boot(args, {}, state, 'cold')
+                    elif provide_marker:
+                        result = runner.observe_boot(args, {}, state, 'cold')
+                        self.assertTrue(result['soak_completed'])
+                        self.assertEqual(result['home_verification']['frame_count'], 1)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'Home verification marker missing or invalid'):
+                            runner.observe_boot(args, {}, state, 'cold')
+                        result = json.loads((base / 'cold/result.json').read_text())
+                        self.assertIsNotNone(result['first_frame_s'])
+                        self.assertFalse(result['soak_completed'])
+
+    def test_collector_readiness_and_graceful_shutdown_without_panel(self):
+        import time
+        with tempfile.TemporaryDirectory(prefix='idroid-ui-collector-') as temp:
+            base = Path(temp)
+            state, artifact = base / 'state', base / 'cold'
+            state.mkdir(); artifact.mkdir()
+            args = argparse.Namespace(mode='private', output=base, web_port=65534,
+                                      boot_seconds=2, soak_seconds=1)
+            process = runner.start_collector(args, state, artifact, 'cold', time.monotonic_ns())
+            try:
+                self.assertTrue((artifact / 'metrics.jsonl').read_bytes().endswith(b'\n'))
+            finally:
+                runner.safety.terminate(process)
+            self.assertEqual(process.returncode, 0)
+            self.assertTrue((artifact / 'metrics.jsonl.summary.json').is_file())
+
+    def test_log_pump_caps_each_stream(self):
+        import os
+        import time
+        with tempfile.TemporaryDirectory() as temp:
+            state, output = Path(temp) / 'state', Path(temp) / 'out'
+            state.mkdir(); output.mkdir()
+            pump = runner.LogPump(state, output, 10)
+            pump.start()
+            with (state / 'ikernel.log').open('wb', buffering=0) as sink:
+                sink.write(b'x' * 100)
+            for _ in range(50):
+                if pump.overflow:
+                    break
+                time.sleep(.01)
+            pump.close()
+            self.assertTrue(pump.overflow)
+            self.assertEqual((output / 'ikernel.log').stat().st_size, 10)
+
+    def test_protected_artifacts_are_bounded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            (base / 'x.log').write_bytes(b'x' * 40)
+            runner.bounded_artifacts(base, base / 'out', 10)
+            self.assertEqual((base / 'out/x.log').stat().st_size, 10)
+
+
+@unittest.skipUnless(__import__('os').environ.get('IDROID_TEST_USERNS'), 'set IDROID_TEST_USERNS for namespace test')
+class UiNamespaceTest(unittest.TestCase):
+    def test_two_boots_share_overlay_source_stays_readonly(self):
+        import os
+        import subprocess
+        with tempfile.TemporaryDirectory(prefix='idroid-ui-overlay-') as temp:
+            base = Path(temp)
+            source, output = base / 'source', base / 'output'
+            source.mkdir(); output.mkdir(); (output / 'cache').mkdir()
+            (source / 'value').write_text('original')
+            test = base / 'test_namespace.py'
+            test.write_text("""import argparse, os, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+from scripts import validate_async_ui as r
+source, output = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+args = argparse.Namespace(source=source, output=output, overlay_mib=64,
+ qemu=pathlib.Path('/bin/true'), ikernel=pathlib.Path('/bin/true'), helper=pathlib.Path('/bin/true'),
+ gpu_host=pathlib.Path('/bin/true'), gpu_bundle=source, panel_encoder=pathlib.Path('/bin/true'), writer=pathlib.Path('/bin/true'),
+ cache_mib=16, log_mib=1, boots=2, panel_port=31000, web_port=31001, mode='async')
+def boot(args, env, state, name):
+ assert int(pathlib.Path('/proc/self/stat').read_text().split(' ', 1)[0]) == os.getpid() == 1
+ try:
+  (source / 'value').write_text('bad')
+  raise AssertionError('source writable')
+ except OSError:
+  pass
+ value = output / 'merged/value'
+ if name == 'cold':
+  assert value.read_text() == 'original'
+  value.write_text('changed')
+ else:
+  assert value.read_text() == 'changed'
+ assert env['IDROID_SESSION_TB_WRITER'].endswith('writer-wrapper')
+ return {'phase': name}
+r.observe_boot = boot
+r.available_ports = lambda *a: None
+r.inner(args)
+""")
+            cmd = ['unshare', '--user', '--map-root-user', '--mount', '--pid', '--fork',
+                   '--kill-child', '--mount-proc', '/usr/bin/python3', str(test),
+                   str(runner.ROOT), str(source), str(output)]
+            completed = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+            self.assertEqual((source / 'value').read_text(), 'original')
+            result = json.loads((output / 'result.json').read_text())
+            self.assertEqual([x['phase'] for x in result['boots']], ['cold', 'warm'])
+            self.assertFalse((output / 'overlay/upper').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

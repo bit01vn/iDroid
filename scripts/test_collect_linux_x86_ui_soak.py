@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Focused tests for bounded session-scoped UI soak observations."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from scripts import collect_linux_x86_ui_soak as collector
+
+
+class CollectorTest(unittest.TestCase):
+    def proc_fixture(self, root: Path, *, start=77):
+        proc = root / "proc"
+        pid = proc / "123"
+        (proc / "sys/kernel/random").mkdir(parents=True)
+        (proc / "sys/kernel/random/boot_id").write_text("boot-test\n")
+        (proc / "self").mkdir()
+        (proc / "self/cgroup").write_text("0::/test/session\n")
+        pid.mkdir()
+        fields = ["0"] * 20
+        fields[0] = "S"
+        fields[11], fields[12], fields[19] = "20", "10", str(start)
+        (pid / "stat").write_text("123 (fixture process) " + " ".join(fields))
+        (pid / "status").write_text("Name:\tfixture\nThreads:\t3\n")
+        (pid / "io").write_text("read_bytes: 100\nwrite_bytes: 200\nrchar: 300\n")
+        (pid / "smaps_rollup").write_text("Pss: 42 kB\n")
+        (pid / "fd").mkdir()
+        (pid / "fd/0").symlink_to("/dev/null")
+        (pid / "fd/1").symlink_to("/dev/null")
+        (pid / "exe").symlink_to("/bin/fixture")
+        (pid / "cgroup").write_text("0::/test/session\n")
+        cg = root / "cgroup/test/session"
+        cg.mkdir(parents=True)
+        (cg / "cpu.stat").write_text("usage_usec 100\nthrottled_usec 7\nnr_throttled 2\n")
+        (cg / "io.stat").write_text("8:0 rbytes=1 wbytes=2\n")
+        (cg / "memory.current").write_text("4096\n")
+        (cg / "memory.peak").write_text("8192\n")
+        (cg / "memory.events").write_text("oom 0\noom_kill 0\n")
+        (cg / "pids.current").write_text("4\n")
+        return proc, root / "cgroup", {"pid": 123, "start": f"boot-test:{start}"}
+
+    def test_process_capture_is_session_identity_scoped(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            proc, cg, record = self.proc_fixture(root)
+            sample = collector.capture_process("ikernel", record, proc_root=proc,
+                                               cgroup_root=cg, ticks_per_second=10)
+            self.assertEqual(sample["identity_status"], "verified")
+            self.assertEqual(sample["cpu_seconds"], 3.0)
+            self.assertEqual(sample["read_write_bytes"], {"read_bytes": 100, "write_bytes": 200,
+                                                           "rchar": 300})
+            self.assertEqual(sample["pss_kib"], 42)
+            self.assertEqual(sample["fd_count"], 2)
+            self.assertEqual(sample["thread_count"], 3)
+            self.assertEqual(sample["cgroup"]["memory_current_bytes"], 4096)
+            group = collector.self_cgroup_snapshot(proc_root=proc, cgroup_root=cg)
+            self.assertEqual(group["cpu_usage_usec"], 100)
+            self.assertEqual(group["memory_peak_bytes"], 8192)
+            self.assertEqual(group["read_bytes"], 1)
+            stale = collector.capture_process("ikernel", {**record, "start": "boot-test:76"},
+                                              proc_root=proc, cgroup_root=cg)
+            self.assertEqual(stale["identity_status"], "unknown")
+            self.assertIn("identity changed", stale["reason"])
+
+    def test_frame_tracker_deduplicates_overlap_and_marks_only_observed_sequence_gaps(self):
+        start = 1_000_000_000
+        tracker = collector.FrameTracker(start)
+        metrics = {"stream_id": "s", "connection_generation": 4, "recent_frames": [
+            {"frame": 8, "monotonic_ns": start - 1, "recv_ms": 2},
+            {"frame": 1, "monotonic_ns": start + 10, "recv_ms": 1, "encode_ms": 3,
+             "queue_ms": 4},
+            {"frame": 2, "monotonic_ns": start + 30, "recv_ms": 1, "encode_ms": 3,
+             "queue_ms": 4},
+        ]}
+        tracker.observe(metrics, start + 40)
+        tracker.observe(metrics, start + 50)
+        metrics["recent_frames"] = [
+            {"frame": 5, "monotonic_ns": start + 70, "recv_ms": 1},
+        ]
+        tracker.observe(metrics, start + 80)
+        summary = tracker.summary()
+        self.assertEqual(summary["fresh_frame_count"], 3)
+        self.assertEqual(summary["old_history_count"], 1)
+        self.assertEqual(summary["unobserved_publication_sequence_count"], 2)
+        self.assertEqual(summary["last_sequence"], 5)
+        self.assertIsInstance(summary["home_verified"], dict)
+        self.assertEqual(summary["frame_interval_ms"]["count"], 2)
+
+    def test_store_comparison_uses_device_inode_not_growth(self):
+        self.assertTrue(collector.same_store_object(
+            {"status": "observed", "device": 1, "inode": 2, "size_bytes": 10},
+            {"status": "observed", "device": 1, "inode": 2, "size_bytes": 20}))
+        self.assertFalse(collector.same_store_object(
+            {"status": "observed", "device": 1, "inode": 2},
+            {"status": "observed", "device": 1, "inode": 3}))
+        self.assertIsNone(collector.same_store_object({"status": "unknown"}, {"status": "observed"}))
+
+    def test_whole_run_cgroup_delta_uses_same_path_and_keeps_scope_label(self):
+        first = {"status": "observed", "path": "/slice/run", "cpu_usage_usec": 100,
+                 "cpu_throttled_usec": 10, "cpu_nr_throttled": 1,
+                 "read_bytes": 1_000, "write_bytes": 2_000,
+                 "memory_events": {"oom": 0, "oom_kill": 0}}
+        last = {"status": "observed", "path": "/slice/run", "cpu_usage_usec": 900,
+                "cpu_throttled_usec": 90, "cpu_nr_throttled": 5,
+                "read_bytes": 1_600, "write_bytes": 2_900,
+                "memory_peak_bytes": 8192, "memory_events": {"oom": 1, "oom_kill": 0}}
+        window = collector.cgroup_window_delta(
+            first, last, {"memory_current_bytes": 4096, "pids_current": 7})
+        self.assertEqual(window["counters"], {"cpu_usage_usec": 800, "cpu_throttled_usec": 80,
+                                               "cpu_nr_throttled": 4, "read_bytes": 600,
+                                               "write_bytes": 900})
+        self.assertEqual(window["memory_events_delta"], {"oom": 1, "oom_kill": 0})
+        self.assertEqual(window["memory_peak_bytes_at_end"], 8192)
+        self.assertEqual(window["memory_current_sampled_peak_bytes"], 4096)
+        self.assertIn("dedication is not verified", window["scope"])
+        changed = collector.cgroup_window_delta(first, {**last, "path": "/other"})
+        self.assertEqual(changed["status"], "unknown")
+
+    def test_sigterm_flushes_jsonl_and_final_writer_counters(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            state, out = root / "state", root / "metrics.jsonl"
+            state.mkdir()
+            store = state / "shared_core.tb"
+            store.write_bytes(b"store")
+            session = {"ikernel": {"pid": 999999, "start": "no-such"},
+                       "shared_tb_store": str(store),
+                       "shared_tb_async_writer": {"pid": 999998, "start": "writer-id"}}
+            (state / "session.json").write_text(json.dumps(session))
+            (state / "shared-tb-writer.log").write_text("ready\n")
+            launch = time.monotonic_ns()
+            process = subprocess.Popen([
+                sys.executable, "scripts/collect_linux_x86_ui_soak.py", "--state-dir", str(state),
+                "--panel-url", "http://127.0.0.1:1", "--run-id", "test", "--arm", "async-cold",
+                "--launch-monotonic-ns", str(launch), "--duration-s", "10", "--interval-s", ".1",
+                "--out", str(out),
+            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and (not out.exists() or out.stat().st_size == 0):
+                time.sleep(.02)
+            self.assertTrue(out.exists() and out.stat().st_size > 0)
+            (state / "shared-tb-writer.log").write_text(
+                "ready\nreceived=9 stored=8 rejected=1 errors=0 loss_possible=1\n")
+            os.kill(process.pid, signal.SIGTERM)
+            _, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, stderr.decode())
+            summary = json.loads(Path(str(out) + ".summary.json").read_text())
+            self.assertGreaterEqual(summary["sample_count"], 1)
+            self.assertEqual(summary["writer"]["received"], 9)
+            self.assertTrue(summary["writer"]["loss_possible"])
+            self.assertEqual(summary["frames"]["home_verified"]["unknown"],
+                             "visual verification was not supplied to collector")
+
+
+if __name__ == "__main__":
+    unittest.main()
