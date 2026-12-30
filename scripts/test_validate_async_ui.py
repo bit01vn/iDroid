@@ -206,6 +206,45 @@ class UiRunnerTest(unittest.TestCase):
             self.assertEqual(process.returncode, 0)
             self.assertTrue((artifact / 'metrics.jsonl.summary.json').is_file())
 
+    def test_home_observer_receives_reference_hashes(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory(prefix='idroid-home-reference-hash-') as temp:
+            base = Path(temp)
+            ref_a, ref_b = base / 'a.png', base / 'b.png'
+            Image.new('RGB', (16, 16), 'red').save(ref_a)
+            Image.new('RGB', (16, 16), 'blue').save(ref_b)
+            artifact = base / 'phase'
+            artifact.mkdir()
+            args = argparse.Namespace(reference_a=ref_a, reference_b=ref_b, web_port=65432,
+                                      output=base)
+            sentinel = ['sha-a', 'sha-b']
+            with patch.object(runner.observe_private_home, 'sha256_files', return_value=sentinel), \
+                 patch.object(runner.observe_private_home, 'observe', return_value={'outcome': 'timeout'}) as observe:
+                runner.run_home_observer(args, artifact, 'cold', 100, 200)
+            self.assertEqual(observe.call_args.kwargs['reference_sha256'], sentinel)
+
+    def test_boot90_profile_flag_is_forwarded(self):
+        import time
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory(prefix='idroid-ui-collector-profile-') as temp:
+            base = Path(temp)
+            state, artifact = base / 'state', base / 'cold'
+            state.mkdir(); artifact.mkdir()
+            args = argparse.Namespace(mode='private', output=base, web_port=65534,
+                                      boot_seconds=2, soak_seconds=1, boot90_profile=True)
+            captured = {}
+            def fake_popen(command, **kwargs):
+                captured['command'] = command
+                target = Path(command[command.index('--out') + 1])
+                target.write_bytes(b'{"ready":true}\n')
+                process = Mock()
+                process.poll.return_value = None
+                return process
+            with patch.object(runner.subprocess, 'Popen', side_effect=fake_popen):
+                process = runner.start_collector(args, state, artifact, 'cold', time.monotonic_ns())
+            self.assertIn('--boot90-profile', captured['command'])
+            self.assertIsNotNone(process)
+
     def test_log_pump_caps_each_stream(self):
         import os
         import time

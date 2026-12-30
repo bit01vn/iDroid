@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ import sys
 import threading
 import time
 import urllib.request
+
+from boot90_sampler import Boot90Sampler
 
 ROLES = ("ikernel", "gpu-host", "web-panel", "host-network", "host-audio",
          "shared_tb_async_writer")
@@ -503,13 +506,36 @@ def build_boot_milestones(
     return milestones
 
 
+def sampler_cgroup_dir(proc_root: Path, cgroup_root: Path) -> Path:
+    """Resolve this collector's unified cgroup without permitting mount escape."""
+    rows = (proc_root / "self/cgroup").read_text().splitlines()
+    unified = next(row.split(":", 2)[2] for row in rows if row.startswith("0::"))
+    root = cgroup_root.resolve()
+    directory = (cgroup_root / Path(unified.lstrip("/"))).resolve()
+    if directory != root and root not in directory.parents:
+        raise ValueError("collector cgroup escapes cgroup mount")
+    return directory
+
+
 def collect(args, stop_event: threading.Event | None = None, boot_metrics: bool | None = None) -> dict:
     stop_event = stop_event or threading.Event()
     state_dir, output = Path(args.state_dir), Path(args.out)
     output.parent.mkdir(parents=True, exist_ok=True)
     sample_count = 0
-    with output.open("xb") as sink:
+    profile_enabled = bool(getattr(args, "boot90_profile", False))
+    profile_proc_root = Path(getattr(args, "profile_proc_root", "/proc"))
+    profile_context = nullcontext(None)
+    if profile_enabled:
+        try:
+            profile_cgroup = sampler_cgroup_dir(profile_proc_root, Path(args.cgroup_root))
+        except (OSError, StopIteration, ValueError) as error:
+            raise RuntimeError(f"boot90 profile cannot resolve collector cgroup: {error}") from error
+        profile_path = output.with_name(output.stem + ".boot90-profile.jsonl")
+        profile_context = Boot90Sampler(profile_path, profile_cgroup, proc_root=profile_proc_root,
+                                         interval_s=1.0, max_bytes=16 * 1024 * 1024)
+    with output.open("xb") as sink, profile_context as profile:
         tracker = FrameTracker(args.launch_monotonic_ns)
+        last_profile_ns = None
         first_api_window = first_connected_window = None
         errors = 0
         last_session = {}
@@ -523,6 +549,11 @@ def collect(args, stop_event: threading.Event | None = None, boot_metrics: bool 
         deadline = time.monotonic() + args.duration_s
         while not stop_event.is_set() and time.monotonic() < deadline:
             sample_start = time.monotonic_ns()
+            if profile is not None and (last_profile_ns is None or sample_start - last_profile_ns >= 1_000_000_000):
+                if profile.sample():
+                    last_profile_ns = sample_start
+                else:
+                    profile = None
             cgroup_last = self_cgroup_snapshot(cgroup_root=cgroup_root)
             if cgroup_last.get("status") == "observed":
                 for key in ("memory_current_bytes", "pids_current"):
@@ -623,6 +654,11 @@ def collect(args, stop_event: threading.Event | None = None, boot_metrics: bool 
                                        "removed_or_unavailable_after_last_sample"),
               "writer": writer_summary(state_dir, last_session),
               "jsonl_path": str(output), "jsonl_max_bytes": args.max_output_bytes}
+    if profile_enabled:
+        result["boot90_profile"] = {"jsonl_path": str(output.with_name(output.stem + ".boot90-profile.jsonl")),
+                                    "max_bytes": 16 * 1024 * 1024,
+                                    "sample_interval_s": 1.0,
+                                    "mapping": "PID starttime verified; cmdline/comm discovery with exec registration API available"}
     if boot_metrics if boot_metrics is not None else getattr(args, "boot_metrics", False):
         result["boot_milestones"] = build_boot_milestones(
             t0_ns=args.launch_monotonic_ns,
@@ -654,6 +690,8 @@ def parser():
     result.add_argument("--cgroup-root", default="/sys/fs/cgroup")
     result.add_argument("--boot-metrics", action="store_true",
                         help="Record boot_milestones in summary JSON")
+    result.add_argument("--boot90-profile", action="store_true",
+                        help="sample selected process threads and cgroup counters to a bounded JSONL sidecar")
     return result
 
 

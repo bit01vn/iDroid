@@ -126,7 +126,8 @@ def run_home_observer(args, artifact, name, start_ns, deadline_s):
     obs = observe_private_home.observe(
         transport, refs, dimensions, artifact, start_ns,
         timeout_s=timeout_s, interval_s=0.5, swipe=True,
-        retry_swipe_seconds=3.0, stable_scene_seconds=1.0)
+        retry_swipe_seconds=3.0, stable_scene_seconds=1.0,
+        reference_sha256=observe_private_home.sha256_files((args.reference_a, args.reference_b)))
     verification = None
     home_appearance_ns = None
     home_response_ns = None
@@ -386,6 +387,8 @@ def start_collector(args, state, artifact, name, started_ns):
                '--interval-s', '1', '--out', str(output)]
     if getattr(args, 'boot_metrics', False):
         command.append('--boot-metrics')
+    if getattr(args, 'boot90_profile', False):
+        command.append('--boot90-profile')
     collector_err = (artifact / 'collector.stderr.log').open('wb')
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=collector_err, start_new_session=True)
@@ -661,6 +664,8 @@ def main():
                         help='start the soak only after Home B is confirmed by --observe-home')
     parser.add_argument('--boot-metrics', action='store_true',
                         help='enable source-timestamped boot milestones in collector')
+    parser.add_argument('--boot90-profile', action='store_true',
+                        help='enable bounded per-thread and cgroup profiling in collector')
     parser.add_argument('--reference-a', type=Path,
                         help='reference image for Home page A (used with --observe-home)')
     parser.add_argument('--reference-b', type=Path,

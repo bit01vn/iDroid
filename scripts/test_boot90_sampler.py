@@ -44,6 +44,7 @@ class FakeTree:
         write(base / "stat", proc_stat(self.pid, start=self.start))
         (base / "cmdline").parent.mkdir(parents=True, exist_ok=True)
         (base / "cmdline").write_bytes(b"/System/Library/CoreServices/SpringBoard\0")
+        write(base / "comm", "SpringBoard\n")
         write(base / "task" / str(self.tid) / "stat",
               proc_stat(self.tid, ticks=self.ticks, start=self.start, nice=3, cpu=5))
         write(base / "task" / str(self.tid) / "schedstat",
@@ -93,7 +94,17 @@ class Boot90SamplerTests(unittest.TestCase):
             sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc)
             self.assertTrue(sample.register_exec("SpringBoard", tree.pid))
             self.assertFalse(sample.register_exec("asd", tree.pid))
-            self.assertEqual(sample.targets["SpringBoard"]["source"], "exec_log+cmdline")
+            self.assertEqual(sample.targets["SpringBoard"]["source"], "exec_log+cmdline/comm")
+            sample.close()
+
+    def test_guest_comm_maps_when_host_cmdline_is_only_the_ikernel_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = FakeTree(tmp)
+            (tree.proc / str(tree.pid) / "cmdline").write_bytes(b"/opt/idroid/ikernel\0")
+            out = Path(tmp) / "samples.jsonl"
+            sample = sampler.Boot90Sampler(out, tree.cgroup, proc_root=tree.proc)
+            self.assertTrue(sample.register_exec("SpringBoard", tree.pid))
+            self.assertEqual(sample.targets["SpringBoard"]["source"], "exec_log+cmdline/comm")
             sample.close()
 
     def test_pid_reuse_drops_stale_mapping_and_marks_missing_sample(self):
@@ -121,10 +132,13 @@ class Boot90SamplerTests(unittest.TestCase):
             (tree.proc / str(tree.pid) / "task" / str(tree.tid)).rename(
                 tree.proc / str(tree.pid) / "task" / "gone")
             sample.sample()
+            sample.sample()
             sample.close()
-            row = json.loads(out.read_text().splitlines()[1])
+            rows = [json.loads(line) for line in out.read_text().splitlines()]
+            row = rows[1]
             self.assertEqual(row["processes"]["SpringBoard"]["threads"], [])
             self.assertEqual(row["processes"]["SpringBoard"]["missing_thread_samples"], 1)
+            self.assertEqual(rows[2]["processes"]["SpringBoard"]["missing_thread_samples"], 1)
 
     def test_output_bound_stops_before_writing_over_limit(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -3,8 +3,8 @@
 
 Integration: create Boot90Sampler(output_path, cgroup_dir), call register_exec(role,
 PID) when the namespace exec log identifies a target, and call sample() once per
-second. Targets can also be discovered from cmdline. close() is idempotent; sample()
-returns False once the 16 MiB output bound is reached.
+second. Targets can also be discovered from cmdline or Linux comm. close() is
+idempotent; sample() returns False once the 16 MiB output bound is reached.
 """
 from __future__ import annotations
 
@@ -61,18 +61,20 @@ def _key_values(path: Path) -> dict:
 class Boot90Sampler:
     def __init__(self, output_path: Path, cgroup_dir: Path, *, proc_root=Path("/proc"),
                  interval_s=1.0, max_bytes=MAX_BYTES, clock=time.monotonic_ns,
-                 ticks_per_second=None):
-        if interval_s <= 0 or max_bytes <= 0:
+                 ticks_per_second=None, discovery_interval_s=5.0):
+        if interval_s <= 0 or max_bytes <= 0 or discovery_interval_s <= 0:
             raise ValueError("interval and max_bytes must be positive")
         self.output_path = Path(output_path)
         self.cgroup_dir = Path(cgroup_dir)
         self.proc_root = Path(proc_root)
         self.interval_s = interval_s
+        self.discovery_interval_ns = int(discovery_interval_s * 1e9)
+        self._last_discovery_ns = None
         self.max_bytes = max_bytes
         self.clock = clock
         self.ticks = ticks_per_second or os.sysconf("SC_CLK_TCK")
         self.targets: dict[str, dict] = {}
-        self.previous: dict[tuple[str, int, int], tuple[int, int, int]] = {}
+        self.previous: dict[tuple[str, int, int, int, int], tuple[int, int, int]] = {}
         self.missing: dict[str, int] = {role: 0 for role in ROLES}
         self.missing_process: dict[str, int] = {role: 0 for role in ROLES}
         self.bytes_written = 0
@@ -93,7 +95,8 @@ class Boot90Sampler:
         base = self.proc_root / str(pid)
         try:
             argv = _cmdline(base / "cmdline")
-            if _role(argv) != role:
+            comm = _read(base / "comm").strip()
+            if _role(argv) != role and Path(comm).name != role and not (role == "gpu-host" and "gpu-host" in comm):
                 return False
             identity = self._identity(pid)
             if identity is None:
@@ -101,11 +104,17 @@ class Boot90Sampler:
         except (OSError, ValueError, IndexError):
             return False
         self.targets[role] = {"pid": pid, "starttime": identity, "argv": argv,
-                              "source": "exec_log+cmdline"}
+                              "source": "exec_log+cmdline/comm"}
         return True
 
-    def discover(self) -> None:
-        """Find unregistered target processes by cmdline, recording starttime identity."""
+    def discover(self, now_ns: int | None = None) -> None:
+        """Find unregistered target processes by cmdline/comm at bounded intervals."""
+        unresolved = set(ROLES) - set(self.targets)
+        now = self.clock() if now_ns is None else now_ns
+        if not unresolved or (self._last_discovery_ns is not None and
+                              now - self._last_discovery_ns < self.discovery_interval_ns):
+            return
+        self._last_discovery_ns = now
         try:
             entries = list(self.proc_root.iterdir())
         except OSError:
@@ -116,13 +125,15 @@ class Boot90Sampler:
             pid = int(entry.name)
             try:
                 argv = _cmdline(entry / "cmdline")
-                role = _role(argv)
-                if role is None or role in self.targets:
+                comm = _read(entry / "comm").strip()
+                role = _role(argv) or next((name for name in ROLES
+                    if Path(comm).name == name or (name == "gpu-host" and "gpu-host" in comm)), None)
+                if role is None or role not in unresolved:
                     continue
                 identity = self._identity(pid)
                 if identity is not None:
                     self.targets[role] = {"pid": pid, "starttime": identity,
-                                          "argv": argv, "source": "cmdline"}
+                                          "argv": argv, "source": "cmdline/comm"}
             except (OSError, ValueError, IndexError):
                 continue
 
@@ -135,7 +146,8 @@ class Boot90Sampler:
             sched = [int(v) for v in _read(base / "schedstat").split()[:3]]
             if len(sched) < 3:
                 raise ValueError("short schedstat")
-            key = (role, process_start, tid)
+            thread_start = stat["starttime"]
+            key = (role, pid, process_start, tid, thread_start)
             cpu_ticks = stat["utime"] + stat["stime"]
             prior = self.previous.get(key)
             self.previous[key] = (cpu_ticks, sched[0], sched[1])
@@ -150,7 +162,7 @@ class Boot90Sampler:
             return {"tid": tid, "cpu_seconds_delta": delta_ticks / self.ticks,
                     "sched_runtime_ns_delta": delta_runtime,
                     "runqueue_wait_ns_delta": delta_wait, "sched_timeslices_total": sched[2],
-                    "nice": stat["nice"], "cpu": stat["cpu"],
+                    "nice": stat["nice"], "cpu": stat["cpu"], "thread_starttime": stat["starttime"],
                     "cpus_allowed_list": status.get("Cpus_allowed_list"),
                     "baseline": prior is None}
         except (OSError, ValueError, IndexError):
@@ -160,7 +172,10 @@ class Boot90Sampler:
         pid, identity = target["pid"], target["starttime"]
         if self._identity(pid) != identity:
             self.targets.pop(role, None)
+            self._last_discovery_ns = None
             self.missing_process[role] += 1
+            for key in [key for key in self.previous if key[0] == role and key[1] == pid and key[2] == identity]:
+                del self.previous[key]
             return []
         task_dir = self.proc_root / str(pid) / "task"
         try:
@@ -175,10 +190,12 @@ class Boot90Sampler:
             if item is None:
                 continue  # Thread exited while sampling; it is not a zero-CPU observation.
             result.append(item)
-            seen.add(tid)
-        key_prefix = (role, identity)
-        known = {key[2] for key in self.previous if key[:2] == key_prefix}
-        self.missing[role] += len(known - seen)
+            seen.add((role, pid, identity, tid, item["thread_starttime"]))
+        old_keys = [key for key in self.previous if key[0] == role and key[1] == pid and key[2] == identity]
+        self.missing[role] += sum(key not in seen for key in old_keys)
+        for key in old_keys:
+            if key not in seen:
+                del self.previous[key]
         return result
 
     def _cgroup(self) -> dict:
@@ -210,8 +227,9 @@ class Boot90Sampler:
         """Write one JSONL sample; return False after stop or output bound."""
         if self.stopped:
             return False
-        self.discover()
-        sample = {"monotonic_ns": self.clock(), "cgroup": self._cgroup(), "processes": {},
+        now_ns = self.clock()
+        self.discover(now_ns)
+        sample = {"monotonic_ns": now_ns, "cgroup": self._cgroup(), "processes": {},
                   "missing_process_samples": self.missing_process.copy()}
         for role in ROLES:
             target = self.targets.get(role)
@@ -236,6 +254,13 @@ class Boot90Sampler:
         self._sink.flush()
         self.bytes_written += len(encoded)
         return True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.close()
+        return False
 
     def close(self) -> None:
         if not self._sink.closed:

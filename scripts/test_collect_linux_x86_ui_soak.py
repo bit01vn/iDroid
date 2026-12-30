@@ -39,6 +39,44 @@ class CollectorTest(unittest.TestCase):
             self.assertLess(output.stat().st_size, args.max_output_bytes)
             self.assertEqual(summary['frames']['fresh_frame_count'], 1)
             self.assertEqual(len(payload['recent_frames']), 200)
+            self.assertFalse((root / 'metrics.boot90-profile.jsonl').exists())
+
+    def test_boot90_profile_is_opt_in_bounded_and_uses_current_cgroup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            proc, cgroup_root, _ = self.proc_fixture(root)
+            cgroup = cgroup_root / 'test/session'
+            (cgroup / 'memory.swap.current').write_text('7\n')
+            (cgroup / 'cpu.pressure').write_text('some avg10=0 total=2\n')
+            out = root / 'metrics.jsonl'
+            args = collector.parser().parse_args([
+                '--state-dir', str(root), '--out', str(out), '--run-id', 'profile',
+                '--panel-url', 'http://unused', '--arm', 'private',
+                '--launch-monotonic-ns', '100', '--duration-s', '.13',
+                '--interval-s', '.05', '--max-output-bytes', '16384', '--boot90-profile',
+                '--cgroup-root', str(cgroup_root)])
+            args.profile_proc_root = proc
+            payload = {'connected': False, 'frames': 0, 'recent_frames': []}
+            with patch.object(collector, 'fetch_metrics', return_value=payload), \
+                 patch.object(collector, 'self_cgroup_snapshot', return_value={'status': 'unknown'}):
+                summary = collector.collect(args)
+            profile_path = root / 'metrics.boot90-profile.jsonl'
+            rows = [json.loads(line) for line in profile_path.read_text().splitlines()]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['cgroup']['memory_swap_current_bytes'], 7)
+            self.assertIn('cpu_pressure', rows[0]['cgroup'])
+            self.assertEqual(summary['boot90_profile']['sample_interval_s'], 1.0)
+            self.assertEqual(summary['boot90_profile']['max_bytes'], 16 * 1024 * 1024)
+            self.assertEqual(collector.sampler_cgroup_dir(proc, cgroup_root), cgroup.resolve())
+
+    def test_sampler_cgroup_path_rejects_mount_escape(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            proc = root / 'proc'
+            (proc / 'self').mkdir(parents=True)
+            (proc / 'self/cgroup').write_text('0::/../../outside\n')
+            with self.assertRaisesRegex(ValueError, 'escapes'):
+                collector.sampler_cgroup_dir(proc, root / 'cgroup')
 
     def test_frame_records_are_compacted_without_losing_reconnect_or_summary(self):
         tracker = collector.FrameTracker(100)
