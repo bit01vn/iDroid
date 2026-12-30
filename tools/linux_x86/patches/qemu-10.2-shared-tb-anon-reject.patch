@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Reject already-ineligible anonymous pages before expensive key construction.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -900,6 +900,16 @@
+         !guest || (state.pc & 4095) > 4096 - 256) return false;
+     int flags = page_get_flags(state.pc);
+     if ((flags & PAGE_WRITE_ORG) || !(flags & PAGE_READ) || !(flags & PAGE_EXEC)) return false;
++    /* Multi-store keys require a retained backing file. Anonymous pages cannot
++     * satisfy that contract: reject before CPU digest and /proc normalization.
++     * Keep the old single-store experimental format's policy unchanged. */
++    if (idroid_shared_tb_multi && (flags & PAGE_ANON)) {
++        if (idroid_map_trace_pc && state.pc == idroid_map_trace_pc) {
++            fprintf(stderr, "idroid-map pid=%ld pc=%" PRIx64
++                    " image=0 generation=anonymous private=1\n", (long)getpid(), state.pc);
++        }
++        return false;
++    }
+     idroid_ensure_store();
+     if (!idroid_identity_ok || (idroid_store.fd < 0 &&
+         (!idroid_async_requested || idroid_async_fd < 0))) return false;

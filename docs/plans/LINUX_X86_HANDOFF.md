@@ -1,5 +1,52 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 37: early rejection of already-private anonymous TBs
+
+Patch 16 rejects PAGE_ANON mappings in multi-store mode before CPU digest and
+/proc normalization. They cannot satisfy the retained-backing-file contract
+and already fell back to private translation. Single-store experimental policy,
+file-backed keys, CPU/file-generation validation and chaining fences are unchanged.
+This removes work from a rejection path; it does not enable shared anonymous code
+or alter the portable dispatch policy.
+
+All 21 mode-2 translated gates passed; default 20 plus opt-in skip passed.
+The new original fixture executes 1,024 anonymous RX function pages, revisits them,
+changes code through RW/RX, checks the new result, and checks packed records contain
+no anonymous-PC publication. Ownership-enabled metadata mutation/warm reuse and
+synthetic ikernel cold/warm/writer-down also passed. Full 16-patch source prepares
+at fuzz=0. Tests/benchmarks contain original code only, no firmware.
+
+A separate 4,096-page fixture, two visits plus SMC, profiling OFF, measured total
+CPU in ABBA order: 0.347318 / 0.107275 / 0.116158 / 0.349892 seconds
+(patch-15 baseline / patch-16 / patch-16 / baseline). Samples used private caches
+and ran under concurrent guest load. This narrow result supports the removed
+anonymous-key overhead, not whole-boot, app, writer-only or animation latency.
+Evidence: `/tmp/idroid-anon-reject-bench-pf341so2/{manifest,result}.json`.
+
+Firmware status before patch-16 guest testing:
+
+- Ownership-only control `/tmp/idown-_9lhy16d/async` completed its stream soak,
+  stopped cleanly, writer stored 28,015 requests with zero errors/rejections.
+  Settings watchdog remains. First connection/frame 26.89/82.18 s; ~180-second
+  CPU 2,353.38 seconds. This was not a UI/performance pass.
+- Fork-lease candidate `/tmp/idleas-n9oviy7h/async` cold completed Home plus
+  120-second same-stream soak and clean stop. First connection/frame 28.82/94.20 s;
+  ~180-second CPU 2,427.07 seconds. Writer reported 103,923 stored requests,
+  zero errors/rejections; actual file size 415,309,824 bytes (requests need not
+  be unique records). Cold memory.max delta 244, OOM zero, sock_throttled 933:
+  resource pressure prevents a clean performance acceptance claim.
+- Host /proc confirms SpringBoard/backboardd now retain BOTH the ikernel lease
+  at FD 2000 and core reader at 2002. A SpringBoard sampled snapshot had 307,155
+  prehits and 28,148 submissions; these are cumulative samples, not final totals.
+  This is working child publication/import, not just live descriptor numbers.
+- Warm is still running in the SAME overlay/store generation. Its raw memory
+  counters inherit cold's totals; assess phase deltas, not raw values. Cache has
+  exceeded 700 MiB without padding/preallocation. Warm UI/soak remains pending.
+
+Normal-runtime async/ownership/fallback options remain OFF. Correct ownership
+has exposed portable dispatch and key-building costs; performance promotion is
+still blocked. Patch-16 full UI trial is the next isolated gate.
+
 ## Async writer phase 36: retain exact backing leases across negotiated fork
 
 The ownership-only firmware control `/tmp/idown-_9lhy16d/async` confirms that
