@@ -632,6 +632,13 @@ void exec_affinity(const char* path) {
       cluster == launch_boost::ExecCluster::kPerformance ? &topo.p_mask
       : cluster == launch_boost::ExecCluster::kEfficiency ? &topo.e_mask
       : nullptr;
+  if (threads::g_qos_nice &&
+      (cluster == launch_boost::ExecCluster::kEfficiency ||
+       (!p_matched && !spawned_as_app() && path && strstr(path, ".appex/")))) {
+    const int saved_err = errno;
+    (void)setpriority(PRIO_PROCESS, 0, 15);
+    errno = saved_err;
+  }
   if (selected == active) return;
   // Keep the original mask across a switch between clusters, including a child
   // of a selected app that execs a program on the other cluster.
