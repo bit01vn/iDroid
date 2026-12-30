@@ -42,8 +42,8 @@ async function main() {
   vm.runInContext("pageSwipe(true); pageSwipe(false);", context);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(controls.slice(3), [
-    ["/api/swipe", {x0: .82, y0: .81, x1: .18, y1: .81, duration: .6}],
-    ["/api/swipe", {x0: .18, y0: .81, x1: .82, y1: .81, duration: .6}],
+    ["/api/swipe", {x0: .82, y0: .585, x1: .18, y1: .585, duration: .6}],
+    ["/api/swipe", {x0: .18, y0: .585, x1: .82, y1: .585, duration: .6}],
   ]);
   handlers.get("pointerdown")(event(3));
   handlers.get("pointermove")({...event(3), clientX: 75});

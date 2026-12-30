@@ -411,7 +411,9 @@ document.addEventListener('visibilitychange', () => {
 
 function sendKey(name) { post('/api/key', {name}); }
 function pageSwipe(next) {
-  post('/api/swipe', {x0: next ? 0.82 : 0.18, y0: 0.81, x1: next ? 0.18 : 0.82, y1: 0.81, duration: 0.6});
+  // Keep page gestures above the floating dock. A lower-screen swipe can
+  // reach HID successfully without changing the Home page.
+  post('/api/swipe', {x0: next ? 0.82 : 0.18, y0: 0.585, x1: next ? 0.18 : 0.82, y1: 0.585, duration: 0.6});
 }
 function homeSwipe() { post('/api/swipe', {x0: 0.5, y0: 0.995, x1: 0.5, y1: 0.4, duration: 0.25}); }
 function controlCenter() { post('/api/swipe', {x0: 0.85, y0: 0.0, x1: 0.85, y1: 0.45, duration: 0.25}); }

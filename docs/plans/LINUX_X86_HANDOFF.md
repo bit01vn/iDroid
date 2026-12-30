@@ -1,5 +1,33 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 23: correct web Home-page gesture region
+
+The protected private input diagnostic completed its 120-second same-stream
+observation and clean shutdown (session/collector both zero). Its final ten
+down/up timeline samples all queued successfully, source-to-HID intervals
+0.109–1.662 ms. These are enqueue timings only; move consumption and rendered
+latency are not inferred. Files rendered actual Recent content and visibly
+selected Browse after a separate tap. Settings launched as Preferences and
+was killed by runningboardd with watchdog 0x8badf00d. That failure occurred
+with the entire shared-cache feature OFF, so it is not unique to Async Writer.
+
+A concrete panel-control issue was reproduced: horizontal gestures at the
+old lower-screen region did not visibly page, whereas a gesture at y=0.585
+(between the icon rows, above the floating dock) changed Home to page two.
+The built-in Previous/Next Home Page buttons used y=0.81. Their normalized
+gesture now uses the verified central strip, keeping direction and duration.
+There is no device-name branch or change to raw pointer coordinates/protocol.
+Guest evidence confirms the central-region forward gesture; reverse paging
+with the exact button endpoints still needs the next guest trial because the
+private diagnostic had already cleaned up before the reverse request.
+
+Browser ownership/recovery/input VM checks and all 17 TCP/HTTP bridge tests
+pass with the corrected route payload. This addresses the built-in paging buttons, not a blanket fix for
+physical browser dragging, animation pacing, or Settings startup. A later
+profiled guest will also collect Preferences-specific startup calls; watchdog
+limits and CPU/file-generation safety gates must not be relaxed to hide it.
+Raw diagnostic media/stacks remain only under `/tmp/idt-6_9a3ya8`.
+
 ## Async writer phase 22: locate input delay beyond panel-to-HID delivery
 
 Terra remains out of workspace quota, so root did not retry paid work. Luna
