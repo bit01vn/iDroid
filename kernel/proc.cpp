@@ -61,6 +61,7 @@
 #include "maps_reader.h"
 #include "path.h"
 #include "open_guard.h"
+#include "open_fd_snapshot.h"
 #include "sandbox.h"
 #include "shm.h"
 #include "signals.h"
@@ -4231,17 +4232,25 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       fsevents::forget(fd);
       trap::close_guest_slot(fd);
     };
-    for (int fd = 0; fd < 1024; ++fd) close_unlisted(fd);
-    if (DIR* dir = opendir("/proc/self/fd")) {
-      int dfd = dirfd(dir);
-      std::vector<int> extra;
-      while (dirent* ent = readdir(dir)) {
-        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
-        int fd = atoi(ent->d_name);
-        if (fd >= 1024 && fd != dfd && !trap::is_internal_exec_fd(fd)) extra.push_back(fd);
+    // The child has one guest thread (SETEXEC killed the others above).
+    // Avoid 1,024 translated close attempts for mostly empty descriptor slots.
+    std::vector<int> open_fds;
+    if (host_fds::snapshot_open_fds(open_fds)) {
+      for (int fd : open_fds) close_unlisted(fd);
+    } else {
+      // Retain the old sweep if /proc is unavailable or its read was incomplete.
+      for (int fd = 0; fd < 1024; ++fd) close_unlisted(fd);
+      if (DIR* dir = opendir("/proc/self/fd")) {
+        int dfd = dirfd(dir);
+        std::vector<int> extra;
+        while (dirent* ent = readdir(dir)) {
+          if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+          int fd = atoi(ent->d_name);
+          if (fd >= 1024 && fd != dfd && !trap::is_internal_exec_fd(fd)) extra.push_back(fd);
+        }
+        closedir(dir);
+        for (int fd : extra) close_unlisted(fd);
       }
-      closedir(dir);
-      for (int fd : extra) close_unlisted(fd);
     }
   }
   if (wait_setup) {

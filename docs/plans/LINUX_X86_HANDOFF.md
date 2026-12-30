@@ -1,5 +1,33 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 33: avoid empty-FD work in spawn cleanup
+
+The CLOEXEC_DEFAULT spawn path previously attempted cleanup of every descriptor
+number 0–1023, then scanned /proc for higher descriptors. Under translation this
+adds many unnecessary close attempts to every spawn. A small host-FD snapshot
+helper now enumerates actual open descriptors, excludes its own directory FD,
+and only supplies a complete snapshot. EINTR retries; partial/error reads leave
+the caller's output unchanged and take the existing low/high sweep fallback.
+The original close_unlisted policy and internal/keep-FD checks are unchanged.
+Both forked spawn and SETEXEC reach this point after other guest threads ended.
+This does not implement translator FD ownership or preserve child cache handles.
+
+Host validation runs the actual production sweep body, with real low/high FDs
+(including 1400–1800), kept/inherited and internal descriptors, SETEXEC hooks,
+directory-open failure, interrupted/partial reads, descriptor reuse and fork.
+The fixture makes three close attempts on the fast path versus over 1,000 on
+fallback. All 16 native/translated combinations passed, as did the existing
+exec-CLOEXEC reconciliation test. Static arm64 kernel build passed; synthetic
+ikernel cold/warm/writer-down test passed. These are not full firmware ABI tests.
+
+An isolated firmware candidate is staged for `/tmp/idfds-_04ijz10/async`, using
+the same QEMU and 128/64 policy as phase 32. Kernel SHA256:
+`f732ccb289a9d43dff4fce2bb754557568b41929c5fdcb30b2fac5b0eab66a1b`.
+Baseline binary is retained in ignored `build/spawn-fd-baseline/ikernel`
+(SHA256 `7100bde9773ab70688fd8acf20d7c2020b153885f0ad1a1c78c5204709c78a7e`).
+Guest launch/soak and performance acceptance remain pending. Normal runtime
+configuration has not changed; no firmware files are committed or restaged.
+
 ## Async writer phase 32: repeated Settings launch and interaction passed
 
 Fresh cold repeat `/tmp/id128r-rc4wu5kt/async` used the identical patch-13
