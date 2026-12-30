@@ -2232,7 +2232,7 @@ bool is_protected_daemon(const char* path) {
       "cfprefsd",             "lsd",                 "trustd",           "timed",
       "powerd",               "powerexceptionsd",    "UserEventAgent",   "mDNSResponder",
       "audiomxd",             "iconservicesagent",   "pkd",              "fontservicesd",
-      "keybagd",              "usermanagerd",        "MobileFileIntegrity", "apfs_iosd",
+      "keybagd",              "usermanagerd",        "MobileFileIntegrity", "MobileGestaltHelper", "apfs_iosd",
       "syslogd",              "bluetoothd",          "wifid",            "WirelessRadioManager",
       "PerfPowerServices",    "seld",                "aonsensed",        "dhcp6d",
       "sntpd",                "ClarityBoard",        "checkerboard",     "idroid-daemon",

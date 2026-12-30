@@ -717,6 +717,8 @@ def inner(args):
                IDROID_SESSION_HELPER=str(args.helper), IDROID_SESSION_GPU_HOST=str(args.gpu_host),
                IDROID_SESSION_GPU_BUNDLE=str(args.gpu_bundle), IDROID_SESSION_TB_WRITER=str(wrapper),
                IDROID_PANEL_NATIVE_ENCODER=str(args.panel_encoder))
+    if getattr(args, 'bg_tb_mib', None) is not None:
+        env['IDROID_QEMU_BG_TB_MIB'] = str(args.bg_tb_mib)
     if getattr(args, 'async_fallback_mode', None) is not None:
         env['IDROID_QEMU_PRIVATE_FALLBACK_CHAIN'] = str(args.async_fallback_mode)
     if getattr(args, 'async_fd_ownership', False):
@@ -760,6 +762,8 @@ def main():
     parser.add_argument('--cache-mib', type=int, default=1024)
     parser.add_argument('--surface-mib', type=int, default=128)
     parser.add_argument('--tb-mib', type=int, default=64)
+    parser.add_argument('--bg-tb-mib', type=int, default=None,
+                        help='opt-in IDROID_QEMU_BG_TB_MIB background translation cache cap')
     parser.add_argument('--async-fallback-mode', type=int, choices=(0, 1, 2), default=None,
                         help='opt-in IDROID_QEMU_PRIVATE_FALLBACK_CHAIN for async mode')
     parser.add_argument('--async-fd-ownership', action='store_true',

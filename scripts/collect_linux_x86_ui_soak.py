@@ -387,6 +387,46 @@ def _parse_log_ns(text: str, pattern: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _scan_log_milestones(
+    path: Path,
+    patterns: tuple[tuple[str, bytes, re.Pattern[bytes]], ...],
+) -> tuple[bool, dict[str, int]]:
+    """Stream a regular log file line-by-line (skipping FIFOs) and extract ns= timestamps."""
+    if not path.is_file() or path.is_symlink():
+        return False, {}
+    try:
+        handle = path.open("rb")
+    except OSError:
+        return False, {}
+    found: dict[str, int] = {}
+    with handle:
+        for line in handle:
+            if b"ns=" not in line:
+                continue
+            for name, needle, regex in patterns:
+                if name in found or needle not in line:
+                    continue
+                match = regex.search(line)
+                if match:
+                    found[name] = int(match.group(1))
+            if len(found) == len(patterns):
+                break
+    return True, found
+
+
+_IKERNEL_LOG_PATTERNS: tuple[tuple[str, bytes, re.Pattern[bytes]], ...] = (
+    ("exec_launchd", b"exec_launchd", re.compile(rb"\bexec_launchd\b[^\n]*\bns=(\d+)")),
+    ("spawn_backboardd", b"spawn_backboardd", re.compile(rb"\bspawn_backboardd\b[^\n]*\bns=(\d+)")),
+    ("exit_backboardd", b"exit_backboardd", re.compile(rb"\bexit_backboardd\b[^\n]*\bns=(\d+)")),
+    ("spawn_SpringBoard", b"spawn_SpringBoard", re.compile(rb"\bspawn_SpringBoard\b[^\n]*\bns=(\d+)")),
+    ("exit_SpringBoard", b"exit_SpringBoard", re.compile(rb"\bexit_SpringBoard\b[^\n]*\bns=(\d+)")),
+    ("first_gpu_submit", b"gpu_submit", re.compile(rb"\b(?:first_gpu_submit|gpu_submit)\b[^\n]*\bns=(\d+)")),
+)
+_GPU_HOST_LOG_PATTERNS: tuple[tuple[str, bytes, re.Pattern[bytes]], ...] = (
+    ("first_gpu_submit", b"gpu_submit", re.compile(rb"\b(?:first_gpu_submit|gpu_submit)\b[^\n]*\bns=(\d+)")),
+)
+
+
 def build_boot_milestones(
     *,
     t0_ns: int,
@@ -408,24 +448,13 @@ def build_boot_milestones(
             "session_start timestamp not present in session.json" if session else "session.json unavailable"
         )
 
-    ikernel_log = state_dir / "ikernel.log"
-    try:
-        ikernel_text = ikernel_log.read_text(errors="replace")
-    except OSError:
-        ikernel_text = None
+    ikernel_ok, ikernel_found = _scan_log_milestones(state_dir / "ikernel.log", _IKERNEL_LOG_PATTERNS)
 
-    log_events = (
-        ("exec_launchd", r"\bexec_launchd\b[^\n]*\bns=(\d+)"),
-        ("spawn_backboardd", r"\bspawn_backboardd\b[^\n]*\bns=(\d+)"),
-        ("exit_backboardd", r"\bexit_backboardd\b[^\n]*\bns=(\d+)"),
-        ("spawn_SpringBoard", r"\bspawn_SpringBoard\b[^\n]*\bns=(\d+)"),
-        ("exit_SpringBoard", r"\bexit_SpringBoard\b[^\n]*\bns=(\d+)"),
-    )
-    for name, pattern in log_events:
-        if ikernel_text is None:
+    for name in ("exec_launchd", "spawn_backboardd", "exit_backboardd", "spawn_SpringBoard", "exit_SpringBoard"):
+        if not ikernel_ok:
             milestones[name] = _milestone_unknown("ikernel.log unavailable")
         else:
-            ts = _parse_log_ns(ikernel_text, pattern)
+            ts = ikernel_found.get(name)
             milestones[name] = (
                 _milestone_observed(ts, t0_ns, "ikernel_log")
                 if ts is not None
@@ -440,19 +469,11 @@ def build_boot_milestones(
     else:
         milestones["first_connected"] = _milestone_unknown("connected was never observed")
 
-    gpu_submit_ns = None
-    gpu_submit_source = None
-    gpu_host_log = state_dir / "gpu-host.log"
-    try:
-        gpu_text = gpu_host_log.read_text(errors="replace")
-    except OSError:
-        gpu_text = None
-    if gpu_text is not None:
-        gpu_submit_ns = _parse_log_ns(gpu_text, r"\b(?:first_gpu_submit|gpu_submit)\b[^\n]*\bns=(\d+)")
-        if gpu_submit_ns is not None:
-            gpu_submit_source = "gpu_host_log"
-    if gpu_submit_ns is None and ikernel_text is not None:
-        gpu_submit_ns = _parse_log_ns(ikernel_text, r"\b(?:first_gpu_submit|gpu_submit)\b[^\n]*\bns=(\d+)")
+    gpu_ok, gpu_found = _scan_log_milestones(state_dir / "gpu-host.log", _GPU_HOST_LOG_PATTERNS)
+    gpu_submit_ns = gpu_found.get("first_gpu_submit") if gpu_ok else None
+    gpu_submit_source = "gpu_host_log" if gpu_submit_ns is not None else None
+    if gpu_submit_ns is None and ikernel_ok:
+        gpu_submit_ns = ikernel_found.get("first_gpu_submit")
         if gpu_submit_ns is not None:
             gpu_submit_source = "ikernel_log"
     if gpu_submit_ns is not None and gpu_submit_source is not None:
