@@ -33,10 +33,19 @@ Tách riêng migration, resume, Android và WSL.
   `build/boot90/T04b-profile-summary.md`. So với median T03, A cold chậm
   0,346 s (0,267%), A warm nhanh 3,299 s (2,62%). Không pha nào có hồi quy A
   quá 3%, nhưng một cặp chưa đủ kết luận sampler trung tính.
-- T05 còn pending. TID SpringBoard bận nhất ở frame→A dùng 50,5% thời gian
-  cửa sổ, thấp hơn ngưỡng nhánh 80%. `perf` không chạy được: `perf_event_paranoid`
-  là 4 và không có event khả dụng kể cả khi chạy elevated. Không đổi sysctl.
-  Chưa có runtime optimization; mục tiêu ≤90 s chưa đạt.
+- T05 chẩn đoán đã xong với một cặp profile-on/TCG. Kết quả chi tiết ở
+  `build/boot90/T05-tcg-profile-summary.md` và
+  `build/boot90/T05-tcg-frame-A-analysis.md`. Từ CSV và JSON thô: cold A/B
+  xác nhận 128,936/138,043 s (B upper 138,606 s); warm 126,493/139,779 s
+  (B upper 140,319 s). Cả hai pha đều quá 90 s.
+- Trong cửa sổ cold frame→A 84,549 s, SpringBoard PID 169 đạt cap 512 bản ghi
+  tại t0+52,330 s, khoảng 8 s sau frame 1. Không có `capacity_flush` trước
+  cap; hành vi sau cap chưa biết nên chưa có bằng chứng đổi TB size. Leader có
+  trạng thái R trong 43 mẫu, S trong 41; `futex_do_wait` xuất hiện ở 40 mẫu.
+  Đây là wait site, chưa xác định dependency. TID này là candidate cho một lần
+  bounded guest-stack diagnostic; chưa có runtime optimization.
+- `perf` không chạy được: `perf_event_paranoid` là 4 và không có event khả dụng
+  kể cả khi chạy elevated. Không đổi sysctl. Mục tiêu ≤90 s chưa đạt.
 - Mã và regression tests: `777f695b`, `6b80ccd4`, `3465bc40`, `caf05cdc`,
   `ed76fd61`, `d34f7239`, `7cbfcb5f`, `d7741512`, `eef731ca`, `f7f5e078`,
   `8b4d855d`, `eadbea5c`, `b25de929`, `043ba673`, `9c139fdc`.
@@ -190,7 +199,7 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   Nếu A lệch >3% lặp lại và giảm tần suất. Pha 45 ghi 82,83 CPU-s trong
   85 s cho cả SpringBoard, chưa chứng minh một thread chiếm hết. Throttling
   toàn cgroup cũng không quy đổi trực tiếp thành giây boot tiết kiệm được.
-- [ ] **T05 · Nhánh CPU bận, ưu tiên nếu một TID chạy ≥80% đoạn frame→A.**
+- [x] **T05 · Nhánh CPU bận, ưu tiên nếu một TID chạy ≥80% đoạn frame→A.**
   Lấy mẫu riêng tiến trình SpringBoard bằng perf ở 99 Hz trong đoạn này,
   ví dụ `perf record -F 99 -p "$pid" -o "$out/sb.data" -- sleep 30`
   với PID nhìn từ nơi chạy perf. Kiểm tra PID và starttime trước/sau.
@@ -209,6 +218,10 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
     đó trong patch riêng dưới tools/linux_x86/patches/. Nếu chủ yếu là JIT
     chưa phân loại, dừng sửa mã, thu profile chi tiết hơn. Không suy diễn
     từ tốc độ microbenchmark sang Home.
+  Chẩn đoán T05 hiện dùng `--tcg-diagnostics`, nhưng per-process cap 512 bản
+  ghi làm mất coverage phần lớn cửa sổ frame→A; vì vậy giữ T05a–c pending và
+  ưu tiên lấy một bounded guest-thread stack của SpringBoard leader trước khi
+  chọn tối ưu.
 - [ ] **T06 · Nhánh chờ CPU.** Nếu TID chính chờ runnable ≥5 s và trùng
   cửa sổ throttling, thử giới hạn scope T03 bằng thuộc tính AllowedCPUs
   gồm 12 luồng P và 4 lõi E theo topology thực. Xác minh tập CPU hiệu lực
