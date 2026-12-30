@@ -1,6 +1,47 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
-## Current checkpoint: generation/child integration and descriptor blocker
+## Async writer phase 9: generation, child reconnect and FD ownership accepted
+
+Root's final isolated candidate passes 17 focused tests: generation (3),
+child reconnect (3), CPU identity (1), descriptor lifecycle (1 with three
+operation variants), existing async QEMU (8) and synthetic ikernel (1).
+Both builder preparation tests and the existing precache/corruption fixture
+also pass. Fresh preparation of all eight patches matches the tested QEMU
+integration/ARM sources byte-for-byte. Candidate SHA256:
+`4891b2b76abe57ab8f4764e8cf61ccfe8c896d8202e88a6c06c29ec27e83c0c0`.
+Disposable manifest/report are `/tmp/idroid-cpu-key-work/root-final-manifest.txt`
+and `root-final-precache.json`; no production binary was replaced.
+
+File generation uses pinned backing descriptors and before/after metadata
+checks around the byte snapshot, not pathname lookup. Anonymous or unknown
+maps stay private. Tests verify unchanged target-PC warm reuse, mutation
+outside the 256-byte instruction window, descriptor reuse, capped leases and
+2,100-VMA map-cache overflow. Generation assertions inspect target records,
+not global store size. That fixture disables ASLR/uses a fixed guest base to
+stabilize helper layout; the separate existing async tests remain ordinary
+ASLR runs. Metadata identifies ordinary filesystem generations; it does not
+claim protection against hostile same-metadata filesystem behavior.
+
+Fork children now close the inherited endpoint and attempt one independent
+connection from normal translation context. New mapped code can publish in
+child/grandchild; absent/full listeners remain private without retries or
+synchronous persistence. Failed pre-initialization identity still fails closed.
+
+The reproduced FD-loss bug is fixed conservatively: async-mode guest close,
+close_range and dup destination replacement invalidate destroyed cache handles
+under QEMU's mmap lock, preventing later close/use of reused numbers. Successful
+host descriptor-table separation disables caching for that process. Original
+guest operations/return values are preserved. The old candidate fails the
+FD-reuse regression; the final one preserves parent/child descriptors after
+range, loop and dup replacement. Lost readers/leases may reduce cache coverage,
+and blocking close serialization has unmeasured latency cost. This ownership
+fix is async-only; legacy synchronous multi mode is outside its acceptance.
+
+The next authorized step is protected firmware /bin/ps or /bin/df cold/warm
+and writer-down validation. No full iPadOS boot or animation/launch speedup
+is accepted by these tests. Normal runtime async remains OFF.
+
+## Interim checkpoint: generation/child integration and descriptor blocker (superseded)
 
 Completed and committed this continuation:
 

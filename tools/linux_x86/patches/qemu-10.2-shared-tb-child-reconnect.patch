@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Reconnect each fork child once from normal translation context.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -27,6 +27,7 @@
+ static unsigned char idroid_binary_hash[32];
+ static bool idroid_async_requested;
+ static int idroid_async_fd = -1;
++static bool idroid_child_reconnect_pending;
+ static uint64_t idroid_map_trace_pc;
+ static bool idroid_shared_tb_multi;
+ static const char *idroid_shared_tb_dir;
+@@ -551,6 +552,20 @@
+         }
+         pthread_mutex_unlock(&idroid_init_gate);
+     }
++    if (__atomic_load_n(&idroid_child_reconnect_pending, __ATOMIC_ACQUIRE)) {
++        pthread_mutex_lock(&idroid_init_gate);
++        if (idroid_child_reconnect_pending) {
++            const char *dir = getenv("IDROID_QEMU_ASYNC_DIR");
++            /* One nonblocking attempt per fork child; no synchronous fallback. */
++            idroid_async_fd = dir && *dir ? tb_async_connect(dir) : -1;
++            if (idroid_shared_trace) {
++                fprintf(stderr, "idroid-async-reconnect pid=%ld connected=%d\n",
++                        (long)getpid(), idroid_async_fd >= 0);
++            }
++            __atomic_store_n(&idroid_child_reconnect_pending, false, __ATOMIC_RELEASE);
++        }
++        pthread_mutex_unlock(&idroid_init_gate);
++    }
+ }
+ 
+ /* Linux user-mode fork only: fork_start owns mmap lock before these locks. */
+@@ -582,6 +597,10 @@
+         idroid_file_lease_count = 0;
+         if (idroid_async_fd >= 0) close(idroid_async_fd);
+         idroid_async_fd = -1;
++        /* If initialization has not run, it will perform the first connect. */
++        __atomic_store_n(&idroid_child_reconnect_pending,
++                         __atomic_load_n(&idroid_init_done, __ATOMIC_ACQUIRE),
++                         __ATOMIC_RELEASE);
+         __atomic_store_n(&idroid_async_sent, 0, __ATOMIC_RELAXED);
+         __atomic_store_n(&idroid_async_dropped, 0, __ATOMIC_RELAXED);
+         __atomic_store_n(&idroid_async_full, 0, __ATOMIC_RELAXED);

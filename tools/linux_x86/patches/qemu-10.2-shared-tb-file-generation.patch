@@ -1,0 +1,294 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -11,6 +11,9 @@
+ #include "async_writer.h"
+ #include <sys/mman.h>
+ #include <sys/syscall.h>
++#include <sys/resource.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
+ #include <link.h>
+ 
+ bool idroid_portable_tb;
+@@ -58,6 +61,8 @@
+ struct IdroidImageKey {
+     uint64_t image_id;
+     uint64_t image_offset;
++    dev_t device;
++    ino_t inode;
+ };
+ 
+ struct IdroidMapEntry {
+@@ -65,11 +70,134 @@
+     uint64_t end;
+     uint64_t pgoff;
+     uint64_t image_id;
++    dev_t device;
++    ino_t inode;
+ };
++static pthread_mutex_t idroid_map_cache_lock = PTHREAD_MUTEX_INITIALIZER;
++
++/* Retained backing descriptors prevent inode reuse while a key can be reused.
++ * The cap is also limited to one eighth of RLIMIT_NOFILE to leave guest headroom.
++ */
++#define IDROID_FILE_LEASE_MAX 128
++struct IdroidFileLease {
++    dev_t device;
++    ino_t inode;
++    int fd;
++};
++static struct IdroidFileLease idroid_file_leases[IDROID_FILE_LEASE_MAX];
++static size_t idroid_file_lease_count;
++static size_t idroid_file_lease_limit;
++
++static size_t idroid_file_lease_cap_locked(void)
++{
++    if (!idroid_file_lease_limit) {
++        struct rlimit limit;
++        if (getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY) {
++            idroid_file_lease_limit = MIN(IDROID_FILE_LEASE_MAX,
++                                          (size_t)(limit.rlim_cur / 8));
++        } else {
++            idroid_file_lease_limit = IDROID_FILE_LEASE_MAX;
++        }
++    }
++    return idroid_file_lease_limit;
++}
++
++/* Return a CLOEXEC reference to the exact object which target_mmap will map. */
++int idroid_file_lease_dup(int fd)
++{
++    struct stat st;
++    if (!idroid_shared_tb_multi || fd < 0 || fstat(fd, &st) < 0 ||
++        !S_ISREG(st.st_mode)) {
++        return -1;
++    }
++    return fcntl(fd, F_DUPFD_CLOEXEC, 3);
++}
++
++/* Consume fd on every path. Leases remain until process exit to prevent inode reuse. */
++void idroid_file_lease_register(int fd)
++{
++    struct stat st;
++    if (fd < 0) return;
++    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
++        close(fd);
++        return;
++    }
++    pthread_mutex_lock(&idroid_map_cache_lock);
++    for (size_t i = 0; i < idroid_file_lease_count; i++) {
++        if (idroid_file_leases[i].device == st.st_dev &&
++            idroid_file_leases[i].inode == st.st_ino) {
++            pthread_mutex_unlock(&idroid_map_cache_lock);
++            close(fd);
++            return;
++        }
++    }
++    if (idroid_file_lease_count >= idroid_file_lease_cap_locked()) {
++        pthread_mutex_unlock(&idroid_map_cache_lock);
++        close(fd);
++        return;
++    }
++    idroid_file_leases[idroid_file_lease_count++] = (struct IdroidFileLease) {
++        .device = st.st_dev, .inode = st.st_ino, .fd = fd,
++    };
++    pthread_mutex_unlock(&idroid_map_cache_lock);
++}
++
++struct IdroidFileGeneration {
++    /* Normal-filesystem metadata fingerprint, not adversarial content identity. */
++    uint64_t device, inode, size;
++    int64_t mtime_sec, mtime_nsec, ctime_sec, ctime_nsec;
++};
++
++static bool idroid_stat_generation(const struct stat *st, struct IdroidFileGeneration *out)
++{
++    if (st->st_size < 0) return false;
++    *out = (struct IdroidFileGeneration) {
++        .device = (uint64_t)st->st_dev, .inode = (uint64_t)st->st_ino,
++        .size = (uint64_t)st->st_size,
++        .mtime_sec = st->st_mtim.tv_sec, .mtime_nsec = st->st_mtim.tv_nsec,
++        .ctime_sec = st->st_ctim.tv_sec, .ctime_nsec = st->st_ctim.tv_nsec,
++    };
++    return true;
++}
++
++static bool idroid_generation_equal(const struct IdroidFileGeneration *a,
++                                    const struct IdroidFileGeneration *b)
++{
++    return a->device == b->device && a->inode == b->inode && a->size == b->size &&
++           a->mtime_sec == b->mtime_sec && a->mtime_nsec == b->mtime_nsec &&
++           a->ctime_sec == b->ctime_sec && a->ctime_nsec == b->ctime_nsec;
++}
++
++static bool idroid_file_generation_snapshot(dev_t device, ino_t inode, void *guest,
++                                            struct IdroidFileGeneration *generation,
++                                            unsigned char guest_bytes[256])
++{
++    bool found = false;
++    struct stat before, after;
++    pthread_mutex_lock(&idroid_map_cache_lock);
++    for (size_t i = 0; i < idroid_file_lease_count; i++) {
++        struct IdroidFileLease *lease = &idroid_file_leases[i];
++        if (lease->device != device || lease->inode != inode) continue;
++        if (fstat(lease->fd, &before) == 0 && S_ISREG(before.st_mode) &&
++            before.st_dev == lease->device && before.st_ino == lease->inode &&
++            before.st_dev == device && before.st_ino == inode &&
++            idroid_stat_generation(&before, generation)) {
++            memcpy(guest_bytes, guest, 256);
++            if (fstat(lease->fd, &after) == 0) {
++                struct IdroidFileGeneration check;
++                found = S_ISREG(after.st_mode) && after.st_dev == lease->device &&
++                        after.st_ino == lease->inode && idroid_stat_generation(&after, &check) &&
++                        idroid_generation_equal(generation, &check);
++            }
++        }
++        break;
++    }
++    pthread_mutex_unlock(&idroid_map_cache_lock);
++    return found;
++}
+ 
+ #define IDROID_MAP_CACHE_MAX 2048
+ #define IDROID_ANON_PAGE_CACHE_MAX 256
+-static pthread_mutex_t idroid_map_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+ static struct IdroidMapEntry idroid_map_cache[IDROID_MAP_CACHE_MAX];
+ static size_t idroid_map_cache_count;
+ static uint64_t idroid_anon_pages[IDROID_ANON_PAGE_CACHE_MAX];
+@@ -95,6 +223,8 @@
+                 e->end = end;
+                 e->pgoff = pgoff;
+                 e->image_id = ((uint64_t)dev_maj << 48) ^ ((uint64_t)dev_min << 32) ^ (uint64_t)inode;
++                e->device = makedev(dev_maj, dev_min);
++                e->inode = inode;
+             }
+         }
+     }
+@@ -114,6 +244,8 @@
+         } else {
+             out->image_id = e->image_id;
+             out->image_offset = (pc - e->start) + e->pgoff;
++            out->device = e->device;
++            out->inode = e->inode;
+             return true;
+         }
+     }
+@@ -444,6 +576,11 @@
+         idroid_map_cache_count = 0;
+         memset(idroid_anon_pages, 0, sizeof idroid_anon_pages);
+         idroid_anon_cursor = 0;
++        for (size_t i = 0; i < idroid_file_lease_count; i++) {
++            close(idroid_file_leases[i].fd);
++            idroid_file_leases[i].fd = -1;
++        }
++        idroid_file_lease_count = 0;
+         if (idroid_async_fd >= 0) close(idroid_async_fd);
+         idroid_async_fd = -1;
+         __atomic_store_n(&idroid_async_sent, 0, __ATOMIC_RELAXED);
+@@ -477,6 +614,8 @@
+     uint64_t pc, cs, exe_base, guest_base;
+     uint32_t flags, cflags, host_features, page_flags;
+     unsigned char guest[256];
++    /* Keep the established key prefix layout through guest bytes. */
++    struct IdroidFileGeneration file_generation;
+ };
+ struct IdroidPreMeta {
+     uint32_t code_size, search_size, guest_size, insns;
+@@ -493,26 +632,50 @@
+         (!idroid_async_requested || idroid_async_fd < 0))) return false;
+     memset(key, 0, sizeof *key);
+     if (!idroid_arm_cpu_digest(current_cpu, key->cpu_digest)) return false;
+-    memcpy(key->tag, "IDPRE004", 8); memcpy(key->binary, idroid_binary_hash, 32);
++    memcpy(key->tag, "IDPRE005", 8); memcpy(key->binary, idroid_binary_hash, 32);
+     /* Generated host code embeds guest_base; never reuse across bases. */
+     key->guest_base = guest_base;
+     key->pc = state.pc; key->cs = state.cs_base; key->flags = state.flags;
+     if (idroid_shared_tb_multi) {
+         struct IdroidImageKey norm = idroid_normalize_pc((uintptr_t)g2h_untagged(state.pc));
+-        if (idroid_map_trace_pc && state.pc == idroid_map_trace_pc) {
+-            fprintf(stderr, "idroid-map pid=%ld pc=%" PRIx64 " image=%" PRIu64 " offset=%" PRIu64 "\n",
+-                    (long)getpid(), state.pc, norm.image_id, norm.image_offset);
+-        }
+         if ((state.cflags & CF_PCREL) && norm.image_id) {
+             key->pc = norm.image_offset;
+         }
+         if (norm.image_id) {
+             memcpy(key->binary, &norm.image_id, sizeof norm.image_id);
++            if (!idroid_file_generation_snapshot(norm.device, norm.inode, guest,
++                                                 &key->file_generation, key->guest)) {
++                if (idroid_map_trace_pc && state.pc == idroid_map_trace_pc) {
++                    fprintf(stderr, "idroid-map pid=%ld pc=%" PRIx64 " image=%" PRIu64
++                            " offset=%" PRIu64 " generation=unavailable\n",
++                            (long)getpid(), state.pc, norm.image_id, norm.image_offset);
++                }
++                return false;
++            }
++            if (idroid_map_trace_pc && state.pc == idroid_map_trace_pc) {
++                fprintf(stderr, "idroid-map pid=%ld pc=%" PRIx64 " image=%" PRIu64
++                        " offset=%" PRIu64 " generation=tracked size=%" PRIu64
++                        " mtime=%" PRId64 ".%09" PRId64 " ctime=%" PRId64 ".%09" PRId64 "\n",
++                        (long)getpid(), state.pc, norm.image_id, norm.image_offset,
++                        key->file_generation.size, key->file_generation.mtime_sec,
++                        key->file_generation.mtime_nsec, key->file_generation.ctime_sec,
++                        key->file_generation.ctime_nsec);
++            }
++        } else {
++            if (idroid_map_trace_pc && state.pc == idroid_map_trace_pc) {
++                fprintf(stderr, "idroid-map pid=%ld pc=%" PRIx64
++                        " image=0 generation=anonymous private=1\n",
++                        (long)getpid(), state.pc);
++            }
++            /* Zero also means map lookup failed or exceeded its bounded cache.
++             * Do not let unknown file mappings use the anonymous-key path. */
++            return false;
+         }
++    } else {
++        memcpy(key->guest, guest, sizeof key->guest);
+     }
+     key->cflags = state.cflags; key->host_features = cpuinfo_init();
+     key->page_flags = flags & (PAGE_READ | PAGE_EXEC | PAGE_WRITE_ORG | PAGE_WRITE);
+-    memcpy(key->guest, guest, sizeof key->guest);
+     return true;
+ }
+ static void idroid_pre_checksum(const void *data, size_t size,
+--- a/include/exec/idroid-shared-tb.h
++++ b/include/exec/idroid-shared-tb.h
+@@ -11,6 +11,8 @@
+ extern const char *idroid_shared_store_path;
+ void idroid_shared_tb_flush(void);
+ void idroid_map_cache_invalidate(void);
++int idroid_file_lease_dup(int fd);
++void idroid_file_lease_register(int fd);
+ void idroid_async_fork_start(void);
+ void idroid_async_fork_end(bool child);
+ bool idroid_preload_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
+--- a/linux-user/mmap.c
++++ b/linux-user/mmap.c
+@@ -1003,8 +1003,25 @@
+     mmap_lock();
+     idroid_map_cache_invalidate();
+ 
++    int lease_fd = -1;
++    int map_fd = fd;
++    if (!(flags & MAP_ANONYMOUS) && fd >= 0) {
++        lease_fd = idroid_file_lease_dup(fd);
++        if (lease_fd >= 0) {
++            map_fd = lease_fd;
++        }
++    }
+     ret = target_mmap__locked(start, len, target_prot, flags,
+-                              page_flags, fd, offset);
++                              page_flags, map_fd, offset);
++    int map_errno = errno;
++    if (lease_fd >= 0) {
++        if (ret == -1) {
++            close(lease_fd);
++        } else {
++            idroid_file_lease_register(lease_fd);
++        }
++    }
++    errno = map_errno;
+ 
+     mmap_unlock();
+ 

@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Drop cache ownership when guest descriptor operations destroy its handles.
+--- a/accel/tcg/idroid-shared-tb.c
++++ b/accel/tcg/idroid-shared-tb.c
+@@ -27,6 +27,7 @@
+ static unsigned char idroid_binary_hash[32];
+ static bool idroid_async_requested;
+ static int idroid_async_fd = -1;
++static bool idroid_fdtable_lost;
+ static bool idroid_child_reconnect_pending;
+ static uint64_t idroid_map_trace_pc;
+ static bool idroid_shared_tb_multi;
+@@ -107,7 +108,7 @@
+ int idroid_file_lease_dup(int fd)
+ {
+     struct stat st;
+-    if (!idroid_shared_tb_multi || fd < 0 || fstat(fd, &st) < 0 ||
++    if (!idroid_shared_tb_multi || idroid_fdtable_lost || fd < 0 || fstat(fd, &st) < 0 ||
+         !S_ISREG(st.st_mode)) {
+         return -1;
+     }
+@@ -127,6 +128,11 @@
+     for (size_t i = 0; i < idroid_file_lease_count; i++) {
+         if (idroid_file_leases[i].device == st.st_dev &&
+             idroid_file_leases[i].inode == st.st_ino) {
++            if (idroid_file_leases[i].fd < 0) {
++                idroid_file_leases[i].fd = fd;
++                pthread_mutex_unlock(&idroid_map_cache_lock);
++                return;
++            }
+             pthread_mutex_unlock(&idroid_map_cache_lock);
+             close(fd);
+             return;
+@@ -366,6 +372,37 @@
+ static SharedTbStore idroid_store = { .fd = -1 };
+ static SharedTbStore idroid_app_store = { .fd = -1 };
+ 
++bool idroid_shared_fd_tracking(void)
++{
++    return idroid_async_requested;
++}
++
++/* Caller holds QEMU's mmap lock, which also serializes cache allocation/use.
++ * The guest syscall has destroyed these handles. Forget ownership, never
++ * close their reused numbers later. Existing RX mappings remain valid.
++ * A split host descriptor table cannot use one process-global cache registry.
++ */
++void idroid_shared_fds_forget(unsigned first, unsigned last, bool split_table)
++{
++    if (!idroid_async_requested || first > last) return;
++    if (split_table) {
++        idroid_fdtable_lost = true;
++        first = 0;
++        last = UINT_MAX;
++    }
++#define LOST_FD(fd) ((fd) >= 0 && (unsigned)(fd) >= first && (unsigned)(fd) <= last)
++    if (LOST_FD(idroid_async_fd)) {
++        idroid_async_fd = -1;
++        __atomic_store_n(&idroid_child_reconnect_pending, false, __ATOMIC_RELEASE);
++    }
++    if (LOST_FD(idroid_store.fd)) idroid_store.fd = -1;
++    if (LOST_FD(idroid_app_store.fd)) idroid_app_store.fd = -1;
++    for (size_t i = 0; i < idroid_file_lease_count; i++) {
++        if (LOST_FD(idroid_file_leases[i].fd)) idroid_file_leases[i].fd = -1;
++    }
++#undef LOST_FD
++}
++
+ /* Runtime store switching is disabled: concurrent translators may hold the
+  * store while another thread renames the process. A fork-safe lifetime design
+  * is required before dynamic routing can be re-enabled. */
+@@ -592,7 +629,7 @@
+         memset(idroid_anon_pages, 0, sizeof idroid_anon_pages);
+         idroid_anon_cursor = 0;
+         for (size_t i = 0; i < idroid_file_lease_count; i++) {
+-            close(idroid_file_leases[i].fd);
++            if (idroid_file_leases[i].fd >= 0) close(idroid_file_leases[i].fd);
+             idroid_file_leases[i].fd = -1;
+         }
+         idroid_file_lease_count = 0;
+@@ -642,7 +679,7 @@
+ };
+ static bool idroid_pre_key(TCGTBCPUState state, void *guest, struct IdroidPreKey *key)
+ {
+-    if (!idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
++    if (idroid_fdtable_lost || !idroid_precache || !idroid_shared_store_path || !idroid_portable_tb ||
+         !guest || (state.pc & 4095) > 4096 - 256) return false;
+     int flags = page_get_flags(state.pc);
+     if ((flags & PAGE_WRITE_ORG) || !(flags & PAGE_READ) || !(flags & PAGE_EXEC)) return false;
+--- a/include/exec/idroid-shared-tb.h
++++ b/include/exec/idroid-shared-tb.h
+@@ -13,6 +13,8 @@
+ void idroid_map_cache_invalidate(void);
+ int idroid_file_lease_dup(int fd);
+ void idroid_file_lease_register(int fd);
++bool idroid_shared_fd_tracking(void);
++void idroid_shared_fds_forget(unsigned first, unsigned last, bool split_table);
+ void idroid_async_fork_start(void);
+ void idroid_async_fork_end(bool child);
+ bool idroid_preload_tb(TCGTBCPUState state, TranslationBlock *tb, void *guest,
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -9685,11 +9685,30 @@
+         return get_errno(pidfd_getfd(arg1, arg2, arg3));
+ #endif
+     case TARGET_NR_close:
++    {
++        bool tracking = idroid_shared_fd_tracking();
++        if (tracking) mmap_lock();
+         fd_trans_unregister(arg1);
+-        return get_errno(close(arg1));
++        ret = get_errno(close(arg1));
++        if (tracking) {
++            idroid_shared_fds_forget((unsigned)(int)arg1, (unsigned)(int)arg1, false);
++            mmap_unlock();
++        }
++        return ret;
++    }
+ #if defined(__NR_close_range) && defined(TARGET_NR_close_range)
+     case TARGET_NR_close_range:
++    {
++        bool tracking = idroid_shared_fd_tracking();
++        if (tracking) mmap_lock();
+         ret = get_errno(sys_close_range(arg1, arg2, arg3));
++        if (tracking && ret == 0) {
++            if (arg3 & CLOSE_RANGE_UNSHARE) {
++                idroid_shared_fds_forget(0, UINT_MAX, true);
++            } else if (!(arg3 & CLOSE_RANGE_CLOEXEC)) {
++                idroid_shared_fds_forget(arg1, arg2, false);
++            }
++        }
+         if (ret == 0 && !(arg3 & CLOSE_RANGE_CLOEXEC)) {
+             abi_long fd, maxfd;
+             maxfd = MIN(arg2, target_fd_max);
+@@ -9697,7 +9716,9 @@
+                 fd_trans_unregister(fd);
+             }
+         }
++        if (tracking) mmap_unlock();
+         return ret;
++    }
+ #endif
+ 
+     case TARGET_NR_brk:
+@@ -10246,11 +10267,17 @@
+         return ret;
+ #ifdef TARGET_NR_dup2
+     case TARGET_NR_dup2:
++    {
++        bool tracking = idroid_shared_fd_tracking();
++        if (tracking) mmap_lock();
+         ret = get_errno(dup2(arg1, arg2));
+         if (ret >= 0) {
++            if (tracking && arg1 != arg2) idroid_shared_fds_forget(arg2, arg2, false);
+             fd_trans_dup(arg1, arg2);
+         }
++        if (tracking) mmap_unlock();
+         return ret;
++    }
+ #endif
+ #if defined(CONFIG_DUP3) && defined(TARGET_NR_dup3)
+     case TARGET_NR_dup3:
+@@ -10261,10 +10288,14 @@
+             return -EINVAL;
+         }
+         host_flags = target_to_host_bitmask(arg3, fcntl_flags_tbl);
++        bool tracking = idroid_shared_fd_tracking();
++        if (tracking) mmap_lock();
+         ret = get_errno(dup3(arg1, arg2, host_flags));
+         if (ret >= 0) {
++            if (tracking) idroid_shared_fds_forget(arg2, arg2, false);
+             fd_trans_dup(arg1, arg2);
+         }
++        if (tracking) mmap_unlock();
+         return ret;
+     }
+ #endif
+@@ -14119,7 +14150,16 @@
+ #endif
+ #if defined(TARGET_NR_unshare) && defined(CONFIG_SETNS)
+     case TARGET_NR_unshare:
+-        return get_errno(unshare(arg1));
++    {
++        bool tracking = idroid_shared_fd_tracking() && (arg1 & CLONE_FILES);
++        if (tracking) mmap_lock();
++        ret = get_errno(unshare(arg1));
++        if (tracking) {
++            if (ret == 0) idroid_shared_fds_forget(0, UINT_MAX, true);
++            mmap_unlock();
++        }
++        return ret;
++    }
+ #endif
+ #if defined(TARGET_NR_kcmp) && defined(__NR_kcmp)
+     case TARGET_NR_kcmp:
