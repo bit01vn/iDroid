@@ -1,10 +1,38 @@
 # Linux x86_64 — kế hoạch giảm thời gian boot xuống ≤90 giây
 
-**Trạng thái đề xuất. Chưa có lần chạy đạt 90 giây.** Đọc [handoff pha 45–46](LINUX_X86_HANDOFF.md)
+**Đang triển khai. Warm A đã có lượt dưới 90 giây. Cold A và Home tương tác chưa đạt nghiệm thu.** Đọc [handoff pha 45–46](LINUX_X86_HANDOFF.md)
 và AGENTS.md. Dùng kế hoạch này cho mốc 90 giây trước khi quay lại
 [kế hoạch 30 giây](LINUX_X86_BOOT_30S.md). Phạm vi là Ubuntu native, i5-13500,
 iPadOS đã khởi tạo Data, NVIDIA, độ phân giải gốc, panel native, QEMU private.
 Tách riêng migration, resume, Android và WSL.
+
+
+### Điểm dừng do credit của workspace
+
+Các agent GPT‑6 Luna dừng với lỗi `Your workspace is out of credits` trong
+lượt smoke T16. Không thể tiếp tục giao việc bằng credit hiện có.
+Mức cải thiện được đối chứng X,Y,Y,X của bước refresh registry là median A
+cold 130,262 → 98,502 s và warm 124,788 → 88,119 s. Đây là hiệu ứng gộp
+refresh registry và xóa cache MobileGestalt. Nguồn firmware vẫn giữ pad‑12,
+chỉ overlay ứng viên được refresh pad‑13. T11 nghiệm thu chưa đạt.
+
+T14 có hai stack pad‑13 tại khoảng 45/65 s, không lặp lại đường chờ IOMFB
+cũ trong các stack chính đã lấy. Chỉ ánh xạ được tới image BaseBoard,
+FrontBoard, UIKitCore, CoreAutoLayout, ControlCenterUI và SpringBoard,
+chưa có symbol hàm để chỉ ra sửa đổi nguồn cụ thể. Xem
+`build/boot90/T14-stack-framework-analysis.md`.
+
+T15 smoke UI chụp Settings quá sớm và chưa xác nhận trở về Home. T16 đã
+chụp Settings hiển thị ổn định tại 20/30 s, với SpringBoard được kiểm tra
+PID/starttime và panel còn kết nối. Agent hết credit sau khi bắt đầu thao
+tác về Home. Ảnh/log được giữ ở `build/boot90/T16-ui-smoke-preserved/`.
+Chưa xác minh xong Home return và vuốt thủ công cả hai chiều. Không gọi
+smoke này là nghiệm thu hoàn chỉnh. Phiên dùng deadline/soak hữu hạn.
+
+Bước tiếp theo khi có credit là kiểm tra kết quả cleanup T16 tại
+`/tmp/b90.t16-ui-long.WL5QhD/run`, hoàn tất smoke còn thiếu và tìm cách
+thu symbol/profile hàm từ thư viện cục bộ được phép. Không lặp các thử
+nghiệm bg‑TB64 hay GPU-any-core như cải thiện tốc độ vì đã không có lợi.
 
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
