@@ -54,7 +54,7 @@ class CpuIdentityTest(unittest.TestCase):
             drain()
             self.assertGreater(run('cortex-a57'), 0)
             # SVE limits vary within one model; A64FX has a 256-byte DCZ block.
-            for cpu in ('max,sve-max-vq=1', 'max,sve-max-vq=2', 'a64fx'):
+            for cpu in ('cortex-a53', 'max,sve-max-vq=1', 'max,sve-max-vq=2', 'a64fx'):
                 self.assertEqual(run(cpu), 0)
                 drain()
                 self.assertGreater(run(cpu), 0)

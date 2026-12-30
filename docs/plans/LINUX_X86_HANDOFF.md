@@ -1,5 +1,35 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 8: protected firmware validation runner
+
+`scripts/validate_async_firmware.py` is an opt-in runner for `/bin/ps` or
+`/bin/df`, using a fresh user/mount/PID namespace, namespace-correct procfs,
+read-only source/lower binds and a size-capped disposable overlay. Runtime
+checks reject missing read-only mounts and writable descendant mounts. Root,
+scratch, cache and writer socket are separate from normal sessions; upper and
+scratch data disappear with the namespace. Log/cache file sizes and operation
+deadlines are bounded. Group cleanup retains the leader with WNOWAIT until
+signals are sent, and PID namespace teardown handles remaining descendants.
+This protects the selected source pathname; it is not a general security
+sandbox for arbitrary host paths or writable aliases.
+
+Root independently passed all seven runner tests, including actual namespace
+source-write refusal/overlay discard, correct proc PID, timeout and orphan
+cleanup. No firmware has yet executed through this runner: the file-generation
+gate is still in progress. Source Data is roughly 9.9 GiB, so this avoids a
+large copy. A separate tiny overlay probe confirmed stable backing-FD dev/inode
+agrees with /proc maps for a lower-file mapping on this host.
+
+The CPU regression was strengthened with Cortex-A53 after Cortex-A57: the
+previous candidate incorrectly reuses five records (RED), whereas the CPU-key
+candidate passes (GREEN). Earlier pauth/SVE/model variants alone did not reject
+the previous candidate because their existing TB flags already differed;
+they remain useful coverage but are not the negative-control evidence.
+
+```sh
+IDROID_TEST_USERNS=1 python3 -m unittest discover -s scripts -p test_validate_async_firmware.py
+```
+
 ## Async writer phase 7: realized CPU compatibility key
 
 Terra added a fifth isolated QEMU patch. IDPRE004 carries a separate CPU
