@@ -1,5 +1,15 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Private mode phase 43: E-core/appex nice +15 demotion, full 2-boot pass, and Patch 21 QEMU host gates
+
+- **`RLIMIT_NICE 0` discovery:** `ikernel.log` showed `QoS niceness off: RLIMIT_NICE 0 would not let a thread back to nice 0`, disabling `g_nice_usable` on Ubuntu and leaving all 155+ background daemons at `nice 0`.
+- **Fix (`kernel/proc.cpp`, `exec_affinity`):** when `threads::g_qos_nice` is enabled, demote `--e-cores` daemons and non-app `.appex` extensions to `nice 15` via `setpriority(PRIO_PROCESS, 0, 15)` (permitted even when `RLIMIT_NICE == 0`).
+- **2-boot Private validation (`/tmp/idroid-private-nice15-v1`, `--tb-mib 128`, `--observe-home`, 16 GiB / 16 cores):** BOTH `cold` and `warm` passed cleanly (`start_exit=0`, `stop_exit=0`, `collector_exit=0`, `home_observation_outcome="b_confirmed"`):
+  - Cold: `first_connected_s = 11.80 s`, `first_frame_s = 44.87 s`, `Home A = 125.35 s`, `Home B = 166.77 s`.
+  - Warm: `first_connected_s = 11.81 s`, `first_frame_s = 44.89 s`, `Home A = 128.11 s`, `Home B = 139.55 s` (`Home A -> Home B = 11.44 s`), `cpu_throttled_usec = 28.20 s` (`cpu_nr_throttled = 236`, down from `59.88 s` in `cgswap-v2` and `50.67 s` in `ecores-v1`), `memory_events_delta max = 0`, `sock_throttled = 0`.
+- **Patch 21 (`tools/linux_x86/patches/qemu-10.2-shared-tb-private-pc-goto-tb.patch`, `scripts/build-qemu-shared-experimental.sh`):** implemented `idroid_cflags_for_pc` clearing `CF_PCREL | CF_NO_GOTO_TB | CF_NO_GOTO_PTR` for private-only PCs in mode 2; built cleanly and passed 31/31 `test_qemu_*.py` (1 opt-in skip) with `IDROID_TEST_PRIVATE_FALLBACK_CHAIN=1`, though a 60 s guest boot check (`/tmp/idroid-async-patch21-v2`) showed `first_connected_s = 49.93 s` (async cold still slower than private `11.80 s`).
+- **`scripts/validate_async_ui.py`:** fixed `bounded_artifacts` `mkdir(parents=True, exist_ok=True)` and added opt-in `--async-fallback-mode` / `--async-fd-ownership` flags.
+
 ## Private mode phase 42: measurement harness, cgroup-aware swap pressure, and E-core daemon placement (128 MiB TB)
 
 - **Measurement harness (Step 1 of `LINUX_X86_BOOT_30S.md`):** added `--boot-metrics` (`boot_milestones`) in `scripts/collect_linux_x86_ui_soak.py`, integrated `--observe-home` / `--reference-a` / `--reference-b` / `retry_swipe_seconds=3.0` in `scripts/validate_async_ui.py`, and added synthetic labeled-image suite and boundary tests in `scripts/test_observe_private_home.py`, `scripts/test_validate_async_ui.py`, and `scripts/test_collect_linux_x86_ui_soak.py` (39 tests: 38 passed, 1 opt-in skip).
