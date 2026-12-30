@@ -1,5 +1,40 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 35: explicit live FD ownership, host gates passed
+
+Patch 14 introduces an optional read-only, versioned substrate FD query, with
+one C-compatible protocol header shared by kernel and QEMU build. Kernel exec
+housekeeping keeps only descriptors confirmed currently owned; it caches
+capability availability, never per-FD membership. Unknown/failed queries are
+unowned and preserve errno. Native/older substrates continue without the feature.
+The optional contract is documented in `docs/contracts/substrate.md`.
+
+`IDROID_QEMU_FD_OWNERSHIP=1` is default OFF and only available with async mode.
+Readers/producers are moved with F_DUPFD_CLOEXEC to free slots >= 2000;
+backing leases are duplicated directly there. Numeric range alone grants no
+protection. Relocation failure retains legacy unprotected handle behavior;
+lease allocation failure rejects caching of that mapping. Existing successful
+close/dup/close_range forget hooks and split-table invalidation are unchanged.
+Queries and registry mutation serialize under QEMU's mmap lock. Ordinary high
+guest FDs and borrowed log/profile FDs are never claimed by the query.
+
+Host validation: all 20 mode-2 translated gates passed, including the new real
+kernel-adapter fixture. It checks fork cleanup, reader/producer preservation,
+fresh backing leases, actual child TB submission after cleanup, close/reuse,
+dup replacement, close_range, table split, CLOEXEC-only, feature OFF, and
+RLIMIT_NOFILE 1024/2001 graceful failure paths. Default gates passed 19 plus
+the intentional private-fallback skip before the final strengthened fixture;
+the strengthened ownership fixture also passed. Native adapter capability,
+errno/reuse/fork tests and existing exec/spawn cleanup tests all passed (3).
+Static arm64 kernel built, and synthetic ikernel cold/warm/writer-down passed
+with ownership enabled. Full 14-patch prepare applies at fuzz=0 and matches the
+incremental source; manifest includes the shared protocol-header hash.
+
+This establishes a correctness candidate, not a performance promotion. Retaining
+child handles also retains portable/no-chaining costs and may increase cache
+traffic/RAM; real firmware testing must keep finite resource and cache bounds.
+No production runtime option has been enabled. Full UI/soak is the next gate.
+
 ## Async writer phase 34: spawn snapshot candidate passed guest validation
 
 Candidate `9bc41aa1` ran at `/tmp/idfds-_04ijz10/async` with the same protected

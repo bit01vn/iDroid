@@ -117,6 +117,37 @@ Clauses are numbered so that tests and pull requests can cite them.
 - **S24. No device nodes.** Display, sound, input, sensors and the GPU reach the guest over
   host links (L3), never through the substrate's `/dev`.
 
+### Optional translator-owned descriptors (experimental)
+
+The experimental Linux-user translator may keep cache readers, producer sockets
+and backing-file leases which belong to the substrate, not the Darwin process.
+`kernel/substrate_fd_protocol.h` is the C-compatible source of truth consumed by
+both the kernel and experimental translator build. This extension is not required
+of native Linux or other substrates, and is disabled by default in QEMU.
+
+`prctl(0x49444644, version=1, operation, fd, reserved=0)` returns:
+
+- operation 0, fd 0: 1 when the optional protocol is available;
+- operation 1, fd >= 0: 1 only for a currently owned private FD, otherwise 0;
+- unsupported capability/version/operation, invalid arguments: EINVAL.
+
+The kernel caches capability availability only, never membership. It preserves
+errno and treats errors or unexpected results as unowned. Exec housekeeping
+uses this in its existing internal-FD predicate. This does not change ordinary
+close/dup/close_range behavior: the translator must forget ownership after a
+successful close/replacement and invalidate its registry on split FD tables.
+CLOSE_RANGE_CLOEXEC alone does not relinquish ownership. Fork children retain
+the reader, reset backing leases and reconnect their own producer as before.
+
+The experimental QEMU option `IDROID_QEMU_FD_OWNERSHIP=1` relocates owned FDs
+to available slots >= 2000 with F_DUPFD_CLOEXEC. Numeric range alone NEVER means
+owned; unrelated high FDs remain guest descriptors. If relocation fails, low
+cache handles remain unprotected and retain existing fail-closed forget/private
+fallback behavior. Lease allocation failure simply makes that mapping ineligible
+for persistent caching. Borrowed profiling/log FDs are not owned by this protocol.
+The QEMU mmap lock serializes queries with registry mutations. There is no
+descriptor transfer, ownership grant, or writable guest pointer in this query.
+
 ## Known substrates
 
 | Substrate | Notes |

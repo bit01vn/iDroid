@@ -38,6 +38,8 @@ private_fallback_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-p
 private_indirect_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-private-indirect.patch"
 capacity_profile_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-capacity-profile.patch"
 background_cap_patch_file="$root/tools/linux_x86/patches/qemu-10.2-tcg-background-cap.patch"
+ownership_patch_file="$root/tools/linux_x86/patches/qemu-10.2-shared-tb-fd-ownership.patch"
+ownership_protocol="$root/kernel/substrate_fd_protocol.h"
 store_source="$root/tools/linux_x86/shared_tb/store.c"
 store_header="$root/tools/linux_x86/shared_tb/store.h"
 workspace_root="${IDROID_QEMU_BUILD_ROOT:-$root/build/host-kernel-tools}"
@@ -93,6 +95,9 @@ patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$capaci
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$capacity_profile_patch_file"
 patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$background_cap_patch_file"
 patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$background_cap_patch_file"
+patch --dry-run --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$ownership_patch_file"
+patch --forward --batch --fuzz=0 -d "$workspace/source" -p1 < "$ownership_patch_file"
+cp "$ownership_protocol" "$workspace/source/include/exec/idroid-fd-protocol.h"
 cp "$root/tools/linux_x86/shared_tb/async_writer.c" "$workspace/source/accel/tcg/idroid-async-writer.c"
 cp "$root/tools/linux_x86/shared_tb/async_writer.h" "$workspace/source/accel/tcg/async_writer.h"
 cp "$store_source" "$workspace/source/accel/tcg/idroid-shared-store.c"
@@ -112,6 +117,8 @@ private_fallback_patch_sha=$(sha256sum "$private_fallback_patch_file" | cut -d '
 private_indirect_patch_sha=$(sha256sum "$private_indirect_patch_file" | cut -d ' ' -f 1)
 capacity_profile_patch_sha=$(sha256sum "$capacity_profile_patch_file" | cut -d ' ' -f 1)
 background_cap_patch_sha=$(sha256sum "$background_cap_patch_file" | cut -d ' ' -f 1)
+ownership_patch_sha=$(sha256sum "$ownership_patch_file" | cut -d ' ' -f 1)
+ownership_protocol_sha=$(sha256sum "$ownership_protocol" | cut -d ' ' -f 1)
 async_source_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.c" | cut -d ' ' -f 1)
 async_header_sha=$(sha256sum "$root/tools/linux_x86/shared_tb/async_writer.h" | cut -d ' ' -f 1)
 store_sha=$(sha256sum "$store_source" | cut -d ' ' -f 1)
@@ -145,6 +152,9 @@ patch_12=qemu-10.2-shared-tb-capacity-profile.patch
 patch_12_sha256=$capacity_profile_patch_sha
 patch_13=qemu-10.2-tcg-background-cap.patch
 patch_13_sha256=$background_cap_patch_sha
+patch_14=qemu-10.2-shared-tb-fd-ownership.patch
+patch_14_sha256=$ownership_patch_sha
+ownership_protocol_sha256=$ownership_protocol_sha
 async_source_sha256=$async_source_sha
 async_header_sha256=$async_header_sha
 store_source_sha256=$store_sha

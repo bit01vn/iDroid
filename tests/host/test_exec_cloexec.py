@@ -72,6 +72,7 @@ class ExecCloexecTest(unittest.TestCase):
 #include <unordered_map>
 #include <vector>
 #include "kernel/lock.h"
+#include "kernel/substrate_fd_ownership.h"
 
 static int g_inject_eintr_once = 0;
 static int g_inject_eio_once = 0;

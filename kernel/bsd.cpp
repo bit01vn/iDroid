@@ -73,6 +73,7 @@
 #include "lock.h"
 #include "memobj.h"
 #include "open_guard.h"
+#include "substrate_fd_ownership.h"
 #include "path.h"
 #include "rlimit.h"
 #include "sandbox.h"
@@ -3279,7 +3280,7 @@ bool is_internal_exec_fd(int fd) {
   return fd == kLogFd || proc::is_image_fd(fd) || fileport::is_internal_fd(fd) ||
          kevent::is_internal_fd(fd) || wifi::is_internal_fd(fd) || gpu::is_internal_fd(fd) ||
          torch::is_internal_fd(fd) || hostlink::is_internal_fd(fd) ||
-         is_open_receiver(fd) || net_is_internal_fd(fd);
+         is_open_receiver(fd) || net_is_internal_fd(fd) || substrate_fds::owns(fd);
 }
 
 void reconcile_exec_fd(int fd) {

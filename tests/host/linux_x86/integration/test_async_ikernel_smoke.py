@@ -64,6 +64,8 @@ class AsyncIkernelSyntheticSmokeTest(unittest.TestCase):
                     IDROID_QEMU_PRECACHE="1",
                     IDROID_QEMU_SHARED_TB_TRACE="1",
                 )
+                if os.environ.get("IDROID_TEST_FD_OWNERSHIP") == "1":
+                    environment["IDROID_QEMU_FD_OWNERSHIP"] = "1"
                 command = [str(qemu), "-cpu", "max,pauth=off", "-tb-size", "16", str(ikernel),
                            "--syscall-user-dispatch", "--exec-validation-helper", str(helper),
                            "--root", str(root), "--scratch", str(scratch), "--panel-port", "0",
