@@ -1,5 +1,39 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Async writer phase 34: spawn snapshot candidate passed guest validation
+
+Candidate `9bc41aa1` ran at `/tmp/idfds-_04ijz10/async` with the same protected
+source/private overlay, finite 16 GiB/16-core bounds, matched GPU pair, QEMU
+and 128/64 MiB policy as phase 32. Settings tap near 217 seconds produced
+black content at 20 seconds and visible General at 30 seconds. General
+scrolling and Battery navigation visibly worked; Preferences was not observed
+to terminate. Battery history still showed a spinner. This is an interaction
+check, not a native-smoothness or complete Settings-service acceptance test.
+
+Home plus 120-second same-stream soak passed, stop/collector exits zero.
+No observed SIGSEGV/rejected indirect target; memory.max/OOM deltas zero;
+writer stored 21,995 with zero rejected/errors. Metrics: 342 samples,
+2,105,674 bytes. Test scope became inactive and ports 31880/31242 were free.
+First connection/frame: 21.81/55.93 seconds, effectively unchanged from the
+previous pilots. Whole-scope 180-second CPU was 1,775.40 CPU seconds, inside
+the prior 128/64 range (1,689.37–1,859.31). No measured whole-boot improvement
+is established by this single candidate run.
+
+A separate original fixture embeds the old/new production sweep bodies with
+stub subsystem bookkeeping and real Linux descriptors, 500 iterations under
+private QEMU, no firmware and no fork cost. ABBA total CPU seconds were
+0.129743 / 0.025374 / 0.028182 / 0.130487 (baseline/candidate/candidate/baseline).
+This verifies reduced empty-slot work in that narrow fixture; it does not
+measure complete kernel cleanup, async writer cost, app latency or animation.
+Evidence: `/tmp/idroid-fd-sweep-bench-3owdp1ty/{manifest,result}.json`.
+
+The kernel optimization keeps the existing ownership/close policy; translator
+cache FD loss remains open. Async/fallback/larger-cache options remain OFF
+in normal runtime. Next substantial gates remain the explicit descriptor
+ownership contract, interleaved writer-policy A/B, real-browser input timing,
+and widget GPU refusal RCA. The local GPU upstream trees have existing dirty
+fixture/submodule state; preserve it when preparing any future GPU work.
+
 ## Async writer phase 33: avoid empty-FD work in spawn cleanup
 
 The CLOEXEC_DEFAULT spawn path previously attempted cleanup of every descriptor
