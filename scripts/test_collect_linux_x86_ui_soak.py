@@ -391,6 +391,26 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(collector.classify_boot_target(29.99), "pass")
         self.assertEqual(collector.classify_boot_target(30.01), "fail")
 
+    def test_build_boot_milestones_parses_ikernel_entry_and_fsck(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            (state / "ikernel.log").write_text(
+                "timeline: ikernel_entry ns=2000\n"
+                "timeline: fsck_start ns=3000\n"
+                "timeline: fsck_end ns=4500\n"
+            )
+            milestones = collector.build_boot_milestones(
+                t0_ns=1_000, state_dir=state, session={},
+                tracker=collector.FrameTracker(1_000),
+                first_connected_window=None, interval_s=1.0,
+            )
+            self.assertEqual(milestones["ikernel_entry"]["status"], "observed")
+            self.assertEqual(milestones["ikernel_entry"]["monotonic_ns"], 2000)
+            self.assertEqual(milestones["fsck_start"]["status"], "observed")
+            self.assertEqual(milestones["fsck_start"]["monotonic_ns"], 3000)
+            self.assertEqual(milestones["fsck_end"]["status"], "observed")
+            self.assertEqual(milestones["fsck_end"]["monotonic_ns"], 4500)
+
 
 if __name__ == "__main__":
     unittest.main()

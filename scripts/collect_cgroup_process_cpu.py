@@ -252,6 +252,7 @@ def summarize_cgroup_processes(
                 "coverage_ratio": None,
                 "skipped_intervals": 0,
                 "invalid_intervals": 0,
+                "max_gap_ns": 0,
             },
             "identities": [],
             "by_guest_name": {},
@@ -264,11 +265,12 @@ def summarize_cgroup_processes(
     )
     first_ts = int(samples[0]["ts_ns"])
     last_ts = int(samples[-1]["ts_ns"])
-    covered_ns = max(0, last_ts - first_ts)
+    covered_ns = 0
+    max_gap_ns = 0
     if start_ns is not None and end_ns is not None:
         window_ns = max(0, end_ns - start_ns)
     else:
-        window_ns = covered_ns
+        window_ns = max(0, last_ts - first_ts)
 
     invalid_intervals = 0
     skipped_intervals = 0
@@ -279,7 +281,17 @@ def summarize_cgroup_processes(
     if len(samples) >= 2:
         usage_valid = True
         throttled_valid = True
+        usage_delta_usec = 0
+        throttled_delta_usec = 0
+        valid_interval_count = 0
         for i in range(1, len(samples)):
+            prev_ts = int(samples[i - 1]["ts_ns"])
+            curr_ts = int(samples[i]["ts_ns"])
+            dt_ns = curr_ts - prev_ts
+            if dt_ns <= 0:
+                skipped_intervals += 1
+                continue
+
             prev_cpu = samples[i - 1].get("cpu_stat", {})
             curr_cpu = samples[i].get("cpu_stat", {})
             prev_usage = prev_cpu.get("usage_usec")
@@ -305,17 +317,18 @@ def summarize_cgroup_processes(
 
             if pair_invalid:
                 invalid_intervals += 1
+            else:
+                covered_ns += dt_ns
+                valid_interval_count += 1
+                if dt_ns > max_gap_ns:
+                    max_gap_ns = dt_ns
+                usage_delta_usec += curr_usage - prev_usage
+                throttled_delta_usec += curr_throttled - prev_throttled
 
-        if usage_valid:
-            first_usage = samples[0].get("cpu_stat", {}).get("usage_usec")
-            last_usage = samples[-1].get("cpu_stat", {}).get("usage_usec")
-            if first_usage is not None and last_usage is not None:
-                cgroup_usage_s_delta = (last_usage - first_usage) / 1_000_000.0
-        if throttled_valid:
-            first_throttled = samples[0].get("cpu_stat", {}).get("throttled_usec")
-            last_throttled = samples[-1].get("cpu_stat", {}).get("throttled_usec")
-            if first_throttled is not None and last_throttled is not None:
-                cgroup_throttled_s_delta = (last_throttled - first_throttled) / 1_000_000.0
+        if usage_valid and valid_interval_count > 0:
+            cgroup_usage_s_delta = usage_delta_usec / 1_000_000.0
+        if throttled_valid and valid_interval_count > 0:
+            cgroup_throttled_s_delta = throttled_delta_usec / 1_000_000.0
 
     # Track each (pid, starttime) identity separately so PID reuse is never bridged.
     identities: dict[tuple[int, int], dict[str, Any]] = {}
@@ -323,7 +336,7 @@ def summarize_cgroup_processes(
         for proc in sample.get("processes", []):
             key = (int(proc["pid"]), int(proc["starttime"]))
             rss_raw = proc.get("vm_rss_kib")
-            rss_kib = int(rss_raw) if rss_raw is not None else 0
+            rss_kib = int(rss_raw) if rss_raw is not None else None
             entry = identities.get(key)
             if entry is None:
                 identities[key] = {
@@ -337,7 +350,7 @@ def summarize_cgroup_processes(
             else:
                 entry["samples"].append(proc)
                 entry["nice"] = int(proc.get("nice", entry["nice"]))
-                if rss_kib > entry["max_rss_kib"]:
+                if rss_kib is not None and (entry["max_rss_kib"] is None or rss_kib > entry["max_rss_kib"]):
                     entry["max_rss_kib"] = rss_kib
 
     identity_summaries: list[dict[str, Any]] = []
@@ -382,7 +395,7 @@ def summarize_cgroup_processes(
         majflt_delta = _safe_series_int_delta(proc_samples, "majflt")
         vol_ctxt_delta = _safe_series_int_delta(proc_samples, "voluntary_ctxt_switches")
         nonvol_ctxt_delta = _safe_series_int_delta(proc_samples, "nonvoluntary_ctxt_switches")
-        max_rss_mib = entry["max_rss_kib"] / 1024.0
+        max_rss_mib = (entry["max_rss_kib"] / 1024.0) if entry["max_rss_kib"] is not None else None
 
         if cpu_delta is not None:
             observed_cpu_sum += cpu_delta
@@ -416,7 +429,7 @@ def summarize_cgroup_processes(
                 "majflt_delta": 0,
                 "voluntary_ctxt_switches_delta": 0,
                 "nonvoluntary_ctxt_switches_delta": 0,
-                "max_rss_mib": 0.0,
+                "max_rss_mib": None,
             },
         )
         agg["nice_values"].add(entry["nice"])
@@ -435,7 +448,7 @@ def summarize_cgroup_processes(
             agg["voluntary_ctxt_switches_delta"] += vol_ctxt_delta
         if nonvol_ctxt_delta is not None:
             agg["nonvoluntary_ctxt_switches_delta"] += nonvol_ctxt_delta
-        if max_rss_mib > agg["max_rss_mib"]:
+        if max_rss_mib is not None and (agg["max_rss_mib"] is None or max_rss_mib > agg["max_rss_mib"]):
             agg["max_rss_mib"] = max_rss_mib
 
     for agg in by_guest_name.values():
@@ -471,6 +484,7 @@ def summarize_cgroup_processes(
             "coverage_ratio": coverage_ratio,
             "skipped_intervals": skipped_intervals,
             "invalid_intervals": invalid_intervals,
+            "max_gap_ns": max_gap_ns,
         },
         "identities": identity_summaries,
         "by_guest_name": by_guest_name,

@@ -418,6 +418,9 @@ def _scan_log_milestones(
 
 
 _IKERNEL_LOG_PATTERNS: tuple[tuple[str, bytes, re.Pattern[bytes]], ...] = (
+    ("ikernel_entry", b"ikernel_entry", re.compile(rb"\bikernel_entry\b[^\n]*\bns=(\d+)")),
+    ("fsck_start", b"fsck_start", re.compile(rb"\bfsck_start\b[^\n]*\bns=(\d+)")),
+    ("fsck_end", b"fsck_end", re.compile(rb"\bfsck_end\b[^\n]*\bns=(\d+)")),
     ("exec_launchd", b"exec_launchd", re.compile(rb"\bexec_launchd\b[^\n]*\bns=(\d+)")),
     ("spawn_backboardd", b"spawn_backboardd", re.compile(rb"\bspawn_backboardd\b[^\n]*\bns=(\d+)")),
     ("exit_backboardd", b"exit_backboardd", re.compile(rb"\bexit_backboardd\b[^\n]*\bns=(\d+)")),
@@ -453,7 +456,16 @@ def build_boot_milestones(
 
     ikernel_ok, ikernel_found = _scan_log_milestones(state_dir / "ikernel.log", _IKERNEL_LOG_PATTERNS)
 
-    for name in ("exec_launchd", "spawn_backboardd", "exit_backboardd", "spawn_SpringBoard", "exit_SpringBoard"):
+    for name in (
+        "ikernel_entry",
+        "fsck_start",
+        "fsck_end",
+        "exec_launchd",
+        "spawn_backboardd",
+        "exit_backboardd",
+        "spawn_SpringBoard",
+        "exit_SpringBoard",
+    ):
         if not ikernel_ok:
             milestones[name] = _milestone_unknown("ikernel.log unavailable")
         else:

@@ -261,7 +261,10 @@ class TestCollectCgroupProcessCpu(unittest.TestCase):
             summary = collector.summarize_cgroup_processes(jsonl_path)
             self.assertEqual(summary["sample_count"], 3)
             self.assertEqual(summary["duplicate_timestamps"], 1)
-            self.assertAlmostEqual(summary["cgroup_usage_s_delta"], 1.5)
+            self.assertEqual(summary["coverage"]["skipped_intervals"], 1)
+            self.assertEqual(summary["coverage"]["covered_ns"], 1_000_000_000)
+            self.assertEqual(summary["coverage"]["max_gap_ns"], 1_000_000_000)
+            self.assertAlmostEqual(summary["cgroup_usage_s_delta"], 1.0)
 
     def test_collect_loop_truncates_when_single_sample_exceeds_max_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -422,6 +425,70 @@ class TestCollectCgroupProcessCpu(unittest.TestCase):
             self.assertIsNone(summary["cgroup_throttled_s_delta"])
             self.assertIsNone(summary["unobserved_or_short_lived_s"])
             self.assertGreater(summary["coverage"]["invalid_intervals"], 0)
+
+    def test_summarize_covered_ns_and_max_gap_ns_exclude_invalid_intervals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "gap_reset.jsonl"
+            samples = [
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 100, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 200, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 5_000_000_000,
+                    "cpu_stat": {"usage_usec": 10, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 7_000_000_000,
+                    "cpu_stat": {"usage_usec": 150, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+            ]
+            jsonl_path.write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n", encoding="utf-8"
+            )
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            # Only [1s->2s] (1s) and [5s->7s] (2s) are valid; [2s->5s] is a reset.
+            self.assertEqual(summary["window_ns"], 6_000_000_000)
+            self.assertEqual(summary["covered_ns"], 3_000_000_000)
+            self.assertAlmostEqual(summary["coverage"]["coverage_ratio"], 0.5)
+            self.assertEqual(summary["coverage"]["invalid_intervals"], 1)
+            self.assertEqual(summary["coverage"]["max_gap_ns"], 2_000_000_000)
+
+    def test_summarize_missing_rss_is_none_and_zero_rss_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "rss.jsonl"
+            samples = [
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 100, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [
+                        {"pid": 10, "starttime": 1, "guest_name": "no_rss", "vm_rss_kib": None},
+                        {"pid": 11, "starttime": 1, "guest_name": "zero_rss", "vm_rss_kib": 0},
+                    ],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 200, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [
+                        {"pid": 10, "starttime": 1, "guest_name": "no_rss", "vm_rss_kib": None},
+                        {"pid": 11, "starttime": 1, "guest_name": "zero_rss", "vm_rss_kib": 0},
+                    ],
+                },
+            ]
+            jsonl_path.write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n", encoding="utf-8"
+            )
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertIsNone(summary["by_guest_name"]["no_rss"]["max_rss_mib"])
+            self.assertEqual(summary["by_guest_name"]["zero_rss"]["max_rss_mib"], 0.0)
 
 
 if __name__ == "__main__":
