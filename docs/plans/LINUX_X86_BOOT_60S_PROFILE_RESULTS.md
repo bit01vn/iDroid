@@ -50,7 +50,7 @@ D03 chạy trên binary chẩn đoán riêng (`qemu-tcg-diag-build`, `perf_event
 D04 (sampler `CLOCK_THREAD_CPUTIME_ID` 200 Hz trên `SpringBoard` luồng chính trong `[F, A]` cold, phủ `96,10%`, `8.034` mẫu, `0` overflow, `4,87%` `other` chưa phân loại):
 - `jit`: `32,51%` (`2.612`); `qemu`: `62,62%` (`5.031`). Bảng `top_functions` thuộc `cumulative_through_a` (`8.165` mẫu, `qemu = 5.111`, chỉ `3.416` mẫu nằm trong top-32 và `1.695` mẫu bị cắt do giới hạn top-32, gom nhóm 64 byte): `helper_lookup_tb_ptr` `16,73%`, `interval_tree_iter_first` `5,65%`, `qht_lookup_custom` `4,74%`, `tb_htable_lookup` `0,92%`, `arm_get_tb_cpu_state` `0,73%`, `curr_cflags` `0,64%` (`interval_tree_iter_first` và `qht_lookup_custom` là hàm dùng chung, chưa quy toàn bộ cho nhánh gián tiếp).
 - `Z1` (`CPUJumpCache` 2-way, `Z1_01` tắt profile): Cold `20,942 / 86,578 / 94,515 / 94,738 s`, Warm `19,339 / 74,737 / 78,322 / 79,100 s` — không cải thiện so với Y, loại bỏ theo S07.
-- `Z2` (`exec_page_cache` opt-in `IDROID_QEMU_EXEC_PAGE_CACHE=1`, `Z2_01` tắt profile): Cold `20,845 / 85,479 / 94,508 / 94,631 s`, Warm `19,290 / 74,505 / 78,348 / 78,446 s` — không cải thiện so với Y, loại bỏ theo S07.
+- `Z2` (`exec_page_cache` opt-in `IDROID_QEMU_EXEC_PAGE_CACHE=1`, `Z2_01` tắt profile): Cold `20,845 / 85,479 / 94,508 / 94,631 s`, Warm `19,290 / 74,505 / 78,348 / 78,446 s` — **INCONCLUSIVE / INVALID** (bị `filtered_session_environment()` lọc mất `IDROID_QEMU_EXEC_PAGE_CACHE=1`, cần chạy lại với `--exec-page-cache` và bằng chứng kích hoạt).
 
 Mốc spawn thực của SpringBoard/backboardd và GPU submit đầu chưa xác định khi không có timestamp nguồn; thời điểm process được sampler thấy không phải thời điểm spawn. Không quy phần dư cho futex hay một dịch vụ cụ thể.
 

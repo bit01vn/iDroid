@@ -7,6 +7,15 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 Phase A (P0) fixes: A01 Z2 patch recovery, A02 activation, A03 host CPU, A04/A05 tests
+
+- **A01 (`tools/linux_x86/patches/qemu-10.2-user-exec-page-cache.patch`, 87 lines):** Recovered full implementation (prior commit `f785c0e6` only had SPDX header) and rebuilt `build/host-kernel-tools/qemu-z2-pagecache/qemu-aarch64` (SHA256 `f8c4c91b29ac75086dc2e92cf52a94e19f87db2e66856025bc9c6ec7510c6dd7`). Static aarch64 `fork()` + `mmap(RWX)` → `mprotect(R)` (`SIGSEGV`) → `mprotect(RX)` fixture `PASS` both default OFF and `IDROID_QEMU_EXEC_PAGE_CACHE=1` (with `IDROID_QEMU_ACTIVATION_LOG` recording `exec_page_cache=1`).
+- **A02 (`scripts/validate_async_ui.py`):** Prior `Z2_01` (`/tmp/b60.s07.VpV7Ev/Z2_01`) was **INCONCLUSIVE / INVALID** (reclassified from REJECTED) because `filtered_session_environment()` stripped `IDROID_QEMU_EXEC_PAGE_CACHE=1`. Added explicit default-OFF `--exec-page-cache` CLI flag, `requested_config` / `effective_config` + `activation_evidence` recording in `result.json`, and failure if activation is unverified.
+- **A03 (`scripts/analyze_boot60_critical_path.py`):** Fixed `host_services_cpu` to parse `metrics.jsonl` via `sample_start_monotonic_ns`/`sample_end_monotonic_ns`, compute per-identity deltas of cumulative `cpu_seconds` (never summing cumulative counters), exclude `gpu-host` from `host_services_cpu_sum` (already in `tracked_processes`), and report `coverage`. Replayed `P03` cold `F→A`: `host_services_cpu_sum = 16.86 s` (`ikernel = 16.56 s`, `web-panel = 0.30 s`; `gpu-host = 3.89 s` excluded); warm `host_services_cpu_sum = 12.14 s` (`gpu-host = 4.41 s` excluded).
+- **A04 (`scripts/test_host_wrapper.py`):** Added `'cgroupmemorytest'` and `'memoryswaptest'` to `EXPECTED_HOST_ORDER` after `'devicememorytest'` plus a regression test parsing `scripts/test-host.sh`.
+- **A05 (`scripts/analyze_boot60_tcg_breakdown.py`, `scripts/analyze_boot60_cpu_samples.py`):** Validated every consecutive snapshot pair `(prev, curr)` inside `[F, A]` for mid-window counter resets (`100 → 200 → 10 → 150`) and duplicate timestamps.
+- **Full `scripts` test suite:** `PYTHONPATH=.:scripts python3 -m unittest discover -s scripts -p 'test_*.py'` — **428 tests OK (4 opt-in skips)**.
+
 ## Boot60 Z2 rejection, S05/S06 evidence, and 60 s feasibility limit
 
 - **S07 candidate `Z2` (`tools/linux_x86/patches/qemu-10.2-user-exec-page-cache.patch`, `build/host-kernel-tools/qemu-z2-pagecache/qemu-aarch64` SHA256 `24585a6c7c7389044c9c350be2c5e3db215344c64503f4c3f0a80284c053724f`, `IDROID_QEMU_EXEC_PAGE_CACHE=1`) — REJECTED:**

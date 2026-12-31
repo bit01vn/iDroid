@@ -1,1 +1,87 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+--- a/accel/tcg/user-exec.c	2026-12-31 22:09:15.365116046 +0700
++++ b/accel/tcg/user-exec.c	2026-12-31 22:09:30.357630801 +0700
+@@ -45,6 +45,41 @@
+ 
+ __thread uintptr_t helper_retaddr;
+ 
++static int idroid_exec_page_cache_enabled = -1;
++static uint64_t idroid_pageflags_gen = 1;
++static __thread struct {
++    uint64_t gen;
++    vaddr page;
++} idroid_exec_page_cache[4];
++static __thread unsigned idroid_exec_page_idx;
++
++static bool idroid_exec_page_cache_is_enabled(void)
++{
++    int enabled = qatomic_read(&idroid_exec_page_cache_enabled);
++    if (unlikely(enabled < 0)) {
++        const char *env_val = getenv("IDROID_QEMU_EXEC_PAGE_CACHE");
++        enabled = (env_val && strcmp(env_val, "1") == 0) ? 1 : 0;
++        if (enabled) {
++            const char *log_path = getenv("IDROID_QEMU_ACTIVATION_LOG");
++            if (log_path && *log_path) {
++                int fd = open(log_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
++                if (fd >= 0) {
++                    char buf[64];
++                    int len = snprintf(buf, sizeof(buf), "exec_page_cache=1 pid=%d\n",
++                                       (int)getpid());
++                    if (len > 0) {
++                        ssize_t ignored = write(fd, buf, (size_t)len);
++                        (void)ignored;
++                    }
++                    close(fd);
++                }
++            }
++        }
++        qatomic_set(&idroid_exec_page_cache_enabled, enabled);
++    }
++    return enabled == 1;
++}
++
+ //#define DEBUG_SIGNAL
+ 
+ void qemu_cpu_kick(CPUState *cpu)
+@@ -466,6 +501,8 @@
+     assert(last <= guest_addr_max);
+     assert_memory_lock();
+ 
++    qatomic_inc(&idroid_pageflags_gen);
++
+     start &= TARGET_PAGE_MASK;
+     last |= ~TARGET_PAGE_MASK;
+ 
+@@ -819,6 +856,32 @@
+ {
+     int flags;
+ 
++    if (likely(idroid_exec_page_cache_is_enabled())) {
++        uint64_t gen = qatomic_load_acquire(&idroid_pageflags_gen);
++        vaddr page = addr & TARGET_PAGE_MASK;
++        for (unsigned i = 0; i < 4; i++) {
++            if (idroid_exec_page_cache[i].gen == gen &&
++                idroid_exec_page_cache[i].page == page) {
++                if (hostp) {
++                    *hostp = g2h_untagged(addr);
++                }
++                return addr;
++            }
++        }
++
++        flags = probe_access_internal(env, addr, 1, MMU_INST_FETCH, false, 0);
++        g_assert(flags == 0);
++
++        unsigned idx = idroid_exec_page_idx++ & 3;
++        idroid_exec_page_cache[idx].gen = gen;
++        idroid_exec_page_cache[idx].page = page;
++
++        if (hostp) {
++            *hostp = g2h_untagged(addr);
++        }
++        return addr;
++    }
++
+     flags = probe_access_internal(env, addr, 1, MMU_INST_FETCH, false, 0);
+     g_assert(flags == 0);
+ 

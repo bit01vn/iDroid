@@ -114,55 +114,132 @@ def _number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _process_identity(info: dict) -> tuple[int, object] | None:
+    """Return a stable process identity tuple (pid, starttime_or_expected_id) if present."""
+    pid = info.get("pid")
+    if not integer(pid):
+        return None
+    if "starttime" in info and integer(info.get("starttime")):
+        return (pid, info["starttime"])
+    expected_id = info.get("expected_identity")
+    if isinstance(expected_id, str) and expected_id:
+        return (pid, expected_id)
+    return (pid, None)
+
+
+def _load_metrics_jsonl(path: Path) -> list[dict]:
+    """Load JSONL samples from metrics.jsonl using sample_start/end_monotonic_ns."""
+    try:
+        with path.open(encoding="utf-8") as source:
+            return [
+                record
+                for line in source
+                if line.strip() and isinstance((record := json.loads(line)), dict)
+            ]
+    except (OSError, UnicodeError, ValueError):
+        return []
+
+
 def _extract_host_services_cpu(
-    metrics_path: Path, start_ns: int, end_ns: int
+    metrics_path: Path,
+    start_ns: int,
+    end_ns: int,
+    *,
+    tracked_names: set[str] | None = None,
 ) -> dict | None:
-    """Summarize host-service cpu_seconds from metrics.jsonl overlapping [start_ns, end_ns]."""
+    """Compute host-service cpu_seconds deltas from metrics.jsonl strictly inside [start_ns, end_ns]."""
     if not metrics_path.is_file():
         return None
-    samples = load_samples(metrics_path)
-    overlapping = [
+    samples = _load_metrics_jsonl(metrics_path)
+    in_window = [
         s for s in samples
         if integer(s.get("sample_start_monotonic_ns"))
         and integer(s.get("sample_end_monotonic_ns"))
-        and s["sample_end_monotonic_ns"] >= start_ns
-        and s["sample_start_monotonic_ns"] <= end_ns
+        and s["sample_start_monotonic_ns"] >= start_ns
+        and s["sample_end_monotonic_ns"] <= end_ns
     ]
-    if not overlapping:
+    in_window.sort(key=lambda s: (s["sample_start_monotonic_ns"], s["sample_end_monotonic_ns"]))
+    window_ns = end_ns - start_ns
+    if len(in_window) < 2:
+        first_start = in_window[0]["sample_start_monotonic_ns"] if in_window else None
+        last_end = in_window[-1]["sample_end_monotonic_ns"] if in_window else None
         return {
             "status": "unknown",
-            "reason": "no metrics.jsonl samples overlapping window",
-            "sample_count": 0,
+            "reason": "fewer than 2 metrics.jsonl samples strictly inside window",
+            "sample_count": len(in_window),
+            "coverage": {
+                "window_ns": window_ns,
+                "covered_ns": (last_end - first_start) if (first_start is not None and last_end is not None) else 0,
+                "uncovered_head_ns": (first_start - start_ns) if first_start is not None else window_ns,
+                "uncovered_tail_ns": (end_ns - last_end) if last_end is not None else 0,
+            },
+            "services": {},
+            "host_services_cpu_sum": None,
         }
-    first_start = overlapping[0]["sample_start_monotonic_ns"]
-    last_end = overlapping[-1]["sample_end_monotonic_ns"]
+
+    first_start = in_window[0]["sample_start_monotonic_ns"]
+    last_end = in_window[-1]["sample_end_monotonic_ns"]
+    excluded_names = set(tracked_names or ())
     services: dict[str, dict] = {}
-    for s in overlapping:
-        procs = s.get("processes")
-        if not isinstance(procs, dict):
-            continue
-        for name, info in procs.items():
-            if not isinstance(info, dict):
-                continue
+    for prev_s, curr_s in zip(in_window, in_window[1:]):
+        prev_procs = prev_s.get("processes") if isinstance(prev_s.get("processes"), dict) else {}
+        curr_procs = curr_s.get("processes") if isinstance(curr_s.get("processes"), dict) else {}
+        for name in sorted(set(prev_procs) | set(curr_procs)):
+            prev_info = prev_procs.get(name) if isinstance(prev_procs.get(name), dict) else {}
+            curr_info = curr_procs.get(name) if isinstance(curr_procs.get(name), dict) else {}
             entry = services.setdefault(
                 name,
-                {"cpu_seconds": 0.0, "observed_samples": 0, "unknown_samples": 0},
+                {
+                    "cpu_seconds_delta": 0.0,
+                    "interval_count": 0,
+                    "identity_changes": 0,
+                    "negative_deltas": 0,
+                    "unknown_intervals": 0,
+                    "excluded_from_sum": name in excluded_names,
+                },
             )
-            cpu_s = info.get("cpu_seconds")
-            if _number(cpu_s):
-                entry["cpu_seconds"] += float(cpu_s)
-                entry["observed_samples"] += 1
-            else:
-                entry["unknown_samples"] += 1
-    for entry in services.values():
-        entry["cpu_seconds"] = round(entry["cpu_seconds"], 6)
+            prev_id = _process_identity(prev_info)
+            curr_id = _process_identity(curr_info)
+            prev_cpu = prev_info.get("cpu_seconds")
+            curr_cpu = curr_info.get("cpu_seconds")
+            if prev_id is None or curr_id is None or not _number(prev_cpu) or not _number(curr_cpu):
+                entry["unknown_intervals"] += 1
+                continue
+            if prev_id != curr_id:
+                entry["identity_changes"] += 1
+                continue
+            delta = float(curr_cpu) - float(prev_cpu)
+            if delta < 0:
+                entry["negative_deltas"] += 1
+                continue
+            entry["cpu_seconds_delta"] += delta
+            entry["interval_count"] += 1
+
+    host_services_cpu_sum = 0.0
+    gpu_host_cpu_s = None
+    for name, entry in services.items():
+        entry["cpu_seconds_delta"] = round(entry["cpu_seconds_delta"], 6)
+        if name == "gpu-host":
+            gpu_host_cpu_s = entry["cpu_seconds_delta"]
+        if not entry["excluded_from_sum"] and entry["interval_count"] > 0:
+            host_services_cpu_sum += entry["cpu_seconds_delta"]
+
     return {
         "status": "observed",
-        "sample_count": len(overlapping),
+        "sample_count": len(in_window),
         "first_sample_start_ns": first_start,
         "last_sample_end_ns": last_end,
         "boundaries_differ_from_window": (first_start != start_ns or last_end != end_ns),
+        "coverage": {
+            "window_ns": window_ns,
+            "covered_ns": last_end - first_start,
+            "uncovered_head_ns": first_start - start_ns,
+            "uncovered_tail_ns": end_ns - last_end,
+        },
         "services": services,
+        "gpu_host_cpu_seconds_delta": gpu_host_cpu_s,
+        "host_services_cpu_sum": round(host_services_cpu_sum, 6),
+        "excluded_tracked_services": sorted(name for name in services if name in excluded_names),
     }
 
 
@@ -287,7 +364,12 @@ def compute_cpu_attribution(
             "unattributed guest/host processes + exited processes; "
             "not assumed to be all background daemons or directly blocking SpringBoard"
         ),
-        "host_services_cpu": _extract_host_services_cpu(metrics_path, start_ns, end_ns)
+        "host_services_cpu": _extract_host_services_cpu(
+            metrics_path,
+            start_ns,
+            end_ns,
+            tracked_names=set(tracked_processes.keys()),
+        )
         if metrics_path is not None
         else None,
     }

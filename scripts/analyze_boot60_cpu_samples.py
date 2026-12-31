@@ -121,16 +121,25 @@ def select_through_a(summaries: list[dict[str, int]], home_a_ns: int) -> dict[st
     return candidates[-1] if candidates else None
 
 
+def select_f_to_a_snapshots(
+    summaries: list[dict[str, int]],
+    frame_1_ns: int,
+    home_a_ns: int,
+) -> list[dict[str, int]]:
+    """Return all summaries strictly inside [frame_1_ns, home_a_ns]."""
+    return [
+        s for s in summaries
+        if frame_1_ns <= s["monotonic_ns"] <= home_a_ns
+    ]
+
+
 def select_f_to_a_window(
     summaries: list[dict[str, int]],
     frame_1_ns: int,
     home_a_ns: int,
 ) -> tuple[dict[str, int], dict[str, int]] | None:
     """Return (start_snap, end_snap) strictly inside [frame_1_ns, home_a_ns] with start < end."""
-    inside = [
-        s for s in summaries
-        if frame_1_ns <= s["monotonic_ns"] <= home_a_ns
-    ]
+    inside = select_f_to_a_snapshots(summaries, frame_1_ns, home_a_ns)
     if len(inside) < 2:
         return None
     start_snap, end_snap = inside[0], inside[-1]
@@ -322,7 +331,7 @@ def analyze_phase(
         }
 
     through_a_snap = select_through_a(summaries, markers["home_a_published_ns"])
-    f_to_a_pair = select_f_to_a_window(
+    f_to_a_snaps = select_f_to_a_snapshots(
         summaries,
         markers["frame_1_encode_ns"],
         markers["home_a_published_ns"],
@@ -346,15 +355,19 @@ def analyze_phase(
             categories, top_functions = symbolize_pcs(pc_entries, through_a_snap["total"], symbols)
 
     f_to_a: dict[str, object] | None = None
-    if f_to_a_pair is not None:
-        start_snap, end_snap = f_to_a_pair
+    if len(f_to_a_snaps) >= 2:
+        start_snap, end_snap = f_to_a_snaps[0], f_to_a_snaps[-1]
         coverage = window_coverage(
             start_snap["monotonic_ns"],
             end_snap["monotonic_ns"],
             markers["frame_1_encode_ns"],
             markers["home_a_published_ns"],
         )
-        error = validate_smp_delta(end_snap, start_snap)
+        error: str | None = None
+        for prev_snap, curr_snap in zip(f_to_a_snaps, f_to_a_snaps[1:]):
+            error = validate_smp_delta(curr_snap, prev_snap)
+            if error is not None:
+                break
         if error is not None:
             f_to_a = {
                 "status": "invalid",

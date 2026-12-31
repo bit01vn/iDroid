@@ -838,6 +838,40 @@ r.inner(args)
         with self.assertRaises(ValueError):
             runner.apply_ikernel_diag_args_env(env, '--gpu /tmp/sock')
 
+    def test_exec_page_cache_env_filtering_and_activation_evidence(self):
+        parent_env = {
+            'PATH': '/usr/bin',
+            'IDROID_QEMU_EXEC_PAGE_CACHE': '1',
+            'IDROID_QEMU_ACTIVATION_LOG': '/tmp/inherited.log',
+            'QEMU_AUDIO_DRV': 'none',
+        }
+        filtered = runner.filtered_session_environment(parent_env)
+        self.assertEqual(filtered, {'PATH': '/usr/bin'})
+
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            default_env = runner.session_environment(filtered, state, False, exec_page_cache=False)
+            self.assertNotIn('IDROID_QEMU_EXEC_PAGE_CACHE', default_env)
+            self.assertNotIn('IDROID_QEMU_ACTIVATION_LOG', default_env)
+
+            enabled_env = runner.session_environment(filtered, state, False, exec_page_cache=True)
+            self.assertEqual(enabled_env['IDROID_QEMU_EXEC_PAGE_CACHE'], '1')
+            self.assertEqual(enabled_env['IDROID_QEMU_ACTIVATION_LOG'], str(state / 'qemu-activation.log'))
+
+            missing = runner.read_activation_evidence(state)
+            self.assertFalse(missing['log_present'])
+            self.assertFalse(missing['exec_page_cache_confirmed'])
+
+            (state / 'qemu-activation.log').write_text('exec_page_cache=0\n', encoding='utf-8')
+            unconfirmed = runner.read_activation_evidence(state)
+            self.assertTrue(unconfirmed['log_present'])
+            self.assertFalse(unconfirmed['exec_page_cache_confirmed'])
+
+            (state / 'qemu-activation.log').write_text('exec_page_cache=1\n', encoding='utf-8')
+            confirmed = runner.read_activation_evidence(state)
+            self.assertTrue(confirmed['log_present'])
+            self.assertTrue(confirmed['exec_page_cache_confirmed'])
+
 
 if __name__ == '__main__':
     unittest.main()

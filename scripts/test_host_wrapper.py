@@ -57,6 +57,8 @@ EXPECTED_HOST_ORDER = [
     "memobjsharedsnapshottest",
     "identitytest",
     "devicememorytest",
+    "cgroupmemorytest",
+    "memoryswaptest",
     "terminationreasontest",
     "devicememorymachtest",
     "deviceidtest",
@@ -422,6 +424,15 @@ class HostWrapperTest(unittest.TestCase):
                 res = self.run_guest_wrapper(root)
                 self.assertEqual(res.returncode, 1, res.stdout)
                 self.assertIn("FAILED  locktest (host)", res.stdout)
+
+    def test_expected_host_order_matches_test_host_sh(self):
+        text = TEST_HOST_SH.read_text(encoding="utf-8")
+        marker = 'HOST_TESTS="\n'
+        start = text.index(marker) + len(marker)
+        end = text.index('\n"', start)
+        parsed = [line.strip() for line in text[start:end].splitlines() if line.strip()]
+        self.assertEqual(EXPECTED_HOST_ORDER[:-2], parsed)
+        self.assertEqual(EXPECTED_HOST_ORDER[-2:], ["workqtest", "locktest"])
 
 
 if __name__ == "__main__":

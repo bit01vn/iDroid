@@ -364,6 +364,105 @@ class CriticalPathTests(unittest.TestCase):
         self.assertTrue(attr["tracked_processes"]["asd"]["exited_mid_window"])
         self.assertEqual(attr["unattributed_cgroup_cpu_s"], 0.5)
 
+    def test_host_services_cpu_delta_pid_change_and_no_double_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics_path = Path(tmp) / "metrics.jsonl"
+            rows = [
+                # Outside window (starts before 1000) - must be excluded
+                {
+                    "sample_start_monotonic_ns": 900,
+                    "sample_end_monotonic_ns": 1_100,
+                    "processes": {
+                        "web-panel": {"pid": 10, "expected_identity": "b:1", "cpu_seconds": 1.0},
+                    },
+                },
+                # Inside window [1000, 5000]
+                {
+                    "sample_start_monotonic_ns": 1_200,
+                    "sample_end_monotonic_ns": 1_300,
+                    "processes": {
+                        "web-panel": {"pid": 10, "expected_identity": "b:1", "cpu_seconds": 2.0},
+                        "gpu-host": {"pid": 20, "expected_identity": "b:2", "cpu_seconds": 5.0},
+                        "host-audio": {"pid": 30, "expected_identity": "b:3", "cpu_seconds": 10.0},
+                    },
+                },
+                {
+                    "sample_start_monotonic_ns": 2_200,
+                    "sample_end_monotonic_ns": 2_300,
+                    "processes": {
+                        "web-panel": {"pid": 10, "expected_identity": "b:1", "cpu_seconds": 2.5},
+                        "gpu-host": {"pid": 20, "expected_identity": "b:2", "cpu_seconds": 6.5},
+                        # PID changed (restart): must NOT bridge across 10.0 -> 0.5
+                        "host-audio": {"pid": 31, "expected_identity": "b:4", "cpu_seconds": 0.5},
+                    },
+                },
+                {
+                    "sample_start_monotonic_ns": 4_200,
+                    "sample_end_monotonic_ns": 4_300,
+                    "processes": {
+                        "web-panel": {"pid": 10, "expected_identity": "b:1", "cpu_seconds": 3.25},
+                        "gpu-host": {"pid": 20, "expected_identity": "b:2", "cpu_seconds": 8.0},
+                        "host-audio": {"pid": 31, "expected_identity": "b:4", "cpu_seconds": 1.0},
+                    },
+                },
+            ]
+            metrics_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+            s1 = _make_sample(
+                1_000, usage_usec=100_000, throttled_usec=0, pgmajfault=0,
+                mem_bytes=1000, swap_bytes=0, some_total=0, full_total=0,
+            )
+            s1["processes"]["gpu-host"] = {
+                "status": "observed", "pid": 20, "starttime": 2,
+                "threads": [{"tid": 20, "thread_starttime": 2, "baseline": True}],
+            }
+            s2 = _make_sample(
+                5_000, usage_usec=600_000, throttled_usec=0, pgmajfault=0,
+                mem_bytes=1000, swap_bytes=0, some_total=0, full_total=0,
+                runtime_delta=100_000_000, wait_delta=0,
+            )
+            s2["processes"]["gpu-host"] = {
+                "status": "observed", "pid": 20, "starttime": 2,
+                "threads": [{"tid": 20, "thread_starttime": 2, "baseline": False, "sched_runtime_ns_delta": 50_000_000}],
+            }
+
+            attr = compute_cpu_attribution([s1, s2], 1_000, 5_000, metrics_path=metrics_path)
+            host = attr["host_services_cpu"]
+            self.assertEqual(host["status"], "observed")
+            self.assertEqual(host["sample_count"], 3)
+            self.assertEqual(host["coverage"]["covered_ns"], 3_100)
+            self.assertEqual(host["coverage"]["uncovered_head_ns"], 200)
+            self.assertEqual(host["coverage"]["uncovered_tail_ns"], 700)
+            # Delta, not sum: web-panel (2.5-2.0)+(3.25-2.5) = 1.25
+            self.assertEqual(host["services"]["web-panel"]["cpu_seconds_delta"], 1.25)
+            # host-audio: only (1.0 - 0.5) = 0.5, identity_changes = 1
+            self.assertEqual(host["services"]["host-audio"]["cpu_seconds_delta"], 0.5)
+            self.assertEqual(host["services"]["host-audio"]["identity_changes"], 1)
+            # gpu-host excluded from sum because it is in tracked_processes
+            self.assertEqual(host["gpu_host_cpu_seconds_delta"], 3.0)
+            self.assertTrue(host["services"]["gpu-host"]["excluded_from_sum"])
+            self.assertEqual(host["host_services_cpu_sum"], 1.75)
+
+    def test_host_services_cpu_unknown_when_fewer_than_two_samples(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics_path = Path(tmp) / "metrics.jsonl"
+            metrics_path.write_text(
+                json.dumps({
+                    "sample_start_monotonic_ns": 2_000,
+                    "sample_end_monotonic_ns": 2_100,
+                    "processes": {"web-panel": {"pid": 10, "expected_identity": "b:1", "cpu_seconds": 1.0}},
+                }) + "\n",
+                encoding="utf-8",
+            )
+            s1 = _make_sample(
+                1_000, usage_usec=100_000, throttled_usec=0, pgmajfault=0,
+                mem_bytes=1000, swap_bytes=0, some_total=0, full_total=0,
+            )
+            attr = compute_cpu_attribution([s1], 1_000, 5_000, metrics_path=metrics_path)
+            self.assertEqual(attr["host_services_cpu"]["status"], "unknown")
+            self.assertEqual(attr["host_services_cpu"]["sample_count"], 1)
+            self.assertIsNone(attr["host_services_cpu"]["host_services_cpu_sum"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -261,6 +261,97 @@ class TestAnalyzeBoot60TcgBreakdown(unittest.TestCase):
             self.assertEqual(report["status"], "missing_breakdown_file")
             self.assertEqual(report["springboard_pid"], 555)
 
+    def test_f_to_a_rejects_mid_window_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            phase_dir = root / "cold"
+            bd_dir = root / "bd"
+            bd_dir.mkdir()
+            pid = 777
+            _write_phase_fixtures(
+                phase_dir,
+                start_ns=1_000_000_000,
+                frame_1_ns=2_000_000_000,
+                home_a_ns=6_000_000_000,
+                pid=pid,
+            )
+            # 100 -> 200 -> 10 -> 150 (end > start, so only consecutive check catches it!)
+            lines = [
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=2_500_000_000, tsc=2_500_000_000,
+                    exec_entries=100, exec_tsc=100, lookup_calls=0, lookup_misses=0, lookup_tsc=0,
+                    translate_count=0, translate_tsc=0, cap_flush_serial=0, cap_flush_queued=0, flush_tsc=0,
+                    inv_calls=0, inv_tsc=0, syscall_count=0, syscall_tsc=0,
+                ),
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=3_500_000_000, tsc=3_500_000_000,
+                    exec_entries=200, exec_tsc=200, lookup_calls=0, lookup_misses=0, lookup_tsc=0,
+                    translate_count=0, translate_tsc=0, cap_flush_serial=0, cap_flush_queued=0, flush_tsc=0,
+                    inv_calls=0, inv_tsc=0, syscall_count=0, syscall_tsc=0,
+                ),
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=4_500_000_000, tsc=4_500_000_000,
+                    exec_entries=10, exec_tsc=300, lookup_calls=0, lookup_misses=0, lookup_tsc=0,
+                    translate_count=0, translate_tsc=0, cap_flush_serial=0, cap_flush_queued=0, flush_tsc=0,
+                    inv_calls=0, inv_tsc=0, syscall_count=0, syscall_tsc=0,
+                ),
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=5_500_000_000, tsc=5_500_000_000,
+                    exec_entries=150, exec_tsc=400, lookup_calls=0, lookup_misses=0, lookup_tsc=0,
+                    translate_count=0, translate_tsc=0, cap_flush_serial=0, cap_flush_queued=0, flush_tsc=0,
+                    inv_calls=0, inv_tsc=0, syscall_count=0, syscall_tsc=0,
+                ),
+            ]
+            (bd_dir / f"bd.{pid}").write_text("\n".join(lines) + "\n")
+            report = mod.analyze_phase(phase_dir, bd_dir)
+            self.assertEqual(report["f_to_a"]["status"], "invalid")
+            self.assertEqual(report["f_to_a"]["error"], "negative_delta:exec_entries")
+
+    def test_f_to_a_rejects_duplicate_timestamp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            phase_dir = root / "cold"
+            bd_dir = root / "bd"
+            bd_dir.mkdir()
+            pid = 778
+            _write_phase_fixtures(
+                phase_dir,
+                start_ns=1_000_000_000,
+                frame_1_ns=2_000_000_000,
+                home_a_ns=6_000_000_000,
+                pid=pid,
+            )
+            lines = [
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=2_500_000_000, tsc=2_500_000_000,
+                    exec_entries=100, exec_tsc=100, lookup_calls=0, lookup_misses=0, lookup_tsc=0,
+                    translate_count=0, translate_tsc=0, cap_flush_serial=0, cap_flush_queued=0, flush_tsc=0,
+                    inv_calls=0, inv_tsc=0, syscall_count=0, syscall_tsc=0,
+                ),
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=3_500_000_000, tsc=3_500_000_000,
+                    exec_entries=150, exec_tsc=200, lookup_calls=0, lookup_misses=0, lookup_tsc=0,
+                    translate_count=0, translate_tsc=0, cap_flush_serial=0, cap_flush_queued=0, flush_tsc=0,
+                    inv_calls=0, inv_tsc=0, syscall_count=0, syscall_tsc=0,
+                ),
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=3_500_000_000, tsc=3_500_000_000,
+                    exec_entries=160, exec_tsc=250, lookup_calls=0, lookup_misses=0, lookup_tsc=0,
+                    translate_count=0, translate_tsc=0, cap_flush_serial=0, cap_flush_queued=0, flush_tsc=0,
+                    inv_calls=0, inv_tsc=0, syscall_count=0, syscall_tsc=0,
+                ),
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=5_500_000_000, tsc=5_500_000_000,
+                    exec_entries=200, exec_tsc=400, lookup_calls=0, lookup_misses=0, lookup_tsc=0,
+                    translate_count=0, translate_tsc=0, cap_flush_serial=0, cap_flush_queued=0, flush_tsc=0,
+                    inv_calls=0, inv_tsc=0, syscall_count=0, syscall_tsc=0,
+                ),
+            ]
+            (bd_dir / f"bd.{pid}").write_text("\n".join(lines) + "\n")
+            report = mod.analyze_phase(phase_dir, bd_dir)
+            self.assertEqual(report["f_to_a"]["status"], "invalid")
+            self.assertEqual(report["f_to_a"]["error"], "non_increasing_monotonic_ns")
+
 
 if __name__ == "__main__":
     unittest.main()

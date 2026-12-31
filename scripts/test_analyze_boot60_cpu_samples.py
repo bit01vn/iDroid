@@ -238,6 +238,47 @@ class TestAnalyzeBoot60CpuSamples(unittest.TestCase):
             self.assertEqual(report["f_to_a"]["uncovered_head_ns"], 500)
             self.assertEqual(report["f_to_a"]["uncovered_tail_ns"], 500)
 
+    def test_f_to_a_rejects_mid_window_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            phase_dir = root / "cold"
+            bd_dir = root / "bd"
+            bd_dir.mkdir()
+            _write_phase_metadata(phase_dir, start_ns=1000, frame_1_ns=2000, home_a_ns=6000, springboard_pid=42)
+
+            # 100 -> 200 -> 10 -> 150 (end > start, so only consecutive check catches it!)
+            smp_content = "\n".join([
+                "smp_summary pid=42 tid=42 monotonic_ns=2500 total=100 jit=60 qemu=30 other=10 overflow=0 elf_bias=0x0",
+                "smp_summary pid=42 tid=42 monotonic_ns=3500 total=200 jit=120 qemu=60 other=20 overflow=0 elf_bias=0x0",
+                "smp_summary pid=42 tid=42 monotonic_ns=4500 total=10 jit=6 qemu=3 other=1 overflow=0 elf_bias=0x0",
+                "smp_summary pid=42 tid=42 monotonic_ns=5500 total=150 jit=90 qemu=45 other=15 overflow=0 elf_bias=0x0",
+            ]) + "\n"
+            (bd_dir / "smp.42").write_text(smp_content)
+
+            report = analyze_phase(phase_dir, bd_dir)
+            self.assertEqual(report["f_to_a"]["status"], "invalid")
+            self.assertEqual(report["f_to_a"]["error"], "negative_delta:total")
+
+    def test_f_to_a_rejects_duplicate_timestamp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            phase_dir = root / "cold"
+            bd_dir = root / "bd"
+            bd_dir.mkdir()
+            _write_phase_metadata(phase_dir, start_ns=1000, frame_1_ns=2000, home_a_ns=6000, springboard_pid=42)
+
+            smp_content = "\n".join([
+                "smp_summary pid=42 tid=42 monotonic_ns=2500 total=100 jit=60 qemu=30 other=10 overflow=0 elf_bias=0x0",
+                "smp_summary pid=42 tid=42 monotonic_ns=3500 total=150 jit=90 qemu=45 other=15 overflow=0 elf_bias=0x0",
+                "smp_summary pid=42 tid=42 monotonic_ns=3500 total=160 jit=96 qemu=48 other=16 overflow=0 elf_bias=0x0",
+                "smp_summary pid=42 tid=42 monotonic_ns=5500 total=200 jit=120 qemu=60 other=20 overflow=0 elf_bias=0x0",
+            ]) + "\n"
+            (bd_dir / "smp.42").write_text(smp_content)
+
+            report = analyze_phase(phase_dir, bd_dir)
+            self.assertEqual(report["f_to_a"]["status"], "invalid")
+            self.assertEqual(report["f_to_a"]["error"], "non_increasing_monotonic_ns")
+
 
 if __name__ == "__main__":
     unittest.main()
