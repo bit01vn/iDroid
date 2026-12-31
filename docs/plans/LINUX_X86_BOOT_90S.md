@@ -61,14 +61,20 @@ cache này.
   reboot; không thu được profile hữu ích. Không dùng lượt này làm kết quả
   hiệu năng. Mã có range dẫn xuất từ firmware chỉ nằm trong build bị ignore.
 - PGO trước đây không có dữ liệu do đường thoát `_exit`. Fixture GCC 13.3
-  lần này xác minh `__gcov_dump` ghi đúng hai bộ đếm cha/con vào thư mục
-  `%p` riêng. Các lượt huấn luyện đầu chưa ghi được profile do bộ lọc hook
-  giả định CPU index hoặc host leader. Đã kiểm tra QEMU thực sự chạy
-  SpringBoard đúng SHA instrumented, nên chưa có bằng chứng đổi sang binary
-  stock sau exec. Detector atomic nhận diện trên mọi thread đang được thử.
+  xác minh `__gcov_dump` ghi bộ đếm cha/con vào thư mục `%p` riêng. Các lượt
+  đầu không thấy marker trên stderr, nhưng đó chưa chứng minh hook không
+  chạy: watcher sau đó xác nhận fd1/fd2 của SpringBoard là `/dev/null`.
+  Trước đó cũng đã sửa detector từ CPU-index/host-leader sang atomic nhận
+  diện trên mọi thread. Không quy nguyên nhân chỉ cho bộ lọc khi chưa đủ
+  dữ liệu. Binary SpringBoard được xác minh đúng SHA instrumented.
+- Lượt PGO run5 đã tạo 227 gcda trong thư mục PID 218. NSpid của tiến trình
+  khớp PID này và `gcov-dump` đọc được counter `runs=1`. Dữ liệu huấn luyện
+  và provenance nằm trong `build/boot90/pgo-data/t17-gcc13-20261231/`.
+  Đây là bằng chứng pipeline ghi dữ liệu hoạt động, chưa phải tăng tốc.
 - Các build gen/use/control được tách khỏi binary mặc định. Chỉ so tốc độ
-  sau khi có gcda hợp lệ và hai binary control/use cùng source/toolchain.
-  Hiện chưa có kết quả PGO hoặc thay đổi mới đưa cold A xuống 90 s.
+  sau khi có hai binary control/use cùng source/toolchain và kiểm tra
+  cảnh báo profile. Hiện chưa có kết quả PGO hoặc thay đổi mới đưa cold A
+  xuống 90 s. Giữ các lượt instrument/plugin ngoài so sánh hiệu năng.
 
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
