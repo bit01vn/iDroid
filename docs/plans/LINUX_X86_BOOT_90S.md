@@ -7,32 +7,29 @@ iPadOS đã khởi tạo Data, NVIDIA, độ phân giải gốc, panel native, Q
 Tách riêng migration, resume, Android và WSL.
 
 
-### Điểm dừng do credit của workspace
+### Trạng thái hiện tại · tiếp tục T16
 
-Các agent GPT‑6 Luna dừng với lỗi `Your workspace is out of credits` trong
-lượt smoke T16. Không thể tiếp tục giao việc bằng credit hiện có.
-Mức cải thiện được đối chứng X,Y,Y,X của bước refresh registry là median A
-cold 130,262 → 98,502 s và warm 124,788 → 88,119 s. Đây là hiệu ứng gộp
-refresh registry và xóa cache MobileGestalt. Nguồn firmware vẫn giữ pad‑12,
-chỉ overlay ứng viên được refresh pad‑13. T11 nghiệm thu chưa đạt.
+T16 bị ngắt khi workspace hết credit, nhưng phần còn thiếu đã được chạy
+riêng trong `/tmp/b90.resume.FfKGSs/run` dưới scope 16 GiB/16 CPU. Nguồn
+firmware được staging chỉ đọc; `registry-refresh.json` xác nhận nguồn vẫn
+pad‑12 và không đổi hash, còn merged overlay là pad‑13 với registry SHA256
+`7257eed6745330a4ae87ab7778bd0d6f12c0b862df86564b0e9252c88e40ed95`.
 
-T14 có hai stack pad‑13 tại khoảng 45/65 s, không lặp lại đường chờ IOMFB
-cũ trong các stack chính đã lấy. Chỉ ánh xạ được tới image BaseBoard,
-FrontBoard, UIKitCore, CoreAutoLayout, ControlCenterUI và SpringBoard,
-chưa có symbol hàm để chỉ ra sửa đổi nguồn cụ thể. Xem
-`build/boot90/T14-stack-framework-analysis.md`.
+Smoke UI hoàn chỉnh: Settings hiển thị ổn định ở ảnh t+20 và t+30 s; vuốt
+từ cạnh dưới trở về Home; vuốt ngang sang trang Home thứ hai rồi vuốt ngược
+trở lại trang đầu. Ảnh và metadata nằm trong
+`build/boot90/resume-smoke/`. Scope kết thúc inactive/dead, không còn guest
+process, mount hoặc listener của run.
 
-T15 smoke UI chụp Settings quá sớm và chưa xác nhận trở về Home. T16 đã
-chụp Settings hiển thị ổn định tại 20/30 s, với SpringBoard được kiểm tra
-PID/starttime và panel còn kết nối. Agent hết credit sau khi bắt đầu thao
-tác về Home. Ảnh/log được giữ ở `build/boot90/T16-ui-smoke-preserved/`.
-Chưa xác minh xong Home return và vuốt thủ công cả hai chiều. Không gọi
-smoke này là nghiệm thu hoàn chỉnh. Phiên dùng deadline/soak hữu hạn.
-
-Bước tiếp theo khi có credit là kiểm tra kết quả cleanup T16 tại
-`/tmp/b90.t16-ui-long.WL5QhD/run`, hoàn tất smoke còn thiếu và tìm cách
-thu symbol/profile hàm từ thư viện cục bộ được phép. Không lặp các thử
-nghiệm bg‑TB64 hay GPU-any-core như cải thiện tốc độ vì đã không có lợi.
+Lượt cold một boot dùng native GPU, references-current và refresh pad‑13;
+đã xác nhận B, không lỗi poll, dừng collector và hoàn tất soak 300 s sau B.
+A xác nhận 101,971 s, B xác nhận 116,433 s (cận trên B 116,538 s), nên
+mục tiêu 90 s vẫn chưa đạt. Chi tiết và lệnh ở
+`build/boot90/resume-smoke/README.md`. Đây là một lượt smoke, không thay cho
+T11 nghiệm thu độc lập 5 overlay mỗi nhánh. T14 stack analysis còn ở
+`build/boot90/T14-stack-framework-analysis.md`; chưa có symbol hàm để chỉ ra
+một sửa đổi nguồn cụ thể. Không lặp bg‑TB64 hay GPU-any-core như cải thiện
+tốc độ vì các phép thử trước không cho thấy lợi ích.
 
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
