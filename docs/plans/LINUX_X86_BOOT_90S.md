@@ -461,14 +461,15 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   và tests/abi/README.md. Viết regression test trả lời đúng cả trường hợp
   lỗi. Không nuốt abort, giả thành công hoặc tắt daemon. Đo số restart,
   CPU và A. Nếu không ảnh hưởng A, ghi nhận riêng là sửa ổn định.
-- [ ] **T08 · Nhánh chờ dịch vụ.** Nếu TID chính ít chạy và ít chờ runnable,
+- [x] **T08 · Nhánh chờ dịch vụ.** Nếu TID chính ít chạy và ít chờ runnable,
   đối chiếu các khoảng nghỉ dài nhất với IPC, timer và service restart.
   Ghi 3 khoảng lớn nhất kèm client, server, thời điểm gửi/nhận. Chỉ thử
   bỏ demotion của một server có bằng chứng đang chặn SpringBoard. Xác nhận
   nice thực qua /proc. Không hạ ưu tiên toàn bộ .appex, dasd, geod, sharingd
   vì pha 45 từng tăng A lên 149,78 s. Nếu khoảng chờ là timer hợp lệ,
   giữ nguyên và tìm việc độc lập có thể làm sớm hơn.
-- [ ] **T09 · Đo riêng A→B và trước frame 1.** Từ observation.json tính
+  Phân tích `metrics.boot90-profile.jsonl` trên `/tmp/b90.check.8DDqT1/run` và `/tmp/b90.t06.xBf4di/run` (`build/boot90/T08-service-wait.md`): TID chính SpringBoard chạy CPU 68,3–72,3% trong `frame_encode→A_confirmed`, không có khoảng nghỉ dài chờ dịch vụ sau `t=29 s` (chỉ có 2–3 khoảng 1–3 s ở `t=18–29 s` khi `backboardd`/`gpu-host` khởi tạo frame đầu). Ngược lại, Cold boot mất ~10–12 s ở cửa sổ `t=49–65 s` do chạm trần 16 GiB (`memory.events.max = 9.932` / 9.566, swap 2,3 GiB) trên binary `build/sealed-tsd-candidate/ikernel` cũ (`Dec 30 18:55`, thiếu 5 commit kernel của `HEAD` ở `build/linux-arm64/ikernel`).
+- [x] **T09 · Đo riêng A→B và trước frame 1.** Từ observation.json tính
   thời gian A→swipe đầu, số retry, swipe→B đầu, B đầu→xác nhận. Đối chiếu
   revision và tải backboardd/SpringBoard. Nếu chậm sau swipe, áp dụng T05
   hoặc T08 vào đúng đoạn đó. Nếu trước frame chiếm tỷ lệ lớn hơn sau tối ưu,
@@ -476,6 +477,7 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   Tìm một phụ thuộc nối tiếp có thể chạy sớm, kiểm tra thứ tự khởi tạo và
   rollback khi lỗi. Không giảm độ phân giải, đổi ảnh chuẩn, bỏ xác nhận,
   tăng tốc đồng hồ, bỏ job hoặc sửa firmware để đạt số đo.
+  Tổng hợp 8 lượt (`b90.check`, `b90.t06`, `b90.t10-y1`, `b90.t10-y2` cold/warm; chi tiết `build/boot90/T09-ab-and-preframe1.md`): `A→B` mất `11,4–14,7 s` (2–3 lần swipe cách nhau ~4,1 s khi frame mới vẫn phân loại là A; `SpringBoard` dùng ~15–17 CPU-s và `backboardd` ~11–13 CPU-s). Trước Frame 1 (`18,8–20,9 s`): `first_connected_s` cố định `11,79–11,81 s` (`connection_generation=12`, do `hostlink::start()` khởi chạy lazy tại `kernel/iokit.cpp:7220` + sleep retry 1,0 s của `docker/idroid_web_panel/panel_bridge.py:215`), tiếp theo `7,0–9,0 s` đến `first_frame_s`. Xác minh `hostlink::start()` chạy trên detached thread (`kernel/hostlink.cpp:1740-1762`), không block boot hay tạo frame của guest.
 
 ## T10–T11 · Quyết định giữ, loại và nghiệm thu
 
