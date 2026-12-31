@@ -7,6 +7,14 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 S02 repeated profiling and TCG evidence
+
+- P01/C01/P02/C02 completed, all eight phases timing-valid. Profile-minus-control A deltas cold -0.125%/-0.263%, warm -3.564%/+1.031%. One warm pair exceeds the absolute 3% screen. Reduced-cadence P03/C03 is in progress.
+- P02 whole F→A cold 63.690 s, covered 63.030 s: runtime 38.296 / runqueue 7.618 / residual 17.115 s. Warm 53.689 s, covered 52.030 s: 33.684 / 4.830 / 13.516 s. Cold main-thread runtime alone exceeds the proposed 35 s F→A budget. Residual remains unclassified.
+- C02 cold A/B/U 82.839/86.869/87.786 s is one successful cold B under 90; other runs remain above 90, so acceptance remains open.
+- D01 completed both phases. Counter files are under `PHASE/session/tcg-diagnostics/`; initial parent inspection missed one directory level. SpringBoard has 512 capped batches per phase, 524288 recorded translations each, batch elapsed sums 4.003 s cold / 3.881 s warm through A. These incomplete measurements are not total wall time. Absence of capacity events in capped files does not establish no flush.
+- Local outputs: `build/boot60/s02-comparison.json`, `p02-profile-summary.json`, `d01-tcg-summary.json`. Added read-only TCG schema/PID analyzer and focused test. Browser/cadence changes remain pending integration and live smoke.
+
 ## Boot60 S02 P01 profile checkpoint
 
 - P01 `/tmp/b60.s02.1qGhdL/P01` completed cold/warm with profile. Cold F/A/B/U 19.891/83.472/91.832/92.566 s; warm 18.944/71.682/75.864/76.033 s. Controls C01/P02/C02 are still running; profiling overhead has not been accepted yet.
