@@ -56,3 +56,13 @@ Exact technical causes observed in `tools/linux_x86/patches/qemu-10.2-shared-tb-
   - `tools/linux_x86/shared_tb/store.c` (optional: offline/pre-warmed `dyld_shared_cache` JIT image instead of live `flock`+IPC)
 - **Risk:** Medium-High — requires `dyld_shared_cache` guest VA + `guest_base` determinism across processes and clean invalidation on `munmap`/`mprotect` (though `dyld_shared_cache` text is immutable).
 - **Expected savings:** Eliminates ~80–90% of `356.38s` system-wide `translate_s` (~285–320s cgroup CPU) and ~7–8s on `SpringBoard` F->A with **zero** `exec_s` regression.
+
+## 5. Z3 RCA & Outcome (2026-12-31 — REJECTED for Throughput, Default-OFF)
+
+- **Correctness fixes applied (`tools/linux_x86/patches/qemu-10.2-hybrid-shared-jit.patch`):**
+  - Added `encode_search()` + `search_size` commit, `get_page_addr_code()` / `PAGE_EXEC` / `!(PAGE_WRITE_ORG)` checks before `idroid_hybrid_tb_lookup()`, `(image_id, image_offset)` file-mapping identity verification via `idroid_lookup_file_mapping()`, per-process `mprotect`/`munmap` taint bitmap, `PTHREAD_MUTEX_ROBUST` lock, `guest_base` mismatch guard, and atomic commit-on-success.
+  - Regression suite (`tests/host/linux_x86/test_qemu_hybrid_shared_jit.py`): **5/5 PASS** (`0.363 s`).
+- **Live Gate Results (`qemu-z3-fixed`):**
+  - Fixed `fsck` (`pid 2`) `0x180600d48` spin and reached first frame (`21.85–22.87 s`, `0` sheds, `trans=50,000`, `hits=102,971`).
+  - Failed Gate 5 (Home A): timed out at `>100–120 s` (vs `Y` `83.3 s` cold) even after removing `tb_add_jump()` global lock and hot-path atomic `shared_hits`/`shared_misses` counters.
+- **Conclusion:** **REJECTED** for 60s boot target (kept default-OFF). Cross-process `tb_gen_code` mutex contention, per-lookup mapping validation, and `48 MiB` shared hash table L3 thrashing outweigh `translate_s` savings.

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
-index 73abaa6..7cd3bd8 100644
---- a/accel/tcg/cpu-exec.c
-+++ b/accel/tcg/cpu-exec.c
+--- a/accel/tcg/cpu-exec.c	2026-12-31 23:42:19.570474934 +0700
++++ b/accel/tcg/cpu-exec.c	2026-12-31 23:35:33.353277883 +0700
 @@ -20,6 +20,7 @@
  #include "qemu/osdep.h"
  #ifdef CONFIG_USER_ONLY
@@ -11,82 +10,60 @@ index 73abaa6..7cd3bd8 100644
  #endif
  #include "qemu/qemu-print.h"
  #include "qapi/error.h"
-@@ -201,6 +202,16 @@ static TranslationBlock *tb_htable_lookup(CPUState *cpu, TCGTBCPUState s)
-     struct tb_desc desc;
-     uint32_t h;
- 
+@@ -207,6 +208,19 @@
+     if (phys_pc == -1) {
+         return NULL;
+     }
 +#ifdef CONFIG_USER_ONLY
-+    if (idroid_hybrid_jit_enabled() && idroid_hybrid_pc_in_range(s.pc, s.cflags)) {
-+        TranslationBlock *htb = idroid_hybrid_tb_lookup(s.pc, s.cs_base,
-+                                                         s.flags, s.cflags, true);
-+        if (htb) {
-+            return htb;
++    if (idroid_hybrid_jit_enabled()) {
++        uint64_t img_id = 0, img_off = 0;
++        if (idroid_hybrid_pc_eligible(s.pc, s.cflags, &img_id, &img_off)) {
++            TranslationBlock *htb = idroid_hybrid_tb_lookup(s.pc, s.cs_base,
++                                                             s.flags, s.cflags,
++                                                             img_id, img_off, true);
++            if (htb) {
++                return htb;
++            }
 +        }
 +    }
 +#endif
-+
-     desc.s = s;
-     desc.env = cpu_env(cpu);
-     phys_pc = get_page_addr_code(desc.env, s.pc);
-@@ -640,6 +651,20 @@ static inline void tb_add_jump(TranslationBlock *tb, int n,
+     desc.page_addr0 = phys_pc;
+     h = tb_hash_func(phys_pc, (s.cflags & CF_PCREL ? 0 : s.pc),
+                      s.flags, s.cs_base, s.cflags);
+@@ -640,6 +654,15 @@
  
      qemu_thread_jit_write();
      assert(n < ARRAY_SIZE(tb->jmp_list_next));
 +#ifdef CONFIG_USER_ONLY
-+    bool hybrid_shared_pair = false;
 +    if (idroid_hybrid_jit_enabled()) {
 +        bool tb_shared = idroid_hybrid_ptr_is_shared(tb);
 +        bool next_shared = idroid_hybrid_ptr_is_shared(tb_next);
 +        if (tb_shared != next_shared) {
 +            return;
 +        }
-+        hybrid_shared_pair = tb_shared && next_shared;
-+    }
-+    if (hybrid_shared_pair) {
-+        idroid_hybrid_lock();
 +    }
 +#endif
      qemu_spin_lock(&tb_next->jmp_lock);
  
      /* make sure the destination TB is valid */
-@@ -664,6 +689,11 @@ static inline void tb_add_jump(TranslationBlock *tb, int n,
-     tb_next->jmp_list_head = (uintptr_t)tb | n;
- 
-     qemu_spin_unlock(&tb_next->jmp_lock);
-+#ifdef CONFIG_USER_ONLY
-+    if (hybrid_shared_pair) {
-+        idroid_hybrid_unlock();
-+    }
-+#endif
- 
-     qemu_log_mask(CPU_LOG_EXEC, "Linking TBs %p index %d -> %p\n",
-                   tb->tc.ptr, n, tb_next->tc.ptr);
-@@ -671,6 +701,11 @@ static inline void tb_add_jump(TranslationBlock *tb, int n,
- 
-  out_unlock_next:
-     qemu_spin_unlock(&tb_next->jmp_lock);
-+#ifdef CONFIG_USER_ONLY
-+    if (hybrid_shared_pair) {
-+        idroid_hybrid_unlock();
-+    }
-+#endif
- }
- 
- static inline bool cpu_handle_halt(CPUState *cpu)
 diff --git a/accel/tcg/idroid-hybrid-jit.c b/accel/tcg/idroid-hybrid-jit.c
-new file mode 100644
-index 0000000..280af7c
---- /dev/null
-+++ b/accel/tcg/idroid-hybrid-jit.c
-@@ -0,0 +1,217 @@
+--- /dev/null	2026-12-29 23:57:19.792999979 +0700
++++ b/accel/tcg/idroid-hybrid-jit.c	2026-12-31 23:42:14.147176036 +0700
+@@ -0,0 +1,311 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#include "qemu/osdep.h"
 +#include "exec/translation-block.h"
 +#include "exec/idroid-hybrid-jit.h"
++#include "exec/idroid-shared-tb.h"
++#include "exec/page-protection.h"
++#include "user/page-protection.h"
 +#include "qemu/atomic.h"
 +#include "qemu/error-report.h"
++#include "exec/log.h"
++#include "user/guest-base.h"
 +
 +#include <fcntl.h>
++#include <sys/file.h>
 +#include <sys/mman.h>
 +#include <sys/stat.h>
 +#include <unistd.h>
@@ -94,10 +71,19 @@ index 0000000..280af7c
 +static bool hybrid_enabled = false;
 +static IdroidHybridHeader *hybrid_hdr = NULL;
 +
++/* 6 GiB / 4 KiB = 1,572,864 pages -> 24,576 uint64_t words (192 KiB BSS) */
++#define IDROID_HYBRID_PAGE_SHIFT 12
++#define IDROID_HYBRID_NUM_PAGES ((IDROID_HYBRID_GUEST_HI - IDROID_HYBRID_GUEST_LO) >> IDROID_HYBRID_PAGE_SHIFT)
++#define IDROID_HYBRID_TAINT_WORDS (IDROID_HYBRID_NUM_PAGES / 64ULL)
++static uint64_t hybrid_taint_bits[IDROID_HYBRID_TAINT_WORDS];
++
 +static inline uint32_t hybrid_hash(uint64_t pc, uint64_t cs_base,
++                                   uint64_t image_id, uint64_t image_offset,
 +                                   uint32_t flags, uint32_t cflags)
 +{
 +    uint64_t h = pc ^ (pc >> 20) ^ (cs_base * 0x9e3779b97f4a7c15ULL);
++    h ^= image_id * 0xbf58476d1ce4e5b9ULL;
++    h ^= image_offset * 0x94d049bb133111ebULL;
 +    h ^= ((uint64_t)flags << 32) | cflags;
 +    h ^= h >> 33;
 +    h *= 0xff51afd7ed558ccdULL;
@@ -122,6 +108,12 @@ index 0000000..280af7c
 +        exit(EXIT_FAILURE);
 +    }
 +
++    if (flock(fd, LOCK_EX) < 0) {
++        error_report("idroid-hybrid-jit: flock(%s) failed: %s",
++                     path, strerror(errno));
++        exit(EXIT_FAILURE);
++    }
++
 +    struct stat st;
 +    if (fstat(fd, &st) < 0) {
 +        error_report("idroid-hybrid-jit: fstat(%s) failed: %s",
@@ -142,9 +134,10 @@ index 0000000..280af7c
 +                        PROT_READ | PROT_WRITE | PROT_EXEC,
 +                        MAP_SHARED | MAP_FIXED_NOREPLACE,
 +                        fd, 0);
-+    close(fd);
 +
 +    if (mapped == MAP_FAILED) {
++        flock(fd, LOCK_UN);
++        close(fd);
 +        error_report("idroid-hybrid-jit: mmap at 0x%llx failed: %s",
 +                     (unsigned long long)IDROID_HYBRID_JIT_BASE,
 +                     strerror(errno));
@@ -153,26 +146,27 @@ index 0000000..280af7c
 +
 +    hybrid_hdr = (IdroidHybridHeader *)mapped;
 +
-+    uint32_t state = qatomic_load_acquire(&hybrid_hdr->initialized);
-+    if (state != 2) {
-+        if (qatomic_cmpxchg(&hybrid_hdr->initialized, 0, 1) == 0) {
-+            __atomic_store_n(&hybrid_hdr->lock, 0, __ATOMIC_RELEASE);
++    if (qatomic_load_acquire(&hybrid_hdr->initialized) != 2) {
++        pthread_mutexattr_t attr;
++        pthread_mutexattr_init(&attr);
++        pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED);
++        pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST);
++        pthread_mutex_init(&hybrid_hdr->mutex, &attr);
++        pthread_mutexattr_destroy(&attr);
 +
-+            uint64_t meta_start = ROUND_UP(sizeof(IdroidHybridHeader), 64);
-+            hybrid_hdr->meta_alloc_off = meta_start;
-+            hybrid_hdr->code_alloc_off = IDROID_HYBRID_META_SIZE;
-+            hybrid_hdr->shared_hits = 0;
-+            hybrid_hdr->shared_misses = 0;
-+            hybrid_hdr->shared_translated = 0;
-+            hybrid_hdr->private_fallbacks = 0;
-+            hybrid_hdr->magic = IDROID_HYBRID_MAGIC;
-+            qatomic_store_release(&hybrid_hdr->initialized, 2);
-+        } else {
-+            while (qatomic_load_acquire(&hybrid_hdr->initialized) != 2) {
-+                sched_yield();
-+            }
-+        }
++        uint64_t meta_start = ROUND_UP(sizeof(IdroidHybridHeader), 64);
++        hybrid_hdr->meta_alloc_off = meta_start;
++        hybrid_hdr->code_alloc_off = IDROID_HYBRID_META_SIZE;
++        hybrid_hdr->shared_hits = 0;
++        hybrid_hdr->shared_misses = 0;
++        hybrid_hdr->shared_translated = 0;
++        hybrid_hdr->private_fallbacks = 0;
++        hybrid_hdr->magic = IDROID_HYBRID_MAGIC;
++        qatomic_store_release(&hybrid_hdr->initialized, 2);
 +    }
++
++    flock(fd, LOCK_UN);
++    close(fd);
 +
 +    if (hybrid_hdr->magic != IDROID_HYBRID_MAGIC) {
 +        error_report("idroid-hybrid-jit: bad magic 0x%llx",
@@ -197,15 +191,91 @@ index 0000000..280af7c
 +    return hybrid_enabled;
 +}
 +
-+TranslationBlock *idroid_hybrid_tb_lookup(uint64_t pc, uint64_t cs_base,
-+                                          uint32_t flags, uint32_t cflags,
-+                                          bool count_miss)
++void idroid_hybrid_jit_disable(const char *reason)
++{
++    if (hybrid_enabled) {
++        hybrid_enabled = false;
++        if (reason) {
++            qemu_log_mask(CPU_LOG_EXEC, "idroid-hybrid-jit disabled: %s\n", reason);
++        }
++    }
++}
++
++void idroid_hybrid_taint_range(uint64_t start, uint64_t len)
++{
++    if (!hybrid_enabled || len == 0) {
++        return;
++    }
++    uint64_t end = start + len;
++    if (end < start) {
++        end = IDROID_HYBRID_GUEST_HI;
++    }
++    if (end <= IDROID_HYBRID_GUEST_LO || start >= IDROID_HYBRID_GUEST_HI) {
++        return;
++    }
++    if (start < IDROID_HYBRID_GUEST_LO) {
++        start = IDROID_HYBRID_GUEST_LO;
++    }
++    if (end > IDROID_HYBRID_GUEST_HI) {
++        end = IDROID_HYBRID_GUEST_HI;
++    }
++    uint64_t p_start = (start - IDROID_HYBRID_GUEST_LO) >> IDROID_HYBRID_PAGE_SHIFT;
++    uint64_t p_end = (end - 1 - IDROID_HYBRID_GUEST_LO) >> IDROID_HYBRID_PAGE_SHIFT;
++    for (uint64_t p = p_start; p <= p_end; ++p) {
++        qatomic_or(&hybrid_taint_bits[p >> 6], 1ULL << (p & 63));
++    }
++}
++
++bool idroid_hybrid_is_tainted(uint64_t pc)
++{
++    if (pc < IDROID_HYBRID_GUEST_LO || pc >= IDROID_HYBRID_GUEST_HI) {
++        return true;
++    }
++    uint64_t p = (pc - IDROID_HYBRID_GUEST_LO) >> IDROID_HYBRID_PAGE_SHIFT;
++    return (qatomic_read(&hybrid_taint_bits[p >> 6]) & (1ULL << (p & 63))) != 0;
++}
++
++bool idroid_hybrid_pc_eligible(uint64_t pc, uint32_t cflags,
++                               uint64_t *image_id_out, uint64_t *image_off_out)
 +{
 +    if (!hybrid_enabled || !idroid_hybrid_pc_in_range(pc, cflags)) {
++        return false;
++    }
++    if (guest_base != IDROID_HYBRID_GUEST_BASE) {
++        return false;
++    }
++    if (idroid_hybrid_is_tainted(pc)) {
++        return false;
++    }
++    int pflags = page_get_flags(pc);
++    if ((pflags & (PAGE_READ | PAGE_EXEC)) != (PAGE_READ | PAGE_EXEC) ||
++        (pflags & PAGE_WRITE_ORG)) {
++        return false;
++    }
++    uint64_t img_id = 0;
++    uint64_t img_off = 0;
++    if (!idroid_lookup_file_mapping(pc, &img_id, &img_off) || img_id == 0) {
++        return false;
++    }
++    if (image_id_out) {
++        *image_id_out = img_id;
++    }
++    if (image_off_out) {
++        *image_off_out = img_off;
++    }
++    return true;
++}
++
++TranslationBlock *idroid_hybrid_tb_lookup(uint64_t pc, uint64_t cs_base,
++                                          uint32_t flags, uint32_t cflags,
++                                          uint64_t image_id, uint64_t image_offset,
++                                          bool count_miss)
++{
++    if (!hybrid_enabled || image_id == 0 || !idroid_hybrid_pc_in_range(pc, cflags)) {
 +        return NULL;
 +    }
 +
-+    uint32_t idx = hybrid_hash(pc, cs_base, flags, cflags);
++    uint32_t idx = hybrid_hash(pc, cs_base, image_id, image_offset, flags, cflags);
 +    for (uint32_t probe = 0; probe < IDROID_HYBRID_HTABLE_SIZE; probe++) {
 +        IdroidHybridSlot *slot = &hybrid_hdr->slots[(idx + probe) & IDROID_HYBRID_HTABLE_MASK];
 +        uint64_t tb_off = qatomic_load_acquire(&slot->tb_off);
@@ -213,38 +283,39 @@ index 0000000..280af7c
 +            break;
 +        }
 +        if (slot->pc == pc && slot->cs_base == cs_base &&
++            slot->image_id == image_id && slot->image_offset == image_offset &&
 +            slot->flags == flags && slot->cflags == cflags) {
-+            qatomic_inc(&hybrid_hdr->shared_hits);
 +            return (TranslationBlock *)(IDROID_HYBRID_JIT_BASE + tb_off);
 +        }
 +    }
 +
-+    if (count_miss) {
-+        qatomic_inc(&hybrid_hdr->shared_misses);
-+    }
++    (void)count_miss;
 +    return NULL;
 +}
 +
 +void idroid_hybrid_lock(void)
 +{
-+    while (__atomic_exchange_n(&hybrid_hdr->lock, 1, __ATOMIC_ACQUIRE) != 0) {
-+        sched_yield();
++    int rc = pthread_mutex_lock(&hybrid_hdr->mutex);
++    if (rc == EOWNERDEAD) {
++        pthread_mutex_consistent(&hybrid_hdr->mutex);
 +    }
 +}
 +
 +void idroid_hybrid_unlock(void)
 +{
-+    __atomic_store_n(&hybrid_hdr->lock, 0, __ATOMIC_RELEASE);
++    pthread_mutex_unlock(&hybrid_hdr->mutex);
 +}
 +
-+TranslationBlock *idroid_hybrid_tb_alloc(void)
++TranslationBlock *idroid_hybrid_tb_peek(void)
 +{
++    if (qatomic_read(&hybrid_hdr->shared_translated) >= IDROID_HYBRID_HTABLE_CAP) {
++        return NULL;
++    }
 +    uint64_t off = hybrid_hdr->meta_alloc_off;
 +    uint64_t next = ROUND_UP(off + sizeof(TranslationBlock), 64);
 +    if (next > IDROID_HYBRID_META_SIZE) {
 +        return NULL;
 +    }
-+    hybrid_hdr->meta_alloc_off = next;
 +    TranslationBlock *tb = (TranslationBlock *)(IDROID_HYBRID_JIT_BASE + off);
 +    memset(tb, 0, sizeof(*tb));
 +    return tb;
@@ -259,22 +330,24 @@ index 0000000..280af7c
 +    return (void *)(IDROID_HYBRID_JIT_BASE + off);
 +}
 +
-+void idroid_hybrid_code_commit(size_t used_bytes)
-+{
-+    hybrid_hdr->code_alloc_off = ROUND_UP(hybrid_hdr->code_alloc_off + used_bytes, 16);
-+}
-+
-+void idroid_hybrid_tb_publish(TranslationBlock *tb, uint64_t pc,
-+                              uint64_t cs_base, uint32_t flags,
-+                              uint32_t cflags)
++void idroid_hybrid_tb_commit_and_publish(TranslationBlock *tb, size_t code_and_search_bytes,
++                                         uint64_t pc, uint64_t cs_base,
++                                         uint32_t flags, uint32_t cflags,
++                                         uint64_t image_id, uint64_t image_offset)
 +{
 +    uint64_t tb_off = (uintptr_t)tb - IDROID_HYBRID_JIT_BASE;
-+    uint32_t idx = hybrid_hash(pc, cs_base, flags, cflags);
++    uint64_t next_meta = ROUND_UP(tb_off + sizeof(TranslationBlock), 64);
++    hybrid_hdr->meta_alloc_off = next_meta;
++    hybrid_hdr->code_alloc_off = ROUND_UP(hybrid_hdr->code_alloc_off + code_and_search_bytes, 16);
++
++    uint32_t idx = hybrid_hash(pc, cs_base, image_id, image_offset, flags, cflags);
 +    for (uint32_t probe = 0; probe < IDROID_HYBRID_HTABLE_SIZE; probe++) {
 +        IdroidHybridSlot *slot = &hybrid_hdr->slots[(idx + probe) & IDROID_HYBRID_HTABLE_MASK];
 +        if (slot->tb_off == 0) {
 +            slot->pc = pc;
 +            slot->cs_base = cs_base;
++            slot->image_id = image_id;
++            slot->image_offset = image_offset;
 +            slot->flags = flags;
 +            slot->cflags = cflags;
 +            qatomic_store_release(&slot->tb_off, tb_off);
@@ -288,11 +361,52 @@ index 0000000..280af7c
 +{
 +    qatomic_inc(&hybrid_hdr->private_fallbacks);
 +}
+diff --git a/accel/tcg/idroid-shared-tb.c b/accel/tcg/idroid-shared-tb.c
+--- a/accel/tcg/idroid-shared-tb.c	2026-12-31 23:42:19.578108814 +0700
++++ b/accel/tcg/idroid-shared-tb.c	2026-12-31 23:27:48.130124491 +0700
+@@ -6,6 +6,7 @@
+ #include "user/page-protection.h"
+ #include "user/guest-host.h"
+ #include "exec/idroid-shared-tb.h"
++#include "exec/idroid-hybrid-jit.h"
+ #include "exec/idroid-fd-protocol.h"
+ #include "exec/mmap-lock.h"
+ #include "tcg/tcg.h"
+@@ -373,7 +374,7 @@
+ /* Caller holds QEMU's mmap lock: invalidate before any mapping mutation. */
+ void idroid_map_cache_invalidate(void)
+ {
+-    if (!idroid_shared_tb_multi) return;
++    if (!idroid_shared_tb_multi && !idroid_hybrid_jit_enabled()) return;
+     pthread_mutex_lock(&idroid_map_cache_lock);
+     idroid_map_cache_count = 0;
+     idroid_map_cache_valid = false;
+@@ -394,6 +395,21 @@
+     return out;
+ }
+ 
++bool idroid_lookup_file_mapping(uint64_t guest_pc, uint64_t *image_id_out, uint64_t *image_off_out)
++{
++    struct IdroidImageKey norm = idroid_normalize_pc((uintptr_t)g2h_untagged(guest_pc));
++    if (norm.image_id == 0) {
++        return false;
++    }
++    if (image_id_out) {
++        *image_id_out = norm.image_id;
++    }
++    if (image_off_out) {
++        *image_off_out = norm.image_offset;
++    }
++    return true;
++}
++
+ static const char *idroid_select_multi_store_path(char *buf, size_t cap, const char *fallback)
+ {
+     if (!idroid_shared_tb_multi || !idroid_shared_tb_dir || !*idroid_shared_tb_dir) {
 diff --git a/accel/tcg/meson.build b/accel/tcg/meson.build
-index 14a7c80..156a697 100644
---- a/accel/tcg/meson.build
-+++ b/accel/tcg/meson.build
-@@ -24,6 +24,7 @@ system_ss.add_all(tcg_ss)
+--- a/accel/tcg/meson.build	2026-12-31 23:42:19.520390444 +0700
++++ b/accel/tcg/meson.build	2026-12-31 23:27:48.151126529 +0700
+@@ -24,6 +24,7 @@
  
  user_ss.add(files(
    'idroid-shared-tb.c',
@@ -301,10 +415,9 @@ index 14a7c80..156a697 100644
    'idroid-async-writer.c',
    'user-exec.c',
 diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
-index f8dfb79..9fa3b77 100644
---- a/accel/tcg/translate-all.c
-+++ b/accel/tcg/translate-all.c
-@@ -42,6 +42,7 @@ TBContext tb_ctx;
+--- a/accel/tcg/translate-all.c	2026-12-31 23:42:19.578482212 +0700
++++ b/accel/tcg/translate-all.c	2026-12-31 23:28:02.398509403 +0700
+@@ -42,6 +42,7 @@
  
  #ifdef CONFIG_USER_ONLY
  #include "exec/idroid-shared-tb.h"
@@ -312,70 +425,76 @@ index f8dfb79..9fa3b77 100644
  #endif
  
  static char *idroid_tcg_diag_prefix;
-@@ -379,6 +380,69 @@ TranslationBlock *tb_gen_code(CPUState *cpu, TCGTBCPUState s)
+@@ -379,6 +380,75 @@
          s.cflags = (s.cflags & ~CF_COUNT_MASK) | 1;
      }
  
 +#ifdef CONFIG_USER_ONLY
-+    if (idroid_hybrid_jit_enabled() && phys_pc != -1 &&
-+        idroid_hybrid_pc_in_range(s.pc, s.cflags)) {
-+        idroid_hybrid_lock();
-+        TranslationBlock *htb = idroid_hybrid_tb_lookup(s.pc, s.cs_base,
-+                                                         s.flags, s.cflags, false);
-+        if (htb) {
-+            idroid_hybrid_unlock();
-+            return htb;
-+        }
-+        TranslationBlock *stb = idroid_hybrid_tb_alloc();
-+        void *sc_ptr = stb ? idroid_hybrid_code_ptr(256 * 1024) : NULL;
-+        if (stb && sc_ptr) {
-+            void *saved_ptr = tcg_ctx->code_gen_ptr;
-+            void *saved_hw = tcg_ctx->code_gen_highwater;
-+            int smax_insns = s.cflags & CF_COUNT_MASK;
-+            if (smax_insns == 0) {
-+                smax_insns = TCG_MAX_INSNS;
-+            }
-+            memset(stb, 0, sizeof(*stb));
-+            tcg_ctx->code_gen_ptr = sc_ptr;
-+            tcg_ctx->code_gen_highwater = (uint8_t *)sc_ptr + 256 * 1024 - 1024;
-+            stb->tc.ptr = sc_ptr;
-+            if (!(s.cflags & CF_PCREL)) {
-+                stb->pc = s.pc;
-+            }
-+            stb->cs_base = s.cs_base;
-+            stb->flags = s.flags;
-+            stb->cflags = s.cflags;
-+            tb_set_page_addr0(stb, phys_pc);
-+            tb_set_page_addr1(stb, -1);
-+            tcg_ctx->gen_tb = stb;
-+            tcg_ctx->addr_type = target_long_bits() == 32 ? TCG_TYPE_I32 : TCG_TYPE_I64;
-+            tcg_ctx->guest_mo = cpu->cc->tcg_ops->guest_default_memory_order;
-+            int sgen_size = setjmp_gen_code(env, stb, s.pc, host_pc, &smax_insns, &ti);
-+            tcg_ctx->code_gen_ptr = saved_ptr;
-+            tcg_ctx->code_gen_highwater = saved_hw;
-+            tcg_ctx->gen_tb = NULL;
-+            if (sgen_size >= 0) {
-+                stb->tc.size = sgen_size;
-+                qemu_spin_init(&stb->jmp_lock);
-+                stb->jmp_list_head = (uintptr_t)NULL;
-+                stb->jmp_list_next[0] = (uintptr_t)NULL;
-+                stb->jmp_list_next[1] = (uintptr_t)NULL;
-+                stb->jmp_dest[0] = (uintptr_t)NULL;
-+                stb->jmp_dest[1] = (uintptr_t)NULL;
-+                if (stb->jmp_reset_offset[0] != TB_JMP_OFFSET_INVALID) {
-+                    tb_reset_jump(stb, 0);
-+                }
-+                if (stb->jmp_reset_offset[1] != TB_JMP_OFFSET_INVALID) {
-+                    tb_reset_jump(stb, 1);
-+                }
-+                idroid_hybrid_code_commit((size_t)sgen_size);
-+                idroid_hybrid_tb_publish(stb, s.pc, s.cs_base, s.flags, s.cflags);
++    if (phys_pc != -1 && idroid_hybrid_jit_enabled()) {
++        uint64_t img_id = 0, img_off = 0;
++        if (idroid_hybrid_pc_eligible(s.pc, s.cflags, &img_id, &img_off)) {
++            idroid_hybrid_lock();
++            TranslationBlock *htb = idroid_hybrid_tb_lookup(s.pc, s.cs_base,
++                                                             s.flags, s.cflags,
++                                                             img_id, img_off, false);
++            if (htb) {
 +                idroid_hybrid_unlock();
-+                return stb;
++                return htb;
 +            }
++            TranslationBlock *stb = idroid_hybrid_tb_peek();
++            void *sc_ptr = stb ? idroid_hybrid_code_ptr(256 * 1024) : NULL;
++            if (stb && sc_ptr) {
++                void *saved_ptr = tcg_ctx->code_gen_ptr;
++                void *saved_hw = tcg_ctx->code_gen_highwater;
++                int smax_insns = s.cflags & CF_COUNT_MASK;
++                if (smax_insns == 0) {
++                    smax_insns = TCG_MAX_INSNS;
++                }
++                tcg_ctx->code_gen_ptr = sc_ptr;
++                tcg_ctx->code_gen_highwater = (uint8_t *)sc_ptr + 256 * 1024 - 1024;
++                stb->tc.ptr = sc_ptr;
++                if (!(s.cflags & CF_PCREL)) {
++                    stb->pc = s.pc;
++                }
++                stb->cs_base = s.cs_base;
++                stb->flags = s.flags;
++                stb->cflags = s.cflags;
++                tb_set_page_addr0(stb, phys_pc);
++                tb_set_page_addr1(stb, -1);
++                tcg_ctx->gen_tb = stb;
++                tcg_ctx->addr_type = target_long_bits() == 32 ? TCG_TYPE_I32 : TCG_TYPE_I64;
++                tcg_ctx->guest_mo = cpu->cc->tcg_ops->guest_default_memory_order;
++                int sgen_size = setjmp_gen_code(env, stb, s.pc, host_pc, &smax_insns, &ti);
++                tcg_ctx->code_gen_ptr = saved_ptr;
++                tcg_ctx->code_gen_highwater = saved_hw;
++                tcg_ctx->gen_tb = NULL;
++                bool single_page = sgen_size >= 0 && stb->size > 0 &&
++                    ((s.pc & TARGET_PAGE_MASK) == ((s.pc + stb->size - 1) & TARGET_PAGE_MASK));
++                int ssearch_size = single_page ? encode_search(stb, (uint8_t *)sc_ptr + sgen_size) : -1;
++                if (sgen_size >= 0 && ssearch_size >= 0) {
++                    stb->tc.size = sgen_size;
++                    qemu_spin_init(&stb->jmp_lock);
++                    stb->jmp_list_head = (uintptr_t)NULL;
++                    stb->jmp_list_next[0] = (uintptr_t)NULL;
++                    stb->jmp_list_next[1] = (uintptr_t)NULL;
++                    stb->jmp_dest[0] = (uintptr_t)NULL;
++                    stb->jmp_dest[1] = (uintptr_t)NULL;
++                    if (stb->jmp_reset_offset[0] != TB_JMP_OFFSET_INVALID) {
++                        tb_reset_jump(stb, 0);
++                    }
++                    if (stb->jmp_reset_offset[1] != TB_JMP_OFFSET_INVALID) {
++                        tb_reset_jump(stb, 1);
++                    }
++                    idroid_hybrid_tb_commit_and_publish(
++                        stb, (size_t)sgen_size + (size_t)ssearch_size,
++                        s.pc, s.cs_base, s.flags, s.cflags, img_id, img_off);
++                    idroid_hybrid_unlock();
++                    return stb;
++                }
++            }
++            idroid_hybrid_note_private_fallback();
++            idroid_hybrid_unlock();
 +        }
-+        idroid_hybrid_note_private_fallback();
-+        idroid_hybrid_unlock();
 +    }
 +#endif
 +
@@ -383,15 +502,14 @@ index f8dfb79..9fa3b77 100644
      if (max_insns == 0) {
          max_insns = TCG_MAX_INSNS;
 diff --git a/include/exec/idroid-hybrid-jit.h b/include/exec/idroid-hybrid-jit.h
-new file mode 100644
-index 0000000..8fd5bd2
---- /dev/null
-+++ b/include/exec/idroid-hybrid-jit.h
-@@ -0,0 +1,75 @@
+--- /dev/null	2026-12-29 23:57:19.792999979 +0700
++++ b/include/exec/idroid-hybrid-jit.h	2026-12-31 23:27:41.489479937 +0700
+@@ -0,0 +1,85 @@
 +/* SPDX-License-Identifier: GPL-3.0-or-later */
 +#ifndef EXEC_IDROID_HYBRID_JIT_H
 +#define EXEC_IDROID_HYBRID_JIT_H
 +
++#include <pthread.h>
 +#include <stdbool.h>
 +#include <stdint.h>
 +
@@ -408,11 +526,14 @@ index 0000000..8fd5bd2
 +#define IDROID_HYBRID_HTABLE_BITS    20
 +#define IDROID_HYBRID_HTABLE_SIZE    (1U << IDROID_HYBRID_HTABLE_BITS)
 +#define IDROID_HYBRID_HTABLE_MASK    (IDROID_HYBRID_HTABLE_SIZE - 1U)
-+#define IDROID_HYBRID_MAGIC          0x4944524f49445a33ULL /* "IDROIDZ3" */
++#define IDROID_HYBRID_HTABLE_CAP     ((IDROID_HYBRID_HTABLE_SIZE * 3U) / 4U)
++#define IDROID_HYBRID_MAGIC          0x4944524f49445a34ULL /* "IDROIDZ4" */
 +
 +typedef struct IdroidHybridSlot {
 +    uint64_t pc;
 +    uint64_t cs_base;
++    uint64_t image_id;
++    uint64_t image_offset;
 +    uint32_t flags;
 +    uint32_t cflags;
 +    uint64_t tb_off; /* 0 = empty, else offset from IDROID_HYBRID_JIT_BASE */
@@ -420,9 +541,9 @@ index 0000000..8fd5bd2
 +
 +typedef struct IdroidHybridHeader {
 +    uint64_t magic;
-+    uint32_t initialized; /* 0 = uninit, 1 = initializing, 2 = ready */
++    uint32_t initialized; /* 0 = uninit, 2 = ready */
 +    uint32_t pad0;
-+    volatile uint32_t lock;
++    pthread_mutex_t mutex;
 +    uint64_t code_alloc_off;
 +    uint64_t meta_alloc_off;
 +    uint64_t shared_hits;
@@ -435,6 +556,7 @@ index 0000000..8fd5bd2
 +
 +void idroid_hybrid_jit_init(void);
 +bool idroid_hybrid_jit_enabled(void);
++void idroid_hybrid_jit_disable(const char *reason);
 +
 +static inline bool idroid_hybrid_pc_in_range(uint64_t pc, uint32_t cflags)
 +{
@@ -448,24 +570,40 @@ index 0000000..8fd5bd2
 +    return addr >= IDROID_HYBRID_JIT_BASE && addr < IDROID_HYBRID_JIT_END;
 +}
 +
++bool idroid_hybrid_pc_eligible(uint64_t pc, uint32_t cflags,
++                               uint64_t *image_id_out, uint64_t *image_off_out);
++void idroid_hybrid_taint_range(uint64_t start, uint64_t len);
++bool idroid_hybrid_is_tainted(uint64_t pc);
++
 +TranslationBlock *idroid_hybrid_tb_lookup(uint64_t pc, uint64_t cs_base,
 +                                          uint32_t flags, uint32_t cflags,
++                                          uint64_t image_id, uint64_t image_offset,
 +                                          bool count_miss);
 +void idroid_hybrid_lock(void);
 +void idroid_hybrid_unlock(void);
-+TranslationBlock *idroid_hybrid_tb_alloc(void);
++TranslationBlock *idroid_hybrid_tb_peek(void);
 +void *idroid_hybrid_code_ptr(size_t reserve_bytes);
-+void idroid_hybrid_code_commit(size_t used_bytes);
-+void idroid_hybrid_tb_publish(TranslationBlock *tb, uint64_t pc,
-+                              uint64_t cs_base, uint32_t flags,
-+                              uint32_t cflags);
++void idroid_hybrid_tb_commit_and_publish(TranslationBlock *tb, size_t code_and_search_bytes,
++                                         uint64_t pc, uint64_t cs_base,
++                                         uint32_t flags, uint32_t cflags,
++                                         uint64_t image_id, uint64_t image_offset);
 +void idroid_hybrid_note_private_fallback(void);
 +
 +#endif /* EXEC_IDROID_HYBRID_JIT_H */
+diff --git a/include/exec/idroid-shared-tb.h b/include/exec/idroid-shared-tb.h
+--- a/include/exec/idroid-shared-tb.h	2026-12-31 23:42:19.578863926 +0700
++++ b/include/exec/idroid-shared-tb.h	2026-12-31 23:27:48.117123228 +0700
+@@ -17,6 +17,7 @@
+ extern const char *idroid_shared_store_path;
+ void idroid_shared_tb_flush(void);
+ void idroid_map_cache_invalidate(void);
++bool idroid_lookup_file_mapping(uint64_t guest_pc, uint64_t *image_id_out, uint64_t *image_off_out);
+ int idroid_file_lease_dup(int fd);
+ void idroid_file_lease_register(int fd);
+ bool idroid_shared_fd_tracking(void);
 diff --git a/linux-user/elfload.c b/linux-user/elfload.c
-index 0002d5b..45d3de5 100644
---- a/linux-user/elfload.c
-+++ b/linux-user/elfload.c
+--- a/linux-user/elfload.c	2025-12-23 10:44:07.000000000 +0700
++++ b/linux-user/elfload.c	2026-12-31 23:27:48.161127500 +0700
 @@ -18,6 +18,7 @@
  #include "signal-common.h"
  #include "loader.h"
@@ -474,22 +612,25 @@ index 0002d5b..45d3de5 100644
  #include "disas/disas.h"
  #include "qemu/bitops.h"
  #include "qemu/path.h"
-@@ -1099,6 +1100,11 @@ void probe_guest_base(const char *image_name, abi_ulong guest_loaddr,
+@@ -1099,6 +1100,15 @@
          }
      }
  
-+    if (idroid_hybrid_jit_enabled() && !have_guest_base) {
-+        guest_base = IDROID_HYBRID_GUEST_BASE;
-+        have_guest_base = true;
++    if (idroid_hybrid_jit_enabled()) {
++        if (!have_guest_base) {
++            guest_base = IDROID_HYBRID_GUEST_BASE;
++            have_guest_base = true;
++        } else if (guest_base != IDROID_HYBRID_GUEST_BASE) {
++            idroid_hybrid_jit_disable("guest_base mismatch");
++        }
 +    }
 +
      if (have_guest_base) {
          pgb_fixed(image_name, guest_loaddr, guest_hiaddr, align);
      } else {
 diff --git a/linux-user/main.c b/linux-user/main.c
-index a75e653..721ca4f 100644
---- a/linux-user/main.c
-+++ b/linux-user/main.c
+--- a/linux-user/main.c	2026-12-31 23:42:19.573904052 +0700
++++ b/linux-user/main.c	2026-12-31 23:27:48.172128568 +0700
 @@ -19,6 +19,7 @@
  
  #include "qemu/osdep.h"
@@ -498,7 +639,7 @@ index a75e653..721ca4f 100644
  #include "qemu/help-texts.h"
  #include "qemu/units.h"
  #include "qemu/accel.h"
-@@ -981,6 +982,7 @@ int main(int argc, char **argv, char **envp)
+@@ -981,6 +982,7 @@
      task_settid(ts);
  
      fd_trans_init();
@@ -506,3 +647,32 @@ index a75e653..721ca4f 100644
  
      ret = loader_exec(execfd, exec_path, target_argv, target_environ,
                        info, &bprm);
+diff --git a/linux-user/mmap.c b/linux-user/mmap.c
+--- a/linux-user/mmap.c	2026-12-31 23:42:19.531510632 +0700
++++ b/linux-user/mmap.c	2026-12-31 23:29:16.000653272 +0700
+@@ -18,6 +18,7 @@
+  */
+ #include "qemu/osdep.h"
+ #include "exec/idroid-shared-tb.h"
++#include "exec/idroid-hybrid-jit.h"
+ #include <sys/shm.h>
+ #include "trace.h"
+ #include "exec/log.h"
+@@ -207,6 +208,9 @@
+ 
+     mmap_lock();
+     idroid_map_cache_invalidate();
++    if (target_prot & PROT_WRITE) {
++        idroid_hybrid_taint_range(start, len);
++    }
+ 
+     if (host_last - host_start < host_page_size) {
+         /* Single host page contains all guest pages: sum the prot. */
+@@ -1114,6 +1118,7 @@
+ 
+     mmap_lock();
+     idroid_map_cache_invalidate();
++    idroid_hybrid_taint_range(start, len);
+     ret = mmap_reserve_or_unmap(start, len);
+     if (likely(ret == 0)) {
+         page_set_flags(start, start + len - 1, 0, PAGE_VALID);

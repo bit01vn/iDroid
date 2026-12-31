@@ -7,6 +7,26 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## 2026-12-31 — Phase A P0/P1 fixes & Z3 Hybrid Shared JIT RCA (Z3 REJECTED for throughput, kept default-OFF)
+
+- **Branch / Base:** `linux_amd64` (`12123228` -> `ab4d9189`, `d1c05115`, `a055f805`).
+- **Phase A measurement & correctness fixes (committed):**
+  - `ab4d9189` (`kernel/syscall_profile.h`, `kernel/trap.cpp`, `kernel/ipc.cpp`, `kernel/proc.cpp`): Replaced signal-unsafe `dprintf()` in `SIGSYS` handler path with async-signal-safe `SafeBuf` + `write()`; added `CLOCK_THREAD_CPUTIME_ID` alongside `CLOCK_MONOTONIC` (sorting top entries by CPU time); added `reset_after_fork()`, zero-count division guard, and separate MIG overflow counters.
+  - `d1c05115` (`scripts/collect_cgroup_process_cpu.py`, `scripts/test_collect_cgroup_process_cpu.py` — 9/9 pass): Distinguished `unknown` (`None`) from `0` for missing `/proc`/`cgroup` metrics, handled counter resets and duplicate timestamps.
+  - `a055f805` (`docs/plans/LINUX_X86_SYSCALL_IPC_PROFILE.md`): Synced status from stale "Plan only" to implemented.
+  - `tests/host/platform`: 17/17 C++ tests pass; `scripts` unit suite: 434 OK (5 skipped).
+- **Phase B — Z3 Hybrid Shared JIT RCA & Gate Results (`tools/linux_x86/patches/qemu-10.2-hybrid-shared-jit.patch`):**
+  - **Root causes of original `Z3` (`12123228`) `fsck` spin (`0x180600d48`) & isolation failures:**
+    1. `tb_gen_code()` in `Z3` omitted `encode_search()`, leaving the unwind/PC-restore table unpopulated (`cpu_restore_state_from_tb` read zeros/garbage on faults/exceptions).
+    2. `tb_htable_lookup()` bypassed `get_page_addr_code()` / `PROT_EXEC` checks and lacked file-mapping identity (`dev`/`ino`/`offset`), allowing `same_pc_different_mapping` and `non_exec` pages to execute wrong/shared TBs.
+    3. No `mprotect`/`munmap` taint/invalidation, non-robust spinlock in `MAP_SHARED`, and metadata leak on codegen failure.
+  - **Regression suite (`tests/host/linux_x86/test_qemu_hybrid_shared_jit.py`, `translated_hybrid_jit_test.c`):** Confirmed 3/5 RED on `qemu-z3-hybrid`; after SOLID fix (`build/host-kernel-tools/qemu-z3-fixed/qemu-aarch64`), **5/5 GREEN** (`0.363 s`).
+  - **Live Gates on `qemu-z3-fixed` (`--hybrid-shared-jit`):**
+    - Gate 3 (`launchd` + `fsck`) & Gate 4 (First Frame): **PASS** (`first_frame_s = 21.85–22.87 s`, `0` sheds, `trans = 50,000`, `hits = 102,971`, `priv = 34` at `25 s`).
+    - Gate 5 (Home A): **FAIL / TIMEOUT (`>100–120 s` vs `Y` `83.3 s` cold)** even after removing `tb_add_jump()` global lock and hot-path `shared_hits`/`shared_misses` atomic increments (`cpu_usage_s = 896.9 s` in 120s).
+  - **Verdict:** **REJECTED for throughput (kept default-OFF)**. Shared `TranslationBlock` lookup/mapping-validation + cross-process `tb_gen_code` mutex contention + 48 MiB shared hash table L3 thrashing regresses `first_frame_s` (`+2.6 s`) and `Home A` (`>100 s` vs `83.3 s` Y).
+  - **Next:** Pivot to **Phase D** (`F02` live boot with fixed `CLOCK_THREAD_CPUTIME_ID` profiler on `Y`) and **Phase E** (`SpringBoard` main-thread `exec_s` / `helper_lookup_tb_ptr` `29.4%` + `residual` `15–17 s`).
+
 ## Boot60 Track A (`E01`/`Z3` PoC), Track B (`F02` live syscall profile), and C01 collector
 
 - **C01 official collector (`scripts/collect_cgroup_process_cpu.py`, `scripts/test_collect_cgroup_process_cpu.py` — 5/5 tests pass):** Replaced ad-hoc probe with bounded, PID-reuse-safe `/proc` + cgroup collector/summarizer (`--interval-s`, `--max-bytes`, `--duration-s`).
