@@ -96,7 +96,7 @@ class TestAnalyzeBoot60TcgBreakdown(unittest.TestCase):
             _write_phase_fixtures(
                 phase_dir,
                 start_ns=1_000_000_000,
-                frame_1_ns=2_500_000_000,
+                frame_1_ns=2_000_000_000,
                 home_a_ns=4_500_000_000,
                 pid=pid,
             )
@@ -143,14 +143,106 @@ class TestAnalyzeBoot60TcgBreakdown(unittest.TestCase):
             self.assertAlmostEqual(through_a["percentages"]["exec_pct"], 50.0)
             self.assertEqual(through_a["counts"]["exec_entries"], 250)
 
+            self.assertIn("tsc_wall_note", report)
             f_to_a = report["f_to_a"]
+            self.assertEqual(f_to_a["status"], "observed")
             self.assertEqual(f_to_a["start_monotonic_ns"], 2_000_000_000)
             self.assertEqual(f_to_a["end_monotonic_ns"], 4_000_000_000)
+            self.assertEqual(f_to_a["window_ns"], 2_500_000_000)
+            self.assertEqual(f_to_a["covered_ns"], 2_000_000_000)
+            self.assertAlmostEqual(f_to_a["coverage_ratio"], 0.8)
+            self.assertEqual(f_to_a["uncovered_head_ns"], 0)
+            self.assertEqual(f_to_a["uncovered_tail_ns"], 500_000_000)
             self.assertAlmostEqual(f_to_a["total_accounted_s"], 2.0)
             self.assertAlmostEqual(f_to_a["seconds"]["exec_s"], 1.0)
             self.assertAlmostEqual(f_to_a["percentages"]["exec_pct"], 50.0)
             self.assertAlmostEqual(f_to_a["percentages"]["syscall_pct"], 15.0)
             self.assertEqual(f_to_a["counts"]["exec_entries"], 150)
+
+    def test_f_to_a_excludes_snapshot_before_frame_1_and_reports_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            phase_dir = root / "cold"
+            bd_dir = root / "bd"
+            bd_dir.mkdir()
+            pid = 321
+            _write_phase_fixtures(
+                phase_dir,
+                start_ns=1_000_000_000,
+                frame_1_ns=2_500_000_000,
+                home_a_ns=4_500_000_000,
+                pid=pid,
+            )
+            lines = [
+                # Before frame_1 (2.0s < 2.5s): must be excluded from f_to_a
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=2_000_000_000, tsc=2_000_000_000,
+                    exec_entries=50, exec_tsc=500_000_000, lookup_calls=10, lookup_misses=1, lookup_tsc=100_000_000,
+                    translate_count=1, translate_tsc=100_000_000, cap_flush_serial=1, cap_flush_queued=1, flush_tsc=50_000_000,
+                    inv_calls=1, inv_tsc=50_000_000, syscall_count=2, syscall_tsc=100_000_000,
+                ),
+                # Inside window: 3.0s
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=3_000_000_000, tsc=3_000_000_000,
+                    exec_entries=100, exec_tsc=1_000_000_000, lookup_calls=20, lookup_misses=2, lookup_tsc=200_000_000,
+                    translate_count=2, translate_tsc=200_000_000, cap_flush_serial=2, cap_flush_queued=2, flush_tsc=100_000_000,
+                    inv_calls=2, inv_tsc=100_000_000, syscall_count=4, syscall_tsc=200_000_000,
+                ),
+                # Inside window: 4.0s
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=4_000_000_000, tsc=4_000_000_000,
+                    exec_entries=200, exec_tsc=1_500_000_000, lookup_calls=30, lookup_misses=3, lookup_tsc=300_000_000,
+                    translate_count=3, translate_tsc=300_000_000, cap_flush_serial=3, cap_flush_queued=3, flush_tsc=150_000_000,
+                    inv_calls=3, inv_tsc=150_000_000, syscall_count=6, syscall_tsc=300_000_000,
+                ),
+            ]
+            (bd_dir / f"bd.{pid}").write_text("\n".join(lines) + "\n")
+            report = mod.analyze_phase(phase_dir, bd_dir)
+            f_to_a = report["f_to_a"]
+            self.assertEqual(f_to_a["status"], "observed")
+            self.assertEqual(f_to_a["start_monotonic_ns"], 3_000_000_000)
+            self.assertEqual(f_to_a["end_monotonic_ns"], 4_000_000_000)
+            self.assertEqual(f_to_a["window_ns"], 2_000_000_000)
+            self.assertEqual(f_to_a["covered_ns"], 1_000_000_000)
+            self.assertAlmostEqual(f_to_a["coverage_ratio"], 0.5)
+            self.assertEqual(f_to_a["uncovered_head_ns"], 500_000_000)
+            self.assertEqual(f_to_a["uncovered_tail_ns"], 500_000_000)
+            self.assertEqual(f_to_a["counts"]["exec_entries"], 100)
+
+    def test_f_to_a_rejects_negative_delta_or_counter_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            phase_dir = root / "cold"
+            bd_dir = root / "bd"
+            bd_dir.mkdir()
+            pid = 654
+            _write_phase_fixtures(
+                phase_dir,
+                start_ns=1_000_000_000,
+                frame_1_ns=2_000_000_000,
+                home_a_ns=4_500_000_000,
+                pid=pid,
+            )
+            lines = [
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=2_500_000_000, tsc=2_500_000_000,
+                    exec_entries=200, exec_tsc=1_000_000_000, lookup_calls=20, lookup_misses=2, lookup_tsc=200_000_000,
+                    translate_count=2, translate_tsc=200_000_000, cap_flush_serial=2, cap_flush_queued=2, flush_tsc=100_000_000,
+                    inv_calls=2, inv_tsc=100_000_000, syscall_count=4, syscall_tsc=200_000_000,
+                ),
+                # Counter reset: exec_entries drops from 200 to 50
+                _format_bd_line(
+                    pid=pid, tid=pid, monotonic_ns=4_000_000_000, tsc=4_000_000_000,
+                    exec_entries=50, exec_tsc=1_500_000_000, lookup_calls=30, lookup_misses=3, lookup_tsc=300_000_000,
+                    translate_count=3, translate_tsc=300_000_000, cap_flush_serial=3, cap_flush_queued=3, flush_tsc=150_000_000,
+                    inv_calls=3, inv_tsc=150_000_000, syscall_count=6, syscall_tsc=300_000_000,
+                ),
+            ]
+            (bd_dir / f"bd.{pid}").write_text("\n".join(lines) + "\n")
+            report = mod.analyze_phase(phase_dir, bd_dir)
+            f_to_a = report["f_to_a"]
+            self.assertEqual(f_to_a["status"], "invalid")
+            self.assertEqual(f_to_a["error"], "negative_delta:exec_entries")
 
     def test_missing_breakdown_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

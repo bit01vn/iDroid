@@ -9,6 +9,7 @@ import unittest
 
 from analyze_boot60_critical_path import (
     analyze_run,
+    compute_cpu_attribution,
     extract_cgroup_window,
     parse_psi_totals,
 )
@@ -254,6 +255,114 @@ class CriticalPathTests(unittest.TestCase):
             self.assertEqual(report["warm"]["status"], "incomplete")
             self.assertIsNone(report["cold_minus_warm"]["f_to_a_ns"])
             self.assertIsNone(report["cold_minus_warm"]["shed_lines"])
+
+    def test_cpu_attribution_per_process_threads_and_unattributed(self) -> None:
+        s1 = _make_sample(
+            1_100,
+            usage_usec=1_000_000,
+            throttled_usec=0,
+            pgmajfault=0,
+            mem_bytes=1000,
+            swap_bytes=0,
+            some_total=0,
+            full_total=0,
+        )
+        s1["processes"]["SpringBoard"]["threads"].append(
+            {"tid": 101, "thread_starttime": 11, "baseline": True}
+        )
+        s1["processes"]["backboardd"] = {
+            "status": "observed",
+            "pid": 200,
+            "starttime": 8,
+            "threads": [{"tid": 200, "thread_starttime": 12, "baseline": True}],
+        }
+
+        s2 = _make_sample(
+            1_900,
+            usage_usec=3_500_000,
+            throttled_usec=0,
+            pgmajfault=0,
+            mem_bytes=1000,
+            swap_bytes=0,
+            some_total=0,
+            full_total=0,
+            runtime_delta=500_000_000,
+            wait_delta=0,
+        )
+        s2["processes"]["SpringBoard"]["threads"].append(
+            {
+                "tid": 101,
+                "thread_starttime": 11,
+                "baseline": False,
+                "sched_runtime_ns_delta": 250_000_000,
+            }
+        )
+        s2["processes"]["backboardd"] = {
+            "status": "observed",
+            "pid": 200,
+            "starttime": 8,
+            "threads": [
+                {
+                    "tid": 200,
+                    "thread_starttime": 12,
+                    "baseline": False,
+                    "sched_runtime_ns_delta": 750_000_000,
+                }
+            ],
+        }
+
+        attr = compute_cpu_attribution([s1, s2], 1_000, 2_000)
+        self.assertIsNotNone(attr)
+        self.assertEqual(attr["window_ns"], 1_000)
+        self.assertEqual(attr["covered_ns"], 800)
+        self.assertEqual(attr["uncovered_head_ns"], 100)
+        self.assertEqual(attr["uncovered_tail_ns"], 100)
+        self.assertEqual(attr["cgroup_usage_s"], 2.5)
+        self.assertEqual(attr["tracked_processes"]["SpringBoard"]["main_thread_cpu_s"], 0.5)
+        self.assertEqual(attr["tracked_processes"]["SpringBoard"]["worker_threads_cpu_s"], 0.25)
+        self.assertEqual(attr["tracked_processes"]["backboardd"]["cpu_s"], 0.75)
+        self.assertEqual(attr["tracked_process_cpu_s_sum"], 1.5)
+        self.assertEqual(attr["unattributed_cgroup_cpu_s"], 1.0)
+
+    def test_cpu_attribution_exited_and_restarted_process(self) -> None:
+        s1 = _make_sample(
+            1_000,
+            usage_usec=100_000,
+            throttled_usec=0,
+            pgmajfault=0,
+            mem_bytes=1000,
+            swap_bytes=0,
+            some_total=0,
+            full_total=0,
+        )
+        s1["processes"]["asd"] = {
+            "status": "observed",
+            "pid": 300,
+            "starttime": 20,
+            "threads": [{"tid": 300, "thread_starttime": 21, "baseline": True}],
+        }
+        s2 = _make_sample(
+            2_000,
+            usage_usec=600_000,
+            throttled_usec=0,
+            pgmajfault=0,
+            mem_bytes=1000,
+            swap_bytes=0,
+            some_total=0,
+            full_total=0,
+            runtime_delta=100_000_000,
+            wait_delta=0,
+        )
+        s2["processes"]["SpringBoard"]["pid"] = 101
+        s2["processes"]["SpringBoard"]["starttime"] = 99
+        s2["processes"]["asd"] = {"status": "missing"}
+
+        attr = compute_cpu_attribution([s1, s2], 1_000, 2_000)
+        self.assertIsNotNone(attr)
+        self.assertTrue(attr["tracked_processes"]["SpringBoard"]["restarted_mid_window"])
+        self.assertEqual(attr["tracked_processes"]["SpringBoard"]["cpu_s"], 0.0)
+        self.assertTrue(attr["tracked_processes"]["asd"]["exited_mid_window"])
+        self.assertEqual(attr["unattributed_cgroup_cpu_s"], 0.5)
 
 
 if __name__ == "__main__":

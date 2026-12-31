@@ -110,6 +110,189 @@ def extract_cgroup_window(samples: list[dict], start_ns: int, end_ns: int) -> di
     }
 
 
+def _number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _extract_host_services_cpu(
+    metrics_path: Path, start_ns: int, end_ns: int
+) -> dict | None:
+    """Summarize host-service cpu_seconds from metrics.jsonl overlapping [start_ns, end_ns]."""
+    if not metrics_path.is_file():
+        return None
+    samples = load_samples(metrics_path)
+    overlapping = [
+        s for s in samples
+        if integer(s.get("sample_start_monotonic_ns"))
+        and integer(s.get("sample_end_monotonic_ns"))
+        and s["sample_end_monotonic_ns"] >= start_ns
+        and s["sample_start_monotonic_ns"] <= end_ns
+    ]
+    if not overlapping:
+        return {
+            "status": "unknown",
+            "reason": "no metrics.jsonl samples overlapping window",
+            "sample_count": 0,
+        }
+    first_start = overlapping[0]["sample_start_monotonic_ns"]
+    last_end = overlapping[-1]["sample_end_monotonic_ns"]
+    services: dict[str, dict] = {}
+    for s in overlapping:
+        procs = s.get("processes")
+        if not isinstance(procs, dict):
+            continue
+        for name, info in procs.items():
+            if not isinstance(info, dict):
+                continue
+            entry = services.setdefault(
+                name,
+                {"cpu_seconds": 0.0, "observed_samples": 0, "unknown_samples": 0},
+            )
+            cpu_s = info.get("cpu_seconds")
+            if _number(cpu_s):
+                entry["cpu_seconds"] += float(cpu_s)
+                entry["observed_samples"] += 1
+            else:
+                entry["unknown_samples"] += 1
+    for entry in services.values():
+        entry["cpu_seconds"] = round(entry["cpu_seconds"], 6)
+    return {
+        "status": "observed",
+        "sample_count": len(overlapping),
+        "first_sample_start_ns": first_start,
+        "last_sample_end_ns": last_end,
+        "boundaries_differ_from_window": (first_start != start_ns or last_end != end_ns),
+        "services": services,
+    }
+
+
+def compute_cpu_attribution(
+    samples: list[dict],
+    start_ns: int,
+    end_ns: int,
+    *,
+    metrics_path: Path | None = None,
+) -> dict | None:
+    """Compute cgroup CPU delta and per-process/thread runtime attribution in [start_ns, end_ns]."""
+    in_window = [
+        s for s in samples
+        if integer(s.get("monotonic_ns")) and start_ns <= s["monotonic_ns"] <= end_ns
+    ]
+    if not in_window:
+        return None
+    first_ns = in_window[0]["monotonic_ns"]
+    last_ns = in_window[-1]["monotonic_ns"]
+    cgroup = extract_cgroup_window(in_window, first_ns, last_ns)
+    usage_usec = nested(cgroup, "cpu_stat", "usage_usec")
+    cgroup_usage_s = (usage_usec / 1e6) if integer(usage_usec) else None
+
+    proc_acc: dict[str, dict] = {}
+    for prev_s, curr_s in zip(in_window, in_window[1:]):
+        prev_procs = prev_s.get("processes") if isinstance(prev_s.get("processes"), dict) else {}
+        curr_procs = curr_s.get("processes") if isinstance(curr_s.get("processes"), dict) else {}
+        for name in set(prev_procs) | set(curr_procs):
+            prev_p = prev_procs.get(name) if isinstance(prev_procs.get(name), dict) else {}
+            curr_p = curr_procs.get(name) if isinstance(curr_procs.get(name), dict) else {}
+            acc = proc_acc.setdefault(
+                name,
+                {
+                    "main_thread_runtime_ns": 0,
+                    "worker_threads_runtime_ns": 0,
+                    "interval_count": 0,
+                    "identities": set(),
+                    "exited_mid_window": False,
+                    "restarted_mid_window": False,
+                    "thread_exited_or_restarted": False,
+                },
+            )
+            prev_obs = prev_p.get("status") == "observed" and integer(prev_p.get("pid")) and integer(prev_p.get("starttime"))
+            curr_obs = curr_p.get("status") == "observed" and integer(curr_p.get("pid")) and integer(curr_p.get("starttime"))
+            if curr_obs:
+                acc["identities"].add((curr_p["pid"], curr_p["starttime"]))
+            if prev_obs and not curr_obs:
+                acc["exited_mid_window"] = True
+            if prev_obs and curr_obs and (prev_p["pid"], prev_p["starttime"]) != (curr_p["pid"], curr_p["starttime"]):
+                acc["restarted_mid_window"] = True
+                continue
+            if not (prev_obs and curr_obs):
+                continue
+
+            prev_threads = {
+                (t.get("tid"), t.get("thread_starttime")): t
+                for t in (prev_p.get("threads") or [])
+                if isinstance(t, dict) and integer(t.get("tid")) and integer(t.get("thread_starttime"))
+            }
+            curr_threads = {
+                (t.get("tid"), t.get("thread_starttime")): t
+                for t in (curr_p.get("threads") or [])
+                if isinstance(t, dict) and integer(t.get("tid")) and integer(t.get("thread_starttime"))
+            }
+            if set(prev_threads) - set(curr_threads):
+                acc["thread_exited_or_restarted"] = True
+
+            pid = curr_p["pid"]
+            matched_any = False
+            for key, curr_t in curr_threads.items():
+                if key not in prev_threads:
+                    continue
+                runtime = curr_t.get("sched_runtime_ns_delta")
+                if curr_t.get("baseline") is False and integer(runtime):
+                    matched_any = True
+                    if key[0] == pid:
+                        acc["main_thread_runtime_ns"] += runtime
+                    else:
+                        acc["worker_threads_runtime_ns"] += runtime
+            if matched_any:
+                acc["interval_count"] += 1
+
+    tracked_processes: dict[str, dict] = {}
+    tracked_sum_s = 0.0
+    for name, acc in sorted(proc_acc.items()):
+        total_ns = acc["main_thread_runtime_ns"] + acc["worker_threads_runtime_ns"]
+        total_s = total_ns / 1e9
+        tracked_sum_s += total_s
+        tracked_processes[name] = {
+            "main_thread_runtime_ns": acc["main_thread_runtime_ns"],
+            "worker_threads_runtime_ns": acc["worker_threads_runtime_ns"],
+            "total_runtime_ns": total_ns,
+            "main_thread_cpu_s": round(acc["main_thread_runtime_ns"] / 1e9, 6),
+            "worker_threads_cpu_s": round(acc["worker_threads_runtime_ns"] / 1e9, 6),
+            "cpu_s": round(total_s, 6),
+            "interval_count": acc["interval_count"],
+            "pid_starttime_count": len(acc["identities"]),
+            "exited_mid_window": acc["exited_mid_window"],
+            "restarted_mid_window": acc["restarted_mid_window"],
+            "thread_exited_or_restarted": acc["thread_exited_or_restarted"],
+        }
+
+    unattributed_s = (
+        round(cgroup_usage_s - tracked_sum_s, 6)
+        if cgroup_usage_s is not None
+        else None
+    )
+    return {
+        "window_ns": end_ns - start_ns,
+        "covered_ns": last_ns - first_ns,
+        "uncovered_head_ns": first_ns - start_ns,
+        "uncovered_tail_ns": end_ns - last_ns,
+        "first_monotonic_ns": first_ns,
+        "last_monotonic_ns": last_ns,
+        "sample_count": len(in_window),
+        "cgroup_cpu_stat": cgroup["cpu_stat"] if cgroup else None,
+        "cgroup_usage_s": round(cgroup_usage_s, 6) if cgroup_usage_s is not None else None,
+        "tracked_processes": tracked_processes,
+        "tracked_process_cpu_s_sum": round(tracked_sum_s, 6),
+        "unattributed_cgroup_cpu_s": unattributed_s,
+        "unattributed_note": (
+            "unattributed guest/host processes + exited processes; "
+            "not assumed to be all background daemons or directly blocking SpringBoard"
+        ),
+        "host_services_cpu": _extract_host_services_cpu(metrics_path, start_ns, end_ns)
+        if metrics_path is not None
+        else None,
+    }
+
+
 def analyze_phase(run_dir: Path, phase: str) -> dict:
     """Analyze a single boot60 phase (cold or warm)."""
     phase_dir = run_dir / phase
@@ -136,6 +319,7 @@ def analyze_phase(run_dir: Path, phase: str) -> dict:
     _, win_rows = windows(run_dir, phase)
     samples = load_samples(phase_dir / "metrics.boot90-profile.jsonl")
 
+    metrics_path = phase_dir / "metrics.jsonl"
     return {
         "status": "observed",
         "t0_to_f_ns": frame_1 - t0,
@@ -145,6 +329,12 @@ def analyze_phase(run_dir: Path, phase: str) -> dict:
         "windows_5s": win_rows,
         "cgroup_t0_to_f": extract_cgroup_window(samples, t0, frame_1),
         "cgroup_f_to_a": extract_cgroup_window(samples, frame_1, home_a),
+        "cpu_attribution_t0_to_f": compute_cpu_attribution(
+            samples, t0, frame_1, metrics_path=metrics_path
+        ),
+        "cpu_attribution_f_to_a": compute_cpu_attribution(
+            samples, frame_1, home_a, metrics_path=metrics_path
+        ),
         "shed_lines": shed_lines,
         "asd_abort_lines": asd_abort_lines,
     }

@@ -42,14 +42,13 @@ Các số sau chỉ là **luồng chính** SpringBoard trong những khoảng m�
 
 D01 bật chẩn đoán TCG riêng. File SpringBoard mỗi pha có 512 batch được ghi trước A, tương ứng 524.288 translation; tổng elapsed của batch cold 4,003 s, warm 3,881 s. Đây là record có giới hạn, không đầy đủ và elapsed của các luồng có thể chồng lấn, không phải wall time. Không có record capacity flush trong hai file đã chạm 512 record không chứng minh không có flush; chưa xác lập provenance source chính xác của binary. PID được nối với danh tính process lấy mẫu, không chứng minh liên tục toàn bộ vòng đời.
 
-D03 chạy trên binary chẩn đoán riêng (`qemu-tcg-diag-build`, `perf_event_paranoid=4`) để tách CPU luồng chính SpringBoard trong F→A (đo bằng TSC wall-clock theo từng đoạn):
-- Cold (`F→A = 64,12 s`, `runtime = 38,96 s`, `runqueue = 7,94 s`, `residual = 16,13 s`): `exec_s` (mã guest đã dịch + helper + preempt trong vòng lặp) `28,311 s`, `translate_s` `8,662 s` (`1.238.496` TB), `syscall_s` `27,213 s` (`229.313` syscall, gồm `~16,13 s` chờ bị chặn), `lookup_s` `0,149 s`, `flush_s` `0,156 s` (`0` serial / `2` queued capacity flush), `inv_s` `0,006 s`.
-- Warm (`F→A = 55,19 s`, `runtime = 34,56 s`, `runqueue = 4,61 s`, `residual = 14,85 s`): `exec_s` `23,946 s`, `translate_s` `7,566 s` (`1.249.845` TB), `syscall_s` `24,402 s` (`226.830` syscall), `lookup_s` `0,132 s`, `flush_s` `0,126 s` (`0` serial / `2` queued), `inv_s` `0,006 s`.
-- Kết luận: lookup, capacity flush và invalidation cộng lại `<0,32 s`, không phải nút nghẽn; tăng `--tb-mib` trên 384 không có dư địa đáng kể.
+D03 chạy trên binary chẩn đoán riêng (`qemu-tcg-diag-build`, `perf_event_paranoid=4`) để tách CPU luồng chính SpringBoard trong `[F, A]` (chỉ tính snapshot nằm trong cửa sổ, TSC wall-clock):
+- Cold (phủ `96,39%`, `52,863 s` TSC wall): `exec_s` `28,280 s` (`53,50%`), `translate_s` `8,649 s` (`16,36%`), `syscall_s` `15,622 s` (`29,55%`, gồm chờ bị chặn), `lookup_s` `0,149 s`, `flush_s` `0,156 s` (`0` serial / `2` queued), `inv_s` `0,006 s`.
+- Warm (phủ `95,66%`, `45,360 s` TSC wall): `exec_s` `23,914 s` (`52,72%`), `translate_s` `7,552 s` (`16,65%`), `syscall_s` `13,628 s` (`30,04%`), `lookup_s` `0,132 s`, `flush_s` `0,126 s` (`0` serial / `2` queued), `inv_s` `0,006 s`.
+- Kết luận: lookup, capacity flush và invalidation trực tiếp `<0,32 s` (chưa đo chi phí dịch lại gián tiếp nếu tăng/giảm flush).
 
-D04 (sampler `CLOCK_THREAD_CPUTIME_ID` 200 Hz trên `SpringBoard` luồng chính trong `F→A` cold, `8.047` mẫu, `4,86%` `other` chưa phân loại):
-- `jit` (mã guest đã dịch): `32,51%`
-- Nhóm tra cứu nhánh gián tiếp (`GOTO_PTR` → `helper_lookup_tb_ptr`): `helper_lookup_tb_ptr` `16,73%`, `interval_tree_iter_first` `5,65%`, `qht_lookup_custom` `4,74%`, `tb_htable_lookup` `0,92%`, `arm_get_tb_cpu_state` `0,73%`, `curr_cflags` `0,64%` (tổng `29,41%` ~11,5 s CPU).
+D04 (sampler `CLOCK_THREAD_CPUTIME_ID` 200 Hz trên `SpringBoard` luồng chính trong `[F, A]` cold, phủ `96,10%`, `8.034` mẫu, `0` overflow, `4,87%` `other` chưa phân loại):
+- `jit`: `32,51%` (`2.612`); `qemu`: `62,62%` (`5.031`). Bảng `top_functions` thuộc `cumulative_through_a` (`8.165` mẫu, `qemu = 5.111`, chỉ `3.416` mẫu nằm trong top-32 và `1.695` mẫu bị cắt do giới hạn top-32, gom nhóm 64 byte): `helper_lookup_tb_ptr` `16,73%`, `interval_tree_iter_first` `5,65%`, `qht_lookup_custom` `4,74%`, `tb_htable_lookup` `0,92%`, `arm_get_tb_cpu_state` `0,73%`, `curr_cflags` `0,64%` (`interval_tree_iter_first` và `qht_lookup_custom` là hàm dùng chung, chưa quy toàn bộ cho nhánh gián tiếp).
 - `Z1` (`CPUJumpCache` 2-way, `Z1_01` tắt profile): Cold `20,942 / 86,578 / 94,515 / 94,738 s`, Warm `19,339 / 74,737 / 78,322 / 79,100 s` — không cải thiện so với Y, loại bỏ theo S07.
 
 Mốc spawn thực của SpringBoard/backboardd và GPU submit đầu chưa xác định khi không có timestamp nguồn; thời điểm process được sampler thấy không phải thời điểm spawn. Không quy phần dư cho futex hay một dịch vụ cụ thể.

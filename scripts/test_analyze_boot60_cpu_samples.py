@@ -177,12 +177,12 @@ class TestAnalyzeBoot60CpuSamples(unittest.TestCase):
             _write_phase_metadata(phase_dir, start_ns=1000, frame_1_ns=2000, home_a_ns=5000, springboard_pid=42)
 
             smp_content = "\n".join([
-                "smp_summary pid=42 tid=42 monotonic_ns=1900 total=100 jit=60 qemu=30 other=10 overflow=0 elf_bias=0x0",
-                "smp_pc pid=42 tid=42 monotonic_ns=1900 off=0x1000 count=30",
+                "smp_summary pid=42 tid=42 monotonic_ns=2100 total=100 jit=60 qemu=30 other=10 overflow=0 elf_bias=0x0",
+                "smp_pc pid=42 tid=42 monotonic_ns=2100 off=0x1000 count=30",
                 "smp_summary pid=42 tid=99 monotonic_ns=4500 total=999 jit=999 qemu=0 other=0 overflow=0 elf_bias=0x0",
                 "smp_summary pid=42 tid=42 monotonic_ns=4800 total=300 jit=160 qemu=110 other=30 overflow=2 elf_bias=0x0",
                 "smp_pc pid=42 tid=42 monotonic_ns=4800 off=0x1020 count=80",
-                "smp_pc pid=42 tid=42 monotonic_ns=4800 off=0x2010 count=30",
+                "smp_pc pid=42 tid=42 monotonic_ns=4800 off=0x2010 count=20",
             ]) + "\n"
             (bd_dir / "smp.42").write_text(smp_content)
 
@@ -192,17 +192,51 @@ class TestAnalyzeBoot60CpuSamples(unittest.TestCase):
 
             self.assertEqual(report["status"], "observed")
             self.assertEqual(report["snapshot_count"], 2)
-            self.assertEqual(report["through_a"]["total"], 300)
+            self.assertEqual(report["pc_table_scope"], "cumulative_through_a")
+            self.assertEqual(len(report["caveats"]), 4)
+            self.assertEqual(report["cumulative_through_a"]["total"], 300)
+            self.assertEqual(report["cumulative_through_a"]["pc_table_accounted_samples"], 100)
+            self.assertEqual(report["cumulative_through_a"]["pc_table_truncated_samples"], 10)
+            self.assertEqual(report["f_to_a"]["status"], "observed")
+            self.assertEqual(report["f_to_a"]["start_monotonic_ns"], 2100)
+            self.assertEqual(report["f_to_a"]["end_monotonic_ns"], 4800)
+            self.assertEqual(report["f_to_a"]["uncovered_head_ns"], 100)
+            self.assertEqual(report["f_to_a"]["uncovered_tail_ns"], 200)
             self.assertEqual(report["f_to_a"]["total"], 200)
             self.assertAlmostEqual(report["f_to_a"]["jit_pct"], 50.0)
             self.assertAlmostEqual(report["f_to_a"]["qemu_pct"], 40.0)
             self.assertEqual(report["categories"]["helpers"]["count"], 80)
-            self.assertEqual(report["categories"]["tcg_codegen"]["count"], 30)
+            self.assertEqual(report["categories"]["tcg_codegen"]["count"], 20)
             self.assertEqual(report["top_functions"][0]["symbol"], "helper_foo")
 
             summaries, pcs_by_ns = load_smp_data(bd_dir / "smp.42", tid=42)
             self.assertEqual(len(summaries), 2)
             self.assertEqual(len(pcs_by_ns[4800]), 2)
+
+    def test_f_to_a_excludes_snapshot_before_frame_1_and_rejects_negative_delta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            phase_dir = root / "cold"
+            bd_dir = root / "bd"
+            bd_dir.mkdir()
+            _write_phase_metadata(phase_dir, start_ns=1000, frame_1_ns=2000, home_a_ns=5000, springboard_pid=42)
+
+            smp_content = "\n".join([
+                # Before frame_1 (1900 < 2000): must be excluded from f_to_a
+                "smp_summary pid=42 tid=42 monotonic_ns=1900 total=50 jit=30 qemu=15 other=5 overflow=0 elf_bias=0x0",
+                "smp_summary pid=42 tid=42 monotonic_ns=2500 total=200 jit=120 qemu=60 other=20 overflow=0 elf_bias=0x0",
+                # Negative delta: total drops from 200 to 150
+                "smp_summary pid=42 tid=42 monotonic_ns=4500 total=150 jit=90 qemu=45 other=15 overflow=0 elf_bias=0x0",
+            ]) + "\n"
+            (bd_dir / "smp.42").write_text(smp_content)
+
+            report = analyze_phase(phase_dir, bd_dir)
+            self.assertEqual(report["f_to_a"]["status"], "invalid")
+            self.assertEqual(report["f_to_a"]["error"], "negative_delta:total")
+            self.assertEqual(report["f_to_a"]["start_monotonic_ns"], 2500)
+            self.assertEqual(report["f_to_a"]["end_monotonic_ns"], 4500)
+            self.assertEqual(report["f_to_a"]["uncovered_head_ns"], 500)
+            self.assertEqual(report["f_to_a"]["uncovered_tail_ns"], 500)
 
 
 if __name__ == "__main__":

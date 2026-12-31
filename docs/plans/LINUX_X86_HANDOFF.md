@@ -7,6 +7,17 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 P0 measurement corrections (D03, D04, D05, S04)
+
+- **D03 windowing fix (`scripts/analyze_boot60_tcg_breakdown.py`, 6/6 unit tests pass):** Fixed `f_to_a` to select only snapshots strictly inside `[frame_1_encode_ns, home_a_published_ns]` (previous `<= F` selection started 11.084 s early in cold and 9.599 s early in warm), added `window_coverage` (`uncovered_head_ns`, `uncovered_tail_ns`), PID/TID & negative-delta/reset guards, and explicit `tsc_wall_note`. Replayed `D03`:
+  - **Cold (`96.39%` covered, `52.863 s` TSC wall):** `exec_s` `28.280 s` (`53.50%`), `translate_s` `8.649 s` (`16.36%`), `syscall_s` `15.622 s` (`29.55%`, down from `27.213 s`), `lookup_s` `0.149 s`, `flush_s` `0.156 s`, `inv_s` `0.006 s`.
+  - **Warm (`95.66%` covered, `45.360 s` TSC wall):** `exec_s` `23.914 s` (`52.72%`), `translate_s` `7.552 s` (`16.65%`), `syscall_s` `13.628 s` (`30.04%`, down from `24.402 s`), `lookup_s` `0.132 s`, `flush_s` `0.126 s`, `inv_s` `0.006 s`.
+- **D04 sampler report fix (`scripts/analyze_boot60_cpu_samples.py`, 6/6 unit tests pass):** Separated `cumulative_through_a` (`total = 8,165`, `qemu = 5,111`, `pc_table_accounted_samples = 3,416`, `pc_table_truncated_samples = 1,695` due to top-32 truncation) from strict `[F, A]` `f_to_a` summary delta (`96.10%` covered, `total = 8,034`: `jit = 2,612` `32.51%`, `qemu = 5,031` `62.62%`, `other = 391` `4.87%`, `overflow = 0`). Added explicit caveats for 64-byte bucketization, top-32 truncation, timer bias, and shared QEMU functions (`interval_tree_iter_first`, `qht_lookup_custom` cannot be attributed exclusively to indirect branches without call-stack evidence).
+- **S04 cgroup CPU attribution fix (`scripts/analyze_boot60_critical_path.py`, 6/6 unit tests pass):** Verified raw `P03` cold `F→A` `cgroup.cpu_stat.usage_usec` delta (`209684871 → 1092273066` = **`882.588 s`**, not `~730 s`). Replayed `P03` `F→A`:
+  - **Cold:** `cgroup_usage_s = 882.588 s`, `tracked_process_cpu_s_sum = 91.789 s` (`SpringBoard = 80.517 s` [main `37.883 s`, workers `42.634 s`], `backboardd = 7.351 s`, `gpu-host = 3.346 s`, `asd = 0.575 s` [exited]), `unattributed_cgroup_cpu_s = 790.799 s`.
+  - **Warm:** `cgroup_usage_s = 655.708 s`, `tracked_process_cpu_s_sum = 89.031 s` (`SpringBoard = 72.609 s`, `backboardd = 12.594 s`, `gpu-host = 3.828 s`, `asd = 0.0 s` [exited]), `unattributed_cgroup_cpu_s = 566.677 s`.
+- **D05 5 s reboot RCA:** Both D05 runs died deterministically on the first `launchd` child (`pid 90`/`92`) after 10 `translation_batch`es (~60 ms translation CPU) while holding a shared-arena lock (`EOWNERDEAD` -> `launchd` `reboot(0xc00)` `status 0x5200`), with no `.smp.*` written. Diagnostic `SIGRTMAX` timer delivery (`qemu-10.2-tcg-cpu-sample.patch`) remains strictly opt-in/diagnostic-only and is never included in `Y` or optimization candidates.
+
 ## Boot60 S03 200 Hz CPU RIP sampling (`D04`) & Z1 2-way JumpCache rejection
 
 - **S03 200 Hz `CLOCK_THREAD_CPUTIME_ID` RIP sampler (`tools/linux_x86/patches/qemu-10.2-tcg-cpu-sample.patch`, `scripts/analyze_boot60_cpu_samples.py`, 5/5 unit tests pass):**

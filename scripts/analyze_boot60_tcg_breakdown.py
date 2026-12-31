@@ -68,14 +68,14 @@ def parse_breakdown_line(line: str) -> dict[str, int] | None:
     return record
 
 
-def load_breakdown_snapshots(path: Path, tid: int) -> list[dict[str, int]]:
-    """Load and sort bd.<pid> snapshots matching tid by monotonic_ns."""
+def load_breakdown_snapshots(path: Path, tid: int, pid: int | None = None) -> list[dict[str, int]]:
+    """Load and sort bd.<pid> snapshots matching tid (and optional pid) by monotonic_ns."""
     try:
         with path.open(encoding="utf-8") as source:
             records = []
             for line in source:
                 parsed = parse_breakdown_line(line)
-                if parsed is not None and parsed["tid"] == tid:
+                if parsed is not None and parsed["tid"] == tid and (pid is None or parsed["pid"] == pid):
                     records.append(parsed)
     except (OSError, UnicodeError):
         return []
@@ -111,13 +111,59 @@ def select_through_a(snapshots: list[dict[str, int]], home_a_ns: int) -> dict[st
     return candidates[-1] if candidates else None
 
 
-def select_frame_1(snapshots: list[dict[str, int]], frame_1_ns: int) -> dict[str, int] | None:
-    """Return the closest snapshot <= frame_1_ns, or the earliest snapshot after it."""
-    before = [s for s in snapshots if s["monotonic_ns"] <= frame_1_ns]
-    if before:
-        return before[-1]
-    after = [s for s in snapshots if s["monotonic_ns"] > frame_1_ns]
-    return after[0] if after else None
+def select_f_to_a_window(
+    snapshots: list[dict[str, int]],
+    frame_1_ns: int,
+    home_a_ns: int,
+) -> tuple[dict[str, int], dict[str, int]] | None:
+    """Return (start_snap, end_snap) strictly inside [frame_1_ns, home_a_ns] with start < end."""
+    inside = [
+        s for s in snapshots
+        if frame_1_ns <= s["monotonic_ns"] <= home_a_ns
+    ]
+    if len(inside) < 2:
+        return None
+    start_snap, end_snap = inside[0], inside[-1]
+    if start_snap["monotonic_ns"] >= end_snap["monotonic_ns"]:
+        return None
+    return start_snap, end_snap
+
+
+def window_coverage(
+    start_ns: int,
+    end_ns: int,
+    frame_1_ns: int,
+    home_a_ns: int,
+) -> dict[str, int | float | None]:
+    """Compute explicit window coverage without extrapolating missing edges."""
+    window_ns = home_a_ns - frame_1_ns
+    covered_ns = end_ns - start_ns
+    coverage_ratio = (covered_ns / window_ns) if window_ns > 0 else None
+    return {
+        "window_ns": window_ns,
+        "covered_ns": covered_ns,
+        "coverage_ratio": coverage_ratio,
+        "uncovered_head_ns": start_ns - frame_1_ns,
+        "uncovered_tail_ns": home_a_ns - end_ns,
+    }
+
+
+def validate_monotonic_delta(
+    end_snap: dict[str, int],
+    start_snap: dict[str, int],
+) -> str | None:
+    """Return an error reason if PID/TID mismatch or any counter decreased."""
+    if end_snap["pid"] != start_snap["pid"] or end_snap["tid"] != start_snap["tid"]:
+        return "pid_tid_mismatch"
+    if end_snap["monotonic_ns"] <= start_snap["monotonic_ns"]:
+        return "non_increasing_monotonic_ns"
+    if end_snap["tsc"] < start_snap["tsc"]:
+        return "tsc_reset_or_negative_delta"
+    keys = [*(key for _, key in TSC_BUCKETS), *COUNT_KEYS]
+    for key in keys:
+        if end_snap[key] < start_snap[key]:
+            return f"negative_delta:{key}"
+    return None
 
 
 def snapshot_delta(end_snap: dict[str, int], start_snap: dict[str, int] | None) -> dict[str, int]:
@@ -177,7 +223,7 @@ def analyze_phase(phase_dir: Path, breakdown_dir: Path) -> dict[str, object]:
             "timeline": markers,
         }
 
-    snapshots = load_breakdown_snapshots(bd_path, tid=pid)
+    snapshots = load_breakdown_snapshots(bd_path, tid=pid, pid=pid)
     if not snapshots:
         return {
             "status": "no_snapshots",
@@ -189,7 +235,11 @@ def analyze_phase(phase_dir: Path, breakdown_dir: Path) -> dict[str, object]:
 
     tsc_hz = derive_tsc_hz(snapshots)
     through_a_snap = select_through_a(snapshots, markers["home_a_published_ns"])
-    frame_1_snap = select_frame_1(snapshots, markers["frame_1_encode_ns"])
+    f_to_a_pair = select_f_to_a_window(
+        snapshots,
+        markers["frame_1_encode_ns"],
+        markers["home_a_published_ns"],
+    )
 
     through_a = None
     if through_a_snap is not None:
@@ -198,13 +248,32 @@ def analyze_phase(phase_dir: Path, breakdown_dir: Path) -> dict[str, object]:
             **summarize_window(snapshot_delta(through_a_snap, None), tsc_hz),
         }
 
-    f_to_a = None
-    if through_a_snap is not None and frame_1_snap is not None:
-        f_to_a = {
-            "start_monotonic_ns": frame_1_snap["monotonic_ns"],
-            "end_monotonic_ns": through_a_snap["monotonic_ns"],
-            **summarize_window(snapshot_delta(through_a_snap, frame_1_snap), tsc_hz),
-        }
+    f_to_a: dict[str, object] | None = None
+    if f_to_a_pair is not None:
+        start_snap, end_snap = f_to_a_pair
+        coverage = window_coverage(
+            start_snap["monotonic_ns"],
+            end_snap["monotonic_ns"],
+            markers["frame_1_encode_ns"],
+            markers["home_a_published_ns"],
+        )
+        error = validate_monotonic_delta(end_snap, start_snap)
+        if error is not None:
+            f_to_a = {
+                "status": "invalid",
+                "error": error,
+                "start_monotonic_ns": start_snap["monotonic_ns"],
+                "end_monotonic_ns": end_snap["monotonic_ns"],
+                **coverage,
+            }
+        else:
+            f_to_a = {
+                "status": "observed",
+                "start_monotonic_ns": start_snap["monotonic_ns"],
+                "end_monotonic_ns": end_snap["monotonic_ns"],
+                **coverage,
+                **summarize_window(snapshot_delta(end_snap, start_snap), tsc_hz),
+            }
 
     return {
         "status": "observed",
@@ -213,6 +282,11 @@ def analyze_phase(phase_dir: Path, breakdown_dir: Path) -> dict[str, object]:
         "breakdown_path": str(bd_path),
         "snapshot_count": len(snapshots),
         "tsc_hz": tsc_hz,
+        "tsc_wall_note": (
+            "TSC deltas measure wall-clock elapsed cycles between instrumentation points, "
+            "which includes CPU runtime, blocked/sleeping time, and runqueue wait time; "
+            "they are not pure CPU-on-core time."
+        ),
         "through_a": through_a,
         "f_to_a": f_to_a,
     }
