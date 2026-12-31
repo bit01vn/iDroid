@@ -12,6 +12,15 @@ giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 > - **KPI 2 — Interactive Readiness (`A -> B`):** Measured separately (target `<= 3 s` if feasible).
 > - **KPI 3 — Full Session (`B`, `U`, browser):** Retained as mandatory regression guards; full interactive `<= 60 s` is a separate stretch goal.
 
+## 2027-01-01 — E02-JIT Screening (`REJECTED`) & KPI 1 (`Home A <= 60 s`)
+
+- **Branch / Base:** `linux_amd64` (`39d623cc`).
+- **E02-JIT (`qemu-e02-jit` `16c16b0e...`, inline `tb_jmp_cache` lookup in `tcg_gen_lookup_and_goto_ptr()`, `TRANSLATED_INDIRECT_DISPATCH_OK` + `pageflags-cache stress: PASS`) vs `Y06` (`fc15fabd...`, `--boots 2`, profile OFF, `--soak-after-b`) — REJECTED:**
+  - `Y06`: Cold `F=20.990 / A=84.354 / B=93.313 / U=93.667 s` (`A->B=8.958 s`, `cpu=1481.58 s`, `thr=107.10 s`, `mem=15.15 GiB`, `shed=95`, `asd=11`); Warm `F=18.143 / A=72.926 / B=76.227 / U=76.611 s` (`A->B=3.301 s`, `cpu=1097.28 s`, `thr=60.54 s`, `mem=15.14 GiB`, `shed=34`, `asd=7`).
+  - `E02_JIT_01`: Cold `F=20.596 / A=86.684 / B=95.791 / U=96.471 s` (**`+2.330 s` / `+2.76%` Cold `A` regression**, `cpu=1515.11 s`, `thr=120.19 s`, `mem=15.49 GiB`, `shed=96`, `asd=11`); Warm `F=19.716 / A=73.518 / B=76.948 / U=77.650 s` (**`+0.592 s` / `+0.81%` Warm `A` regression**, `cpu=1119.94 s`, `thr=60.47 s`, `mem=15.13 GiB`, `shed=34`, `asd=10`).
+  - **Cause:** ~15 extra TCG ops at every `GOTO_PTR` site bloated translated code (`+33.5 s` cgroup CPU, `+0.34 GiB` peak RAM) and hurt I-cache. Reverted `--goto-ptr-inline` from `validate_async_ui.py`.
+- **Next:** Focus on **KPI 1 (`Home A <= 60 s`)** via **Priority 1 (`t0 -> F` `19.2 s`)** and **Priority 5 & 6 (`210`-PID background CPU fan-out `772 s` + scheduling/IPC)**.
+
 ## 2026-12-31 — Phase E0, E06, E03, E02-PFC Screening & E09 Architectural Gate
 
 - **Branch / Base:** `linux_amd64` (`f5399ba1` -> `730f084f`, `079d454f`, `7f379b66`, `fbe286f2`, `50c5d69d`).

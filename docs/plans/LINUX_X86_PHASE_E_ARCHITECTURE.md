@@ -45,7 +45,7 @@ Measured with default-OFF `--boot-milestones` (`CLOCK_MONOTONIC` ns at source):
 | `Z3` Fixed-VA Hybrid Shared JIT | `translate_s` `8.65 s` SB / `230 s` F→A | Negative (`>100 s`) | Negative | — | High | High | `>100 s` | — | **REJECTED** |
 | `Z4` `ikernel` syscall bodies | `4.91 s` (all SB threads) | `< 1.5 s` | `< 1 s` | Overlaps `exec_s` | Medium | Medium | `~90 s` | `~75 s` | **DEFERRED** |
 | `E02-PFC` TLS `PageFlagsCache` (`-DIDROID_PAGEFLAGS_CACHE`) | `interval_tree_iter_first` `5.65%` | `-1.11 s` (`-1.20%`) cold `U` / `+0.36 s` (`+0.47%`) warm `U` | `~0 s` | Low | Low | Low (seqlock) | `92.02 s` | `77.26 s` | **REJECTED** (`<3%` gate) |
-| `E02-JIT` Inline `tb_jmp_cache` in `GOTO_PTR` | `helper_lookup_tb_ptr` `16.73%` | `~3–5 s` | `~2–4 s` | Overlaps `E02-PFC` | Medium-High | Medium | `~83 s` | `~69 s` | **HYPOTHESIS** |
+| `E02-JIT` Inline `tb_jmp_cache` in `GOTO_PTR` | `helper_lookup_tb_ptr` `16.73%` | `+2.33 s` (`+2.76%`) cold `A` / `+0.59 s` (`+0.81%`) warm `A` | Negative (`+33.5 s` cpu) | — | Medium | Low | `96.47 s` | `77.65 s` | **REJECTED** (regression) |
 
 ---
 
