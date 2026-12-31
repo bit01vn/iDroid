@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from analyze_boot60_profile import windows
+from analyze_boot60_profile import windows, whole_window
 
 
 class ProfileTest(unittest.TestCase):
@@ -43,6 +43,18 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(rows[0]['residual_ns'], 3_999_999_994)
         self.assertEqual(rows[1]['covered_ns'], 2_000_000_000)
         self.assertEqual(json.loads(rows[1]['wchan_snapshot_counts']), {'futex': 2})
+
+    def test_whole_window_includes_bin_crossing_once_and_guards_identity(self):
+        records = [self.sample(1, baseline=True), self.sample(4_000_000_001),
+                   self.sample(6_000_000_001), self.sample(8_000_000_001, start=4),
+                   self.sample(10_000_000_001, start=4, baseline=True)]
+        (self.phase / 'metrics.boot90-profile.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in records))
+        _, rows = windows(self.run, 'cold')
+        whole = whole_window(self.run, 'cold')
+        self.assertEqual(sum(row['covered_ns'] or 0 for row in rows), 4_000_000_000)
+        self.assertEqual(whole['covered_ns'], 6_000_000_000)
+        self.assertEqual(whole['runtime_ns'], 4)
+        self.assertEqual(whole['runqueue_ns'], 2)
 
     def test_snapshot_on_boundary_counted_once(self):
         records = [self.sample(1, baseline=True), self.sample(5_000_000_001),

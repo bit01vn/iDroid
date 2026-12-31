@@ -87,6 +87,44 @@ def main_thread(sample):
     return proc, match[0]
 
 
+def contained_intervals(samples, start, stop):
+    intervals = []
+    for previous, sample in zip(samples, samples[1:]):
+        left, right = previous['monotonic_ns'], sample['monotonic_ns']
+        if left < start or right > stop:
+            continue
+        thread, prior = main_thread(sample), main_thread(previous)
+        if not thread or not prior:
+            continue
+        proc, item = thread
+        old_proc, old_item = prior
+        if (proc['pid'], proc['starttime'], item['thread_starttime']) != (old_proc['pid'], old_proc['starttime'], old_item['thread_starttime']):
+            continue
+        runtime, wait = item.get('sched_runtime_ns_delta'), item.get('runqueue_wait_ns_delta')
+        if item.get('baseline') is not False or not integer(runtime) or not integer(wait):
+            continue
+        intervals.append((right - left, runtime, wait))
+    return intervals
+
+
+def whole_window(run, phase):
+    directory = run / phase
+    markers = timeline(directory)
+    start, end = markers['frame_1_encode_ns'], markers['home_a_published_ns']
+    samples = load_samples(directory / 'metrics.boot90-profile.jsonl')
+    intervals = contained_intervals(samples, start, end)
+    if not intervals or start == end:
+        return {'status': 'unknown', 'reason': 'no complete sampled intervals in F-to-A window'}
+    covered = sum(x[0] for x in intervals)
+    runtime = sum(x[1] for x in intervals)
+    wait = sum(x[2] for x in intervals)
+    residual = covered - runtime - wait
+    return {'status': 'observed', 'window_ns': end - start, 'covered_ns': covered,
+            'coverage_ratio': covered / (end - start), 'runtime_ns': runtime,
+            'runqueue_ns': wait, 'residual_ns': residual if residual >= 0 else None,
+            'scope': 'complete sample intervals inside whole F-to-A window only; no extrapolation'}
+
+
 def windows(run, phase):
     directory = run / phase
     markers = timeline(directory)
@@ -95,26 +133,15 @@ def windows(run, phase):
     rows = []
     while start < end:
         stop = min(start + WINDOW_NS, end)
-        intervals = []
+        intervals = contained_intervals(samples, start, stop)
         snapshots = {}
         for previous, sample in zip(samples, samples[1:]):
-            left, right = previous['monotonic_ns'], sample['monotonic_ns']
+            right = sample['monotonic_ns']
             thread = main_thread(sample)
-            prior = main_thread(previous)
             if start <= right < stop and thread:
                 wchan = thread[1].get('wchan') if thread[1].get('wchan_status') == 'observed' else None
                 if wchan:
                     snapshots[wchan] = snapshots.get(wchan, 0) + 1
-            if left < start or right > stop or not thread or not prior:
-                continue
-            proc, item = thread
-            old_proc, old_item = prior
-            if (proc['pid'], proc['starttime'], item['thread_starttime']) != (old_proc['pid'], old_proc['starttime'], old_item['thread_starttime']):
-                continue
-            runtime, wait = item.get('sched_runtime_ns_delta'), item.get('runqueue_wait_ns_delta')
-            if item.get('baseline') is not False or not integer(runtime) or not integer(wait):
-                continue
-            intervals.append((right - left, runtime, wait))
         covered = sum(x[0] for x in intervals)
         runtime = sum(x[1] for x in intervals)
         wait = sum(x[2] for x in intervals)

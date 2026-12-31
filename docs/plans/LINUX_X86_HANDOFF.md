@@ -7,6 +7,13 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 S02 P01 profile checkpoint
+
+- P01 `/tmp/b60.s02.1qGhdL/P01` completed cold/warm with profile. Cold F/A/B/U 19.891/83.472/91.832/92.566 s; warm 18.944/71.682/75.864/76.033 s. Controls C01/P02/C02 are still running; profiling overhead has not been accepted yet.
+- Added paired profile/control comparison with both positive overhead and absolute >3% deviation flags. Five-second bins remain conservative; a separate whole-window aggregate avoids discarding intervals crossing internal bin boundaries without interpolating them.
+- P01 cold F→A 63.582 s, covered 63.019 s (99.11%): SpringBoard main runtime 38.858 s, runqueue 8.062 s, residual 16.099 s. Warm F→A 52.738 s, covered 52.011 s (98.62%): runtime 33.213 s, runqueue 4.305 s, residual 14.492 s. Residual is not attributed to a particular service or futex dependency.
+- Local `build/boot60/p01-profile-summary.json` preserves bin and whole-window measurements. Seven analyzer/comparison tests pass, including identity continuity and crossing/boundary cases. No full-boot improvement claim.
+
 ## Boot60 S01 full-services live checkpoint and end-to-end timing
 
 - F01 `/tmp/b60.s02.TJaktZ/F01` completed two full-service phases. Cold F/A/B/U 19.728/87.362/94.206/94.809 s; warm 18.599/73.355/76.943/77.354 s. Observer B-confirmed with soak. Both bridge records present before stop; viewer showed Home B and host Ethernet route. Internet/audio functionality was not independently established.
