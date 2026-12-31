@@ -526,6 +526,23 @@ class LinuxSession:
                     panel_command = [sys.executable, str(panel), "--panel-host", "127.0.0.1",
                                      "--panel-port", str(arguments.panel_port), "--listen-host", "127.0.0.1",
                                      "--listen-port", str(arguments.web_port)]
+                    browser_observer = (
+                        os.environ.get("IDROID_SESSION_BOOT60_OBSERVE_DIR"),
+                        os.environ.get("IDROID_SESSION_BOOT60_REFERENCE_A"),
+                        os.environ.get("IDROID_SESSION_BOOT60_REFERENCE_B"),
+                        os.environ.get("IDROID_SESSION_BOOT60_RUN_ID"),
+                        os.environ.get("IDROID_SESSION_BOOT60_PHASE"),
+                    )
+                    if any(browser_observer) and not all(browser_observer):
+                        raise RuntimeError("incomplete boot60 browser observer environment")
+                    if all(browser_observer):
+                        panel_command += [
+                            "--boot60-observe-dir", browser_observer[0],
+                            "--boot60-reference-a", browser_observer[1],
+                            "--boot60-reference-b", browser_observer[2],
+                            "--boot60-run-id", browser_observer[3],
+                            "--boot60-phase", browser_observer[4],
+                        ]
                     if state.get("host_location"):
                         panel_command += ["--location-socket", environment["IDROID_SESSION_LOCATION_SOCKET"]]
                     if state.get("network_home"):

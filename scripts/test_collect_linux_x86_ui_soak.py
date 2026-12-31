@@ -75,6 +75,28 @@ class CollectorTest(unittest.TestCase):
             register_exec.assert_any_call(unittest.mock.ANY, 'gpu-host', 123,
                                           expected_identity='boot-test:77')
 
+    def test_profile_interval_bounds_and_forwarding(self):
+        required = ['--state-dir', '/tmp', '--out', '/tmp/unused', '--run-id', 'test',
+                    '--panel-url', 'http://unused', '--arm', 'private', '--launch-monotonic-ns', '100']
+        for value in ('0.9', '10.1', 'nan'):
+            with self.assertRaises(SystemExit):
+                collector.main(required + ['--boot90-profile-interval-s', value])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            proc, cgroup_root, _ = self.proc_fixture(root)
+            args = collector.parser().parse_args([
+                '--state-dir', str(root), '--out', str(root / 'metrics.jsonl'), '--run-id', 'profile',
+                '--panel-url', 'http://unused', '--arm', 'private', '--launch-monotonic-ns', '100',
+                '--duration-s', '.01', '--interval-s', '.01', '--boot90-profile',
+                '--boot90-profile-interval-s', '2', '--cgroup-root', str(cgroup_root)])
+            args.profile_proc_root = proc
+            with patch.object(collector, 'fetch_metrics', return_value={}), \
+                 patch.object(collector, 'self_cgroup_snapshot', return_value={'status': 'unknown'}), \
+                 patch.object(collector, 'Boot90Sampler', wraps=collector.Boot90Sampler) as sampler:
+                summary = collector.collect(args)
+            self.assertEqual(sampler.call_args.kwargs['interval_s'], 2)
+            self.assertEqual(summary['boot90_profile']['sample_interval_s'], 2)
+
     def test_existing_metrics_output_does_not_leave_profile_sidecar(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

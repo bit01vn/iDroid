@@ -303,7 +303,30 @@ class UiRunnerTest(unittest.TestCase):
             with patch.object(runner.subprocess, 'Popen', side_effect=fake_popen):
                 process = runner.start_collector(args, state, artifact, 'cold', time.monotonic_ns())
             self.assertIn('--boot90-profile', captured['command'])
+            self.assertEqual(captured['command'][captured['command'].index('--boot90-profile-interval-s') + 1], '1.0')
             self.assertIsNotNone(process)
+
+    def test_boot90_profile_interval_is_forwarded_only_with_profile(self):
+        import time
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory(prefix='idroid-ui-collector-interval-') as temp:
+            base = Path(temp)
+            state, artifact = base / 'state', base / 'cold'
+            state.mkdir(); artifact.mkdir()
+            args = argparse.Namespace(mode='private', output=base, web_port=65534,
+                                      boot_seconds=2, soak_seconds=1, boot90_profile=True,
+                                      boot90_profile_interval_s=2.0)
+            captured = {}
+            def fake_popen(command, **kwargs):
+                captured['command'] = command
+                target = Path(command[command.index('--out') + 1])
+                target.write_bytes(b'{"ready":true}\n')
+                process = Mock(); process.poll.return_value = None
+                return process
+            with patch.object(runner.subprocess, 'Popen', side_effect=fake_popen):
+                runner.start_collector(args, state, artifact, 'cold', time.monotonic_ns())
+            index = captured['command'].index('--boot90-profile-interval-s')
+            self.assertEqual(captured['command'][index + 1], '2.0')
 
     def test_registry_refresh_targets_merged_root_and_records_hash_proof(self):
         import subprocess
@@ -584,6 +607,31 @@ class UiRunnerTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 runner.run_home_observer(args, base, 'cold', 100, 20)
 
+    def test_browser_observation_reader_requires_order_identity_and_host_receipt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            phase = Path(temp) / 'cold'
+            phase.mkdir()
+            self.assertIsNone(runner.read_browser_observation(phase, 'run-1', 'cold'))
+            events = ('home_a_stable', 'trusted_next_click', 'home_b_stable')
+            rows = [{'schema': 'boot60_browser_observation.v1', 'run_id': 'run-1',
+                     'phase': 'cold', 'event': event,
+                     'host_received_monotonic_ns': 100 + index,
+                     'stream_id': 's1', 'connection_generation': 4,
+                     'score': None if event == 'trusted_next_click' else 1.0,
+                     'stable_ms': None if event == 'trusted_next_click' else 1000}
+                    for index, event in enumerate(events)]
+            path = phase / 'browser-observation.jsonl'
+            path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            result = runner.read_browser_observation(phase, 'run-1', 'cold', 100, 102)
+            self.assertEqual(result['home_b_host_received_monotonic_ns'], 102)
+            self.assertEqual(result['connection_generation'], 4)
+            self.assertIsNone(runner.read_browser_observation(phase, 'run-1', 'cold', 103, 104))
+            self.assertIsNone(runner.read_browser_observation(phase, 'wrong-run', 'cold', 100, 102))
+            self.assertIsNone(runner.read_browser_observation(phase, 'run-1', 'warm', 100, 102))
+            rows[2]['stream_id'] = 's2'
+            path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            self.assertIsNone(runner.read_browser_observation(phase, 'run-1', 'cold', 100, 102))
+
     def test_soak_after_b_runs_full_duration_after_confirmation(self):
         self._run_soak_after_b_case('confirmed')
 
@@ -595,6 +643,58 @@ class UiRunnerTest(unittest.TestCase):
 
     def test_soak_after_b_rejects_dead_process_and_cleans_up(self):
         self._run_soak_after_b_case('process-dead', expected_error='exited before observation completed')
+
+    def test_browser_mode_waits_for_ordered_b_then_runs_full_soak(self):
+        class Clock:
+            now = 0.0
+            def monotonic(self): return self.now
+            def monotonic_ns(self): return int(self.now * 1_000_000_000)
+            def sleep(self, duration): self.now += duration
+
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            state = base / 'state'; state.mkdir()
+            args = argparse.Namespace(output=base, boot_seconds=20, soak_seconds=30,
+                                      web_port=32101, log_mib=1, mode='private',
+                                      require_home_marker=False, observe_home=False,
+                                      browser_observe=True, soak_after_b=True,
+                                      reference_a=base / 'a.jpg', reference_b=base / 'b.jpg')
+            session = unittest.mock.Mock()
+            session.load.return_value = {'ikernel': {'pid': 2}, 'gpu-host': {'pid': 3},
+                                         'web-panel': {'pid': 4}}
+            session.alive.side_effect = lambda _proc: not (base / 'cold/session-before-stop.json').exists()
+            collector = unittest.mock.Mock(returncode=0); collector.poll.return_value = None
+            status = {'connected': True, 'encoder': 'cpp', 'frames': 1,
+                      'stream_id': 'stream-a', 'connection_generation': 2}
+            browser = {'events': [], 'stream_id': 'stream-a', 'connection_generation': 2,
+                       'home_b_host_received_monotonic_ns': 3_000_000_000,
+                       'timing_semantics': 'host receipt upper bound'}
+            def execute(action, *_args):
+                if action == 'stop':
+                    (base / 'cold/session-before-stop.json').write_text('{}')
+                return 0
+            def alive(_process):
+                return not (base / 'cold/session-before-stop.json').exists()
+            with patch.object(runner, 'LogPump') as pump_cls, \
+                 patch.object(runner, 'start_collector', return_value=collector), \
+                 patch.object(runner, 'execute_session', side_effect=execute), \
+                 patch.object(runner, 'LinuxSession', return_value=session), \
+                 patch.object(session, 'alive', side_effect=alive), \
+                 patch.object(runner, 'panel_status', return_value=status), \
+                 patch.object(runner, 'read_browser_observation',
+                              side_effect=lambda *_args: browser if clock.now >= 3 else None), \
+                 patch.object(runner.safety, 'terminate'), \
+                 patch.object(runner.time, 'monotonic', side_effect=clock.monotonic), \
+                 patch.object(runner.time, 'monotonic_ns', side_effect=clock.monotonic_ns), \
+                 patch.object(runner.time, 'sleep', side_effect=clock.sleep):
+                pump_cls.return_value.overflow = False
+                result = runner.observe_boot(args, {}, state, 'cold')
+            self.assertIsNone(result['home_response_ns'])
+            self.assertEqual(result['browser_home_response_ns'], 3_000_000_000)
+            self.assertEqual(result['soak_started_ns'], 3_000_000_000)
+            self.assertEqual(result['soak_ends_at_ns'], 33_000_000_000)
+            self.assertEqual(result['browser_observation'], browser)
 
     def _run_soak_after_b_case(self, scenario, expected_error=None):
         class Clock:

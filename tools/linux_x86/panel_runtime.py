@@ -28,7 +28,7 @@ class PanelRuntime:
         self.install(repository / 'docker/host-network.py', target / 'host-network.py')
         package = repository / 'docker/idroid_web_panel'
         for source in sorted(package.iterdir()):
-            if source.suffix in ('.py', '.html') and source.is_file():
+            if source.suffix in ('.py', '.html', '.js') and source.is_file():
                 self.install(source, target / package.name / source.name)
         source_native = repository / 'build/panel-native/libidroid-panel-encoder.so'
         native = target / source_native.name

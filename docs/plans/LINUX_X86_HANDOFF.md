@@ -7,6 +7,14 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 browser observer live smoke and reduced profile cadence
+
+- Added default-off `--browser-observe`, mutually exclusive with server Home observer. A separate browser module samples decoded pixels of the existing MJPEG image, compares the reference ROIs, waits 1 s for A, requires one trusted pointer click on Next, then waits 1 s for B. The normal MJPEG/input path remains active. Receipt records carry host monotonic timestamps, stream/generation and explicit limits: no compositor proof or exact decoded frame revision association.
+- Browser references/output are explicit, bounded and loopback/same-origin restricted. Packaging includes the JS asset. Validator waits for the ordered browser evidence before its 30 s soak and records browser readiness separately from server readiness. Observer status now has a separate element to avoid being overwritten by normal panel status.
+- B01 `/tmp/b60.s02.C4hbOr/B01` cold live smoke succeeded: A receipt 87.735 s, trusted Next click 117.248 s, B receipt 121.155 s from pre-staging full-run start. Operator wait 29.513 s is retained, not subtracted. Click→stable B 3.907 s. Prep before phase t0 0.105 s. Exit statuses zero, soak completed, both host bridges identity-checked alive before stop. This is a successful instrumentation smoke, not ≤60 s or full-service functional acceptance. B02 cold/warm repetition is underway.
+- Integration before the separate status-node correction: 86 Python tests passed (2 opt-in skips), browser policy and existing pointer Node tests passed. Status correction then passed its focused Python/Node checks. Broader post-integration checks remain before final closure.
+- Reduced sampler cadence 2 s is now configurable and recorded. P03/C03 finished: cold A 81.777/81.941 s (-0.200%), warm 72.388/71.872 s (+0.718%), within the 3% screen in this one pair. P03 covered cold 60.018 of 61.820 s, runtime/runqueue/residual 37.883/6.684/15.452 s; warm covered 52.015 of 53.748 s, 33.733/4.408/13.874 s. This does not erase the earlier one-second warm deviation or establish statistical bounds.
+
 ## Boot60 S02 repeated profiling and TCG evidence
 
 - P01/C01/P02/C02 completed, all eight phases timing-valid. Profile-minus-control A deltas cold -0.125%/-0.263%, warm -3.564%/+1.031%. One warm pair exceeds the absolute 3% screen. Reduced-cadence P03/C03 is in progress.

@@ -541,7 +541,8 @@ def start_collector(args, state, artifact, name, started_ns):
     if getattr(args, 'boot_metrics', False):
         command.append('--boot-metrics')
     if getattr(args, 'boot90_profile', False):
-        command.append('--boot90-profile')
+        command += ['--boot90-profile', '--boot90-profile-interval-s',
+                    str(getattr(args, 'boot90_profile_interval_s', 1.0))]
     collector_err = (artifact / 'collector.stderr.log').open('wb')
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=collector_err, start_new_session=True)
@@ -596,6 +597,58 @@ def host_service_evidence(session, snapshot, requested):
             for name in ('host-network', 'host-audio')}
 
 
+def read_browser_observation(artifact, run_id, phase, start_ns=None, now_ns=None):
+    """Return a complete ordered browser A/click/B record, or None while pending."""
+    path = artifact / 'browser-observation.jsonl'
+    try:
+        if path.is_symlink() or path.stat().st_size > 16 * 1024:
+            return None
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeError):
+        return None
+    if len(lines) != 3:
+        return None
+    try:
+        records = [json.loads(line) for line in lines]
+        if any(not isinstance(record, dict) for record in records):
+            return None
+    except (ValueError, TypeError):
+        return None
+    if [record.get('event') for record in records] != [
+            'home_a_stable', 'trusted_next_click', 'home_b_stable']:
+        return None
+    identity = (records[0].get('stream_id'), records[0].get('connection_generation'))
+    stamps = [record.get('host_received_monotonic_ns') for record in records]
+    if (not isinstance(identity[0], str) or not identity[0] or
+            any(not isinstance(record.get('connection_generation'), int) or
+                isinstance(record.get('connection_generation'), bool) or
+                record['connection_generation'] < 0 for record in records) or
+            any((record.get('run_id') != run_id or record.get('phase') != phase or
+                 record.get('schema') != 'boot60_browser_observation.v1' or
+                 (record.get('stream_id'), record.get('connection_generation')) != identity)
+                for record in records) or
+            any(not isinstance(stamp, int) or isinstance(stamp, bool) or stamp < 0 for stamp in stamps) or
+            not stamps[0] <= stamps[1] <= stamps[2] or
+            (start_ns is not None and (not isinstance(start_ns, int) or isinstance(start_ns, bool) or
+                                       stamps[0] < start_ns)) or
+            (now_ns is not None and (not isinstance(now_ns, int) or isinstance(now_ns, bool) or
+                                     stamps[2] > now_ns))):
+        return None
+    for event, record in zip(('home_a_stable', 'trusted_next_click', 'home_b_stable'), records):
+        if event == 'trusted_next_click':
+            if record.get('score') is not None or record.get('stable_ms') is not None:
+                return None
+        else:
+            score, stable_ms = record.get('score'), record.get('stable_ms')
+            if (isinstance(score, bool) or not isinstance(score, (int, float)) or
+                    not 0 <= score <= 255 or not isinstance(stable_ms, int) or
+                    isinstance(stable_ms, bool) or stable_ms < 1000):
+                return None
+    return {'events': records, 'stream_id': identity[0], 'connection_generation': identity[1],
+            'home_b_host_received_monotonic_ns': stamps[2],
+            'timing_semantics': 'host receipt upper bound after browser-side stable image; not compositor proof'}
+
+
 def read_home_marker(artifact, run_id, phase, start_ns, now_ns, observed_frames, stream_id, generation):
     """Accept only a recent manual verification tied to this run and image."""
     marker = artifact / 'home-verified.json'
@@ -647,6 +700,7 @@ def observe_boot(args, env, state, name, phase_setup_start_ns=None):
               'first_frame_s': None, 'max_frames': 0, 'polls': 0, 'poll_errors': 0,
               'soak_completed': False, 'home_marker_required': args.require_home_marker,
               'home_verification': None, 'home_appearance_ns': None, 'home_response_ns': None,
+              'browser_observation': None, 'browser_home_response_ns': None,
               'tcg_diagnostics_enabled': bool(getattr(args, 'tcg_diagnostics', False)),
               'frame_observations': [],
               'timing_notes': {'first_connected_s': 'poll start relative to start_ns',
@@ -660,6 +714,13 @@ def observe_boot(args, env, state, name, phase_setup_start_ns=None):
     collector = None
     snapshot = {}
     session_env = session_environment(env, state, result['tcg_diagnostics_enabled'])
+    if getattr(args, 'browser_observe', False):
+        session_env.update(
+            IDROID_SESSION_BOOT60_OBSERVE_DIR=str(artifact),
+            IDROID_SESSION_BOOT60_REFERENCE_A=str(args.reference_a),
+            IDROID_SESSION_BOOT60_REFERENCE_B=str(args.reference_b),
+            IDROID_SESSION_BOOT60_RUN_ID=args.output.name,
+            IDROID_SESSION_BOOT60_PHASE=name)
     try:
         collector = start_collector(args, state, artifact, name, result['start_ns'])
         result['collector_ready_ns'] = time.monotonic_ns()
@@ -681,12 +742,28 @@ def observe_boot(args, env, state, name, phase_setup_start_ns=None):
             observed_ns = time.monotonic_ns()
             record_frame_observation(result, status, observed_ns)
             result['polls'] += 1
+            if (getattr(args, 'browser_observe', False) and result['browser_observation'] is None):
+                browser_record = read_browser_observation(
+                    artifact, args.output.name, name, result['start_ns'], observed_ns)
+                if browser_record is not None:
+                    result['browser_observation'] = browser_record
+                    result['browser_home_response_ns'] = browser_record['home_b_host_received_monotonic_ns']
+                    if soak_after_b:
+                        result['soak_started_ns'] = time.monotonic_ns()
+                        soak_end = time.monotonic() + args.soak_seconds
+                        result['soak_ends_at_ns'] = result['soak_started_ns'] + int(args.soak_seconds * 1e9)
             verified_epoch = result['home_verification']
             if verified_epoch is not None and (
                     status is None or status.get('connected') is not True or
                     (status.get('stream_id'), status.get('connection_generation')) !=
                     (verified_epoch['stream_id'], verified_epoch['connection_generation'])):
                 raise RuntimeError(f'{name} verified Home stream disconnected or changed during soak')
+            browser_epoch = result['browser_observation']
+            if browser_epoch is not None and (
+                    status is None or status.get('connected') is not True or
+                    (status.get('stream_id'), status.get('connection_generation')) !=
+                    (browser_epoch['stream_id'], browser_epoch['connection_generation'])):
+                raise RuntimeError(f'{name} browser-observed Home stream disconnected or changed during soak')
             if status is None:
                 result['poll_errors'] += 1
             else:
@@ -753,7 +830,9 @@ def observe_boot(args, env, state, name, phase_setup_start_ns=None):
         if args.require_home_marker and result['home_verification'] is None:
             raise RuntimeError(f'{name} Home verification marker missing or invalid before deadline')
         if soak_after_b and soak_end is None:
-            raise RuntimeError(f'{name} Home B was not confirmed before deadline')
+            reason = ('browser did not report stable Home B after a trusted Next click'
+                      if getattr(args, 'browser_observe', False) else 'Home B was not confirmed')
+            raise RuntimeError(f'{name} {reason} before deadline')
         result['soak_completed'] = True
     except Exception as exc:
         result['error'] = str(exc)
@@ -880,6 +959,8 @@ def main():
                         help='run observe_private_home alongside panel polling')
     parser.add_argument('--full-host-services', action='store_true',
                         help='enable host network and audio bridges for full-session runs')
+    parser.add_argument('--browser-observe', action='store_true',
+                        help='enable default-off browser canvas A/B diagnostics; CUA must click Next Home Page')
     parser.add_argument('--home-retry-fresh-frame', action='store_true',
                         help='retry Home swipes only after a newer A frame published after the last swipe')
     parser.add_argument('--soak-after-b', action='store_true',
@@ -888,6 +969,8 @@ def main():
                         help='enable source-timestamped boot milestones in collector')
     parser.add_argument('--boot90-profile', action='store_true',
                         help='enable bounded per-thread and cgroup profiling in collector')
+    parser.add_argument('--boot90-profile-interval-s', type=float, default=1.0,
+                        help='opt-in sampler period in seconds (1–10; only with --boot90-profile)')
     parser.add_argument('--tcg-diagnostics', action='store_true',
                         help='enable bounded per-process QEMU TCG diagnostics in phase logs')
     parser.add_argument('--refresh-registry', action='store_true',
@@ -926,10 +1009,17 @@ def main():
         parser.error('--refresh-registry and --fwprep must be supplied together')
     if args.home_retry_fresh_frame and not args.observe_home:
         parser.error('--home-retry-fresh-frame requires --observe-home')
+    if args.browser_observe and (args.observe_home or args.require_home_marker):
+        parser.error('--browser-observe excludes --observe-home and --require-home-marker')
+    if args.browser_observe and not args.soak_after_b:
+        parser.error('--browser-observe requires --soak-after-b to keep the run open through browser confirmation')
     if not (1 <= args.boot_seconds <= 600 and 1 <= args.soak_seconds <= 300 and
             64 <= args.overlay_mib <= 2048 and 1 <= args.log_mib <= 64 and 16 <= args.cache_mib <= 1024 and
-            1 <= args.surface_mib <= 1024 and 1 <= args.tb_mib <= 1024):
+            1 <= args.surface_mib <= 1024 and 1 <= args.tb_mib <= 1024 and
+            1 <= args.boot90_profile_interval_s <= 10):
         parser.error('duration or size outside permitted bounds')
+    if args.boot90_profile_interval_s != 1.0 and not args.boot90_profile:
+        parser.error('--boot90-profile-interval-s requires --boot90-profile')
     for name in ('qemu', 'ikernel', 'helper', 'gpu_host', 'writer'):
         path = getattr(args, name).resolve(strict=True)
         if not path.is_file() or not os.access(path, os.X_OK):
@@ -943,15 +1033,15 @@ def main():
     args.panel_encoder = args.panel_encoder.resolve(strict=True)
     if not args.panel_encoder.is_file():
         parser.error('panel encoder must be a file')
-    if args.observe_home:
+    if args.observe_home or args.browser_observe:
         if not args.reference_a or not args.reference_b:
-            parser.error('--observe-home requires --reference-a and --reference-b')
+            parser.error('--observe-home and --browser-observe require --reference-a and --reference-b')
         args.reference_a = args.reference_a.resolve(strict=True)
         args.reference_b = args.reference_b.resolve(strict=True)
         if not args.reference_a.is_file() or not args.reference_b.is_file():
             parser.error('--reference-a and --reference-b must be files')
-    if args.soak_after_b and (not args.observe_home or args.require_home_marker):
-        parser.error('--soak-after-b requires --observe-home and excludes --require-home-marker')
+    if args.soak_after_b and (not (args.observe_home or args.browser_observe) or args.require_home_marker):
+        parser.error('--soak-after-b requires --observe-home or --browser-observe and excludes --require-home-marker')
     try:
         args.gpu_bundle = validate_gpu_bundle(args.gpu_bundle)
     except ValueError as exc:

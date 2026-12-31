@@ -1,0 +1,52 @@
+# Boot 60 s · Kết quả S00 và profile S02
+
+Đo ngày 31/12/2026 trên cấu hình Y private 384/80 của [kế hoạch](LINUX_X86_BOOT_60S.md). Chưa đạt 60 s. F là frame đầu encode xong, A/B là frame Home đã xác nhận được publish, U là cận trên observer xác nhận B; thời gian tính từ `result.start_ns`, đơn vị giây. Đây là phép đo hồi quy server, không phải thời điểm browser hiển thị. Ba overlay S00 và bốn lượt S02 đều có đủ hai pha hợp lệ về timing; không coi đó là nghiệm thu sức khỏe hoặc toàn phiên.
+
+| Nhóm | Pha | F | A | B | U |
+|---|---|---:|---:|---:|---:|
+| Y01 | cold | 18,811 | 83,029 | 91,407 | 91,723 |
+| Y02 | cold | 19,708 | 86,342 | 100,344 | 100,973 |
+| Y03 | cold | 19,235 | 83,349 | 91,915 | 91,986 |
+| Y01 | warm | 19,294 | 73,121 | 77,176 | 77,415 |
+| Y02 | warm | 17,928 | 72,789 | 76,643 | 76,876 |
+| Y03 | warm | 19,032 | 73,209 | 76,689 | 77,150 |
+| F01 | cold | 19,728 | 87,362 | 94,206 | 94,809 |
+| F01 | warm | 18,599 | 73,355 | 76,943 | 77,354 |
+| P01 | cold | 19,891 | 83,472 | 91,832 | 92,566 |
+| P01 | warm | 18,944 | 71,682 | 75,864 | 76,033 |
+| C01 | cold | 19,639 | 83,577 | 91,979 | 92,147 |
+| C01 | warm | 18,734 | 74,331 | 78,331 | 78,404 |
+| P02 | cold | 18,931 | 82,622 | 92,113 | 92,279 |
+| P02 | warm | 19,284 | 72,974 | 76,406 | 76,686 |
+| C02 | cold | 19,059 | 82,839 | 86,869 | 87,786 |
+| C02 | warm | 18,319 | 72,229 | 75,554 | 76,448 |
+| D01 | cold | 19,489 | 83,193 | 91,369 | 91,642 |
+| D01 | warm | 18,009 | 73,424 | 80,195 | 80,756 |
+
+Median S00 cold F/A/B/U là 19,235/83,349/91,915/91,986 s; max U 100,973 s. Warm là 19,032/73,121/76,689/77,150 s; max U 77,415 s. Median từng cột được tính độc lập; max chỉ trên ba lượt mỗi pha, không phải p95. Median F/A/U đều lệch dưới 5% so với Y lịch sử. Registry snapshot ghi hash nguồn không đổi, nguồn pad-12 và merged pad-13; đây là kiểm tra record, không phải rehash độc lập.
+
+F01 bật dịch vụ host và có record hai bridge trước stop; viewer thấy Home B và route Ethernet host. Chưa kiểm tra độc lập kết nối Internet hay âm thanh, và lượt này chưa đo trình duyệt xác nhận B trong đồng hồ toàn phiên.
+
+## Profile SpringBoard
+
+P01/C01/P02/C02 chạy xen kẽ profile/control. Chênh lệch A tương đối profile so control cold là −0,125% và −0,263%; warm là −3,564% và +1,031%. Cặp warm đầu vượt ngưỡng độ lệch tuyệt đối 3%, nên chưa xác nhận chi phí profile đủ nhỏ; Cặp P03/C03 lấy mẫu 2 s sau đó có A cold 81,777/81,941 s (−0,200%), warm 72,388/71,872 s (+0,718%), dưới 3% ở cả hai pha. Đây là một cặp kiểm tra, chưa phải giới hạn thống kê. Chênh lệch cặp không chứng minh nguyên nhân hay mức tăng tốc.
+
+Các số sau chỉ là **luồng chính** SpringBoard trong những khoảng mẫu đầy đủ nằm trong toàn cửa sổ F→A, không ngoại suy phần thiếu. Runtime, runqueue và phần dư tính trên cùng phần được phủ; phần dư chưa được phân loại. Wchan chỉ là snapshot, không chứng minh tiến trình đánh thức hay phụ thuộc.
+
+| Profile | Pha | F→A | Phủ mẫu | Runtime | Runqueue | Phần dư |
+|---|---|---:|---:|---:|---:|---:|
+| P01 | cold | 63,582 | 63,019 (99,11%) | 38,858 | 8,062 | 16,099 |
+| P01 | warm | 52,738 | 52,011 (98,62%) | 33,213 | 4,305 | 14,492 |
+| P02 | cold | 63,690 | 63,030 (98,96%) | 38,296 | 7,618 | 17,115 |
+| P02 | warm | 53,689 | 52,030 (96,91%) | 33,684 | 4,830 | 13,516 |
+
+D01 bật chẩn đoán TCG riêng. File SpringBoard mỗi pha có 512 batch được ghi trước A, tương ứng 524.288 translation; tổng elapsed của batch cold 4,003 s, warm 3,881 s. Đây là record có giới hạn, không đầy đủ và elapsed của các luồng có thể chồng lấn, không phải wall time. Không có record capacity flush trong hai file đã chạm 512 record không chứng minh không có flush; chưa xác lập provenance source chính xác của binary. PID được nối với danh tính process lấy mẫu, không chứng minh liên tục toàn bộ vòng đời.
+
+Mốc spawn thực của SpringBoard/backboardd và GPU submit đầu chưa xác định khi không có timestamp nguồn; thời điểm process được sampler thấy không phải thời điểm spawn. Không quy phần dư cho futex hay một dịch vụ cụ thể.
+
+## Thứ tự điều tra tiếp
+
+1. Giữ nhịp profile 2 s cho chẩn đoán kế tiếp, báo sai số và đối chiếu control khi thay đổi tải hoặc cấu hình.
+2. Profile CPU luồng chính SpringBoard trên Y: riêng runtime được phủ cold đã khoảng 38–39 s, lớn hơn ngân sách F→A 35 s. Phân loại guest đã dịch, dịch TCG, lookup/helper và ikernel; chỉ chọn hướng khi có chi phí nóng và trần tiết kiệm đo được.
+3. Phân loại 13–17 s phần dư được phủ và 4–8 s runqueue theo cửa sổ, worker và bằng chứng đánh thức; đối chiếu shed/respawn, I/O, swap và PSI. Không cộng các nhánh song song hoặc coi toàn bộ thời gian chờ là có thể thu hồi.
+4. Kiểm tra capacity/invalidation bằng counter có phạm vi và độ bao phủ xác minh được; D01 chưa đủ để quyết định tăng TB. Đo F→A và U sau mỗi thay đổi riêng, giữ Y làm control.

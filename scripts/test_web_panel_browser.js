@@ -21,7 +21,7 @@ async function main() {
     window: {addEventListener: (name, callback) => windowHandlers.set(name, callback)},
     document: {addEventListener: (name, callback) => documentHandlers.set(name, callback),
       getElementById: id => id === "screen" ? screen : {style: {}}},
-    setTimeout: () => {},
+    performance: {now: () => 0}, setTimeout: () => {}, setInterval: () => {},
     fetch: async (route, options) => {
       if (options?.method === 'POST') controls.push([route, JSON.parse(options.body)]);
       return {ok: true, json: async () => ({connected: true, frames: 1, power: true, width: 100, height: 200})};

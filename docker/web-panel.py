@@ -39,6 +39,7 @@ from idroid_web_panel.battery_location_sink import BatteryLocationSink
 from idroid_web_panel.file_network_status_reader import FileNetworkStatusReader
 from idroid_web_panel.peripheral_device import DeviceType
 from idroid_web_panel.peripheral_manager import PeripheralManager
+from idroid_web_panel.boot60_browser_observer import BrowserObserver, InvalidObservation
 
 def _host_matches(url_header: str, host_header: str) -> bool:
     parsed = urlparse(url_header)
@@ -102,7 +103,9 @@ def _read_websocket_frame(rfile):
     return opcode, bytes(value ^ mask[i & 3] for i, value in enumerate(payload))
 
 
-def make_handler(bridge: PanelBridge, location=None, network=None, peripherals: PeripheralManager | None = None):
+def make_handler(bridge: PanelBridge, location=None, network=None,
+                 peripherals: PeripheralManager | None = None,
+                 boot60: BrowserObserver | None = None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         # Small JSON headers and bodies are separate writes. On keep-alive
@@ -153,6 +156,32 @@ def make_handler(bridge: PanelBridge, location=None, network=None, peripherals: 
         def do_GET(self):
             if self.path == "/input":
                 self._input_websocket()
+            elif self.path in ("/api/boot60/reference/a", "/api/boot60/reference/b"):
+                if boot60 is None or not self._host_access_allowed(True):
+                    self.send_error(HTTPStatus.FORBIDDEN, "browser observation references are unavailable")
+                    return
+                name = self.path.rsplit("/", 1)[-1]
+                body = boot60.reference(name)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/boot60-browser-observer.js":
+                if boot60 is None or not self._host_access_allowed(True):
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                body = boot60.javascript_path().read_bytes()
+                if len(body) > 64 * 1024:
+                    self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "browser observer script exceeds limit")
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/javascript; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
             elif self.path == "/api/peripherals":
                 if peripherals is None:
                     self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "peripherals are unavailable")
@@ -187,7 +216,11 @@ def make_handler(bridge: PanelBridge, location=None, network=None, peripherals: 
                 self.end_headers()
                 self.wfile.write(body)
             elif self.path in ("/", "/index.html"):
-                body = HTML_PAGE.encode("utf-8")
+                page = HTML_PAGE
+                if boot60 is not None:
+                    page = page.replace("</head>",
+                        '<script src="/boot60-browser-observer.js" defer></script>\n</head>', 1)
+                body = page.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
@@ -448,6 +481,23 @@ def make_handler(bridge: PanelBridge, location=None, network=None, peripherals: 
             if not isinstance(data, dict):
                 self.send_error(HTTPStatus.BAD_REQUEST, "control body is not a JSON object")
                 return
+            if self.path == "/api/boot60/observation":
+                if boot60 is None or not self._host_access_allowed(True):
+                    self.send_error(HTTPStatus.FORBIDDEN, "browser observation is unavailable")
+                    return
+                try:
+                    record = boot60.record(data, bridge)
+                except InvalidObservation as error:
+                    self.send_error(error.status, str(error))
+                    return
+                body = json.dumps(record).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             try:
                 if self.path == "/api/peripherals":
                     if peripherals is None:
@@ -534,9 +584,19 @@ def main():
     ap.add_argument("--location-socket", help="opt-in same-user battery/location Unix link (loopback viewer only)")
     ap.add_argument("--network-home", type=Path, help="read local Linux network status (loopback viewer only)")
     ap.add_argument("--peripheral-home", type=Path, help="host directory for mic/camera peripheral links (loopback viewer only)")
+    ap.add_argument("--boot60-observe-dir", type=Path,
+                    help="enable bounded browser Home observation records in this existing directory")
+    ap.add_argument("--boot60-reference-a", type=Path, help="Home A JPEG reference for browser observation")
+    ap.add_argument("--boot60-reference-b", type=Path, help="Home B JPEG reference for browser observation")
+    ap.add_argument("--boot60-run-id", help="run ID recorded with browser observations")
+    ap.add_argument("--boot60-phase", choices=("cold", "warm"), help="phase recorded with browser observations")
     args = ap.parse_args()
     if (args.location_socket or args.network_home or args.peripheral_home) and args.listen_host not in ("127.0.0.1", "::1"):
         ap.error("host peripherals require a literal loopback listen address")
+    observer_values = (args.boot60_observe_dir, args.boot60_reference_a,
+                       args.boot60_reference_b, args.boot60_run_id, args.boot60_phase)
+    if any(value is not None for value in observer_values) and not all(value is not None for value in observer_values):
+        ap.error("browser observation requires output dir, both references, run ID, and phase")
 
     bridge = PanelBridge(args.panel_host, args.panel_port, FrameEncoder(args.native_encoder))
     bridge.start()
@@ -546,7 +606,15 @@ def main():
     if location is not None:
         location.start()
     network = FileNetworkStatusReader(args.network_home) if args.network_home else None
-    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge, location, network, peripherals))
+    boot60 = None
+    if args.boot60_observe_dir is not None:
+        try:
+            boot60 = BrowserObserver(args.boot60_observe_dir, args.boot60_reference_a,
+                                     args.boot60_reference_b, args.boot60_run_id, args.boot60_phase)
+        except (OSError, ValueError) as error:
+            ap.error(str(error))
+    srv = ThreadingHTTPServer((args.listen_host, args.listen_port),
+                              make_handler(bridge, location, network, peripherals, boot60))
     print(f"[web-panel] listening on http://{args.listen_host}:{args.listen_port} encoder={bridge.encoder.backend}", flush=True)
     try:
         srv.serve_forever()

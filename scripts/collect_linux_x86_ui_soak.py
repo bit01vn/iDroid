@@ -523,6 +523,7 @@ def collect(args, stop_event: threading.Event | None = None, boot_metrics: bool 
     output.parent.mkdir(parents=True, exist_ok=True)
     sample_count = 0
     profile_enabled = bool(getattr(args, "boot90_profile", False))
+    profile_interval_s = getattr(args, "boot90_profile_interval_s", 1.0)
     profile_proc_root = Path(getattr(args, "profile_proc_root", "/proc"))
     with ExitStack() as stack:
         sink = stack.enter_context(output.open("xb"))
@@ -535,7 +536,7 @@ def collect(args, stop_event: threading.Event | None = None, boot_metrics: bool 
             profile_path = output.with_name(output.stem + ".boot90-profile.jsonl")
             profile = stack.enter_context(Boot90Sampler(
                 profile_path, profile_cgroup, proc_root=profile_proc_root,
-                interval_s=1.0, max_bytes=16 * 1024 * 1024))
+                interval_s=profile_interval_s, max_bytes=16 * 1024 * 1024))
         tracker = FrameTracker(args.launch_monotonic_ns)
         last_profile_ns = None
         first_api_window = first_connected_window = None
@@ -551,7 +552,7 @@ def collect(args, stop_event: threading.Event | None = None, boot_metrics: bool 
         deadline = time.monotonic() + args.duration_s
         while not stop_event.is_set() and time.monotonic() < deadline:
             sample_start = time.monotonic_ns()
-            if profile is not None and (last_profile_ns is None or sample_start - last_profile_ns >= 1_000_000_000):
+            if profile is not None and (last_profile_ns is None or sample_start - last_profile_ns >= int(profile_interval_s * 1_000_000_000)):
                 if profile.sample():
                     last_profile_ns = sample_start
                 else:
@@ -663,7 +664,8 @@ def collect(args, stop_event: threading.Event | None = None, boot_metrics: bool 
     if profile_enabled:
         result["boot90_profile"] = {"jsonl_path": str(output.with_name(output.stem + ".boot90-profile.jsonl")),
                                     "max_bytes": 16 * 1024 * 1024,
-                                    "sample_interval_s": 1.0,
+                                    "sample_interval_s": profile_interval_s,
+                                    "sample_interval_note": "requested minimum; actual intervals follow collector sampling",
                                     "mapping": "PID starttime verified; cmdline/comm discovery with exec registration API available"}
     if boot_metrics if boot_metrics is not None else getattr(args, "boot_metrics", False):
         result["boot_milestones"] = build_boot_milestones(
@@ -698,13 +700,16 @@ def parser():
                         help="Record boot_milestones in summary JSON")
     result.add_argument("--boot90-profile", action="store_true",
                         help="sample selected process threads and cgroup counters to a bounded JSONL sidecar")
+    result.add_argument("--boot90-profile-interval-s", type=float, default=1.0,
+                        help="minimum profile sampling interval in seconds (1–10; default 1)")
     return result
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
     if (not 1 <= args.duration_s <= 3600 or not .1 <= args.interval_s <= 10 or
-            not .05 <= args.http_timeout_s <= 5 or not 4096 <= args.max_output_bytes <= MAX_JSONL):
+            not .05 <= args.http_timeout_s <= 5 or not 4096 <= args.max_output_bytes <= MAX_JSONL or
+            not 1 <= args.boot90_profile_interval_s <= 10):
         parser().error("duration, interval, timeout, or output bound is outside the supported range")
     if args.launch_monotonic_ns <= 0:
         parser().error("launch monotonic timestamp must be positive")
