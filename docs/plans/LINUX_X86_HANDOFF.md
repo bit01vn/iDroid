@@ -31,8 +31,19 @@ Kế hoạch tiếp theo cho GPT‑6 Luna — [Boot đến Home trong ≤90 giâ
   - **2-boot `B384` repeat (`/tmp/b90.t05a-tb384bg80.20261231/run`, `--tb-mib 384 --bg-tb-mib 80`, `build/boot90/T05a-tb384-bg80.md`):**
     - **Cold:** `frame_encode = 20.997 s`, `frame_to_A = 65.120 s` (`-2.05 s` vs `BG96`), **`A_confirmed = 86.117 s` (≤ 90 s)**, `B_confirmed = 93.955 s`, `memory.events.max = 0`, `swap = 0.0 MiB`, `max_mem = 15.25 GiB`, `sheds = 85` (down from 104).
     - **Warm:** `frame_encode = 18.707 s`, `frame_to_A = 55.718 s`, **`A_confirmed = 74.424 s` (≤ 90 s)**, **`B_confirmed = 81.328 s`** (`B_upper = 81.802 s`, `A_to_B = 6.903 s` — **8.67 s under 90 s!**), `memory.events.max = 0`, `swap = 0.0 MiB`, `max_mem = 15.08 GiB`, `sheds = 35` (lowest ever).
+  - **T11 5+5 Interleaved Acceptance Gate (`build/boot90/T11-5x5-acceptance.md`, `build/boot90/T11-5x5-all.csv`, `/tmp/b90.t11-gate.20261231/{X1..Y5}`):**
+    - Compared **X** (`sealed-tsd-candidate/ikernel` + `--tb-mib 128`) vs **Y** (`PRIO` `cc695920` `ikernel` `985d9a94...` + `--tb-mib 384 --bg-tb-mib 80`), `pad-13` refresh, `--boot90-profile` OFF, `--soak-after-b`:
+    - **Cold (n=5):**
+      - `A_confirmed`: X median `99.633 s` (`0/5 ≤ 90 s`) vs **Y median `86.156 s`** (`min 84.128 s`, `max 86.426 s`, **`5/5 ≤ 90 s` — PASS, `-13.477 s`**).
+      - `B_confirmed`: X median `113.302 s` (`0/5`) vs Y median `94.720 s` (`min 92.598 s`, `max 95.413 s`, `0/5` — `+4.720 s` over 90 s).
+      - `memory_events_delta.max`: X `9,365–11,445` vs **Y `0–0`** (`oom = 0`, `oom_kill = 0`).
+    - **Warm (n=5):**
+      - `A_confirmed`: X median `89.741 s` (`3/5`) vs **Y median `74.199 s`** (`min 73.524 s`, `max 78.108 s`, **`5/5 ≤ 90 s` — PASS, `-15.542 s`**).
+      - `B_confirmed`: X median `102.625 s` (`0/5`) vs **Y median `78.561 s`** (`min 76.167 s`, `max 84.488 s`, **`5/5 ≤ 90 s` — PASS, `-24.064 s`**; `B_upper` `5/5`, max `85.469 s`).
+      - `memory_events_delta.max`: X `0–3` vs **Y `0–0`** (`oom = 0`, `oom_kill = 0`).
+    - **Health (20/20 phases):** `valid = 20/20`, `soak_completed = 20/20`, `poll_errors = 0`, `crash/segfault/fatal/panic = 0`, `watchdog` `0–2` (≤ X `1–2`).
 - **Next:**
-  - Run profile-OFF confirmation + **T11** 5×X + 5×Y interleaved acceptance gate (`PRIO` `cc695920` + `--tb-mib 256 --bg-tb-mib 96` or `--tb-mib 384 --bg-tb-mib 80`) and manual UI smoke check (Settings/Home/swipe), then wire validated default TB sizing cleanly via SOLID config policy. If Cold `B_confirmed ≤ 90 s` (currently `93.69 s`, `-3.69 s` gap) is also targeted, focus on first-swipe latency in `A -> B` (`7.6 s`) and Pre-Frame-1 (`18.9 s`).
+  - **T11 PASSES** for **Cold A (5/5)**, **Warm A (5/5)**, **Warm B (5/5)**, and all memory/stability invariants; **Cold B (`94.720 s` median)** is the only remaining criterion `+4.720 s` over 90 s (plus manual UI smoke check on Y). Next: return to T04 on Y baseline targeting Cold `A -> B` (`8.3–9.6 s`, 2nd swipe retry) or Cold `frame -> A` to bring Cold B `5/5 ≤ 90 s`, and wire validated `384/80` TB sizing cleanly via SOLID config policy once Cold B passes.
 
 ## Private mode phase 46: Patch 22 Async GOTO_TB bring-up, QEMU LTO/PGO/Clang trials, and build cleanup
 

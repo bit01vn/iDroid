@@ -1,6 +1,6 @@
 # Linux x86_64 — kế hoạch giảm thời gian boot xuống ≤90 giây
 
-**Đang triển khai. Cả Cold A (`86,07 / 86,12 s`) lẫn Warm A/B (`74,43 / 82,01 s` và `74,42 / 81,33 s`) đã đạt ≤90 giây với `memory.events.max = 0` và `swap = 0,0 MiB` trên `PRIO` (`cc695920`) + T05a (`--tb-mib 256 --bg-tb-mib 96` và `--tb-mib 384 --bg-tb-mib 80`); sẵn sàng chạy T11 nghiệm thu 5+5.** Đọc [handoff pha 45–47](LINUX_X86_HANDOFF.md)
+**Đang triển khai. Nghiệm thu T11 (5+5 xen kẽ) đã PASS Cold A (`5/5`, median `86,156 s`), Warm A (`5/5`, median `74,199 s`), Warm B (`5/5`, median `78,561 s`) và `memory.events.max = 0` (`10/10` pha Y); chỉ còn Cold B (`0/5`, median `94,720 s`, thiếu `4,720 s`) và kiểm tra UI thủ công.** Đọc [handoff pha 45–47](LINUX_X86_HANDOFF.md)
 và AGENTS.md. Dùng kế hoạch này cho mốc 90 giây trước khi quay lại
 [kế hoạch 30 giây](LINUX_X86_BOOT_30S.md). Phạm vi là Ubuntu native, i5-13500,
 iPadOS đã khởi tạo Data, NVIDIA, độ phân giải gốc, panel native, QEMU private.
@@ -506,6 +506,7 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   riêng mở Settings, về Home, vuốt hai chiều và xem hình có lỗi không.
   Nếu chưa đạt, ghi số giây còn thiếu theo pha và quay T04 trên baseline
   tốt nhất. Nếu đạt, ghi kết quả ở đầu handoff kèm hash và phạm vi kiểm chứng.
+  Đã chạy 5+5 xen kẽ (`build/boot90/T11-5x5-acceptance.md`, `build/boot90/T11-5x5-all.csv`, `/tmp/b90.t11-gate.20261231/{X1..Y5}`): Y (`PRIO` `cc695920` + `--tb-mib 384 --bg-tb-mib 80`) **PASS** Cold A (`5/5`, median `86,156 s`, max `86,426 s` vs X `99,633 s`), **PASS** Warm A (`5/5`, median `74,199 s`, max `78,108 s` vs X `89,741 s`), **PASS** Warm B (`5/5`, median `78,561 s`, max `84,488 s` vs X `102,625 s`), **PASS** memory/soak/crash/watchdog (`memory.events.max = 0`, `oom = 0`, `oom_kill = 0`, `20/20` valid, `0` poll errors/crashes). Chỉ còn Cold B `0/5` (median `94,720 s`, max `95,413 s`, thiếu `4,720 s` median / `5,413 s` max) và kiểm tra UI thủ công trên Y.
 
 ### Biên bản sau mỗi phiên
 
