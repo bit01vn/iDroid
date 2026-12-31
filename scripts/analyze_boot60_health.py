@@ -13,6 +13,82 @@ import sys
 
 WATCHDOG = re.compile(r'\bwatchdog\b', re.IGNORECASE)
 CRASH = re.compile(r'\bcrash(?:ed|es|ing)?\b', re.IGNORECASE)
+ERROR_INTERVALS = ("prestart", "active", "stopping", "poststop", "overlap_unknown")
+
+
+def integer(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def classify_sample(start, end, host_start, host_stop, host_stop_complete):
+    """Classify a collector sample only when its full interval fits one phase."""
+    if not all(integer(value) for value in (start, end, host_start, host_stop, host_stop_complete)):
+        return "overlap_unknown"
+    if not (start <= end and host_start <= host_stop <= host_stop_complete):
+        return "overlap_unknown"
+    if end <= host_start:
+        return "prestart"
+    if start >= host_stop_complete:
+        return "poststop"
+    if start >= host_stop:
+        return "stopping" if end <= host_stop_complete else "overlap_unknown"
+    if start >= host_start and end <= host_stop:
+        return "active"
+    return "overlap_unknown"
+
+
+def collector_error_attribution(directory: Path, result: dict) -> dict:
+    """Attribute error-bearing samples; summary request errors remain whole-window totals."""
+    summary = None
+    try:
+        value = json.loads((directory / "metrics.jsonl.summary.json").read_text(encoding="utf-8"))
+        summary = value.get("panel_request_errors") if isinstance(value, dict) else None
+        if not integer(summary) or summary < 0:
+            summary = None
+    except (OSError, UnicodeError, ValueError, AttributeError):
+        pass
+    marks = tuple(result.get(key) for key in
+                  ("host_start_ns", "host_stop_ns", "host_stop_complete_ns"))
+    if not all(integer(mark) for mark in marks) or not marks[0] <= marks[1] <= marks[2]:
+        return {"summary_panel_request_errors": summary, "error_sample_count": None,
+                "by_interval": dict.fromkeys(ERROR_INTERVALS),
+                "reason": "missing or invalid host start/stop timestamps; legacy interval attribution unknown"}
+
+    counts = dict.fromkeys(ERROR_INTERVALS, 0)
+    sample_errors = 0
+    malformed = False
+    try:
+        with (directory / "metrics.jsonl").open(encoding="utf-8") as source:
+            for line in source:
+                if not line.strip():
+                    continue
+                try:
+                    sample = json.loads(line)
+                except (ValueError, TypeError):
+                    malformed = True
+                    continue
+                if not isinstance(sample, dict):
+                    malformed = True
+                    continue
+                panel = sample.get("panel")
+                is_error = isinstance(panel, dict) and bool(panel.get("unknown"))
+                if not is_error:
+                    continue
+                sample_errors += 1
+                interval = classify_sample(sample.get("sample_start_monotonic_ns"),
+                                           sample.get("sample_end_monotonic_ns"), *marks)
+                counts[interval] += 1
+    except (OSError, UnicodeError):
+        return {"summary_panel_request_errors": summary, "error_sample_count": None,
+                "by_interval": dict.fromkeys(ERROR_INTERVALS),
+                "reason": "collector samples unavailable; interval attribution unknown"}
+    if malformed:
+        return {"summary_panel_request_errors": summary, "error_sample_count": None,
+                "by_interval": dict.fromkeys(ERROR_INTERVALS),
+                "reason": "malformed collector sample; interval attribution unknown"}
+    return {"summary_panel_request_errors": summary, "error_sample_count": sample_errors,
+            "by_interval": counts,
+            "reason": "sample counts are error-bearing collector intervals, not request-event counts"}
 
 
 def scan_ikernel(path: Path) -> dict:
@@ -52,10 +128,17 @@ def analyze(run: Path) -> dict:
     phases = {}
     for phase in ("cold", "warm"):
         directory = run / phase
+        try:
+            result = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+            if not isinstance(result, dict):
+                result = {}
+        except (OSError, UnicodeError, ValueError):
+            result = {}
         phases[phase] = {
             **scan_ikernel(directory / "ikernel.log"),
             "gpu_quiesced_not_clean": gpu_shutdown(directory / "gpu-host.log"),
             "memory_events_delta": memory_events(directory / "metrics.jsonl.summary.json"),
+            "collector_error_attribution": collector_error_attribution(directory, result),
         }
     return {"run_id": str(run), "phases": phases}
 

@@ -7,6 +7,15 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 S01 instrumentation checkpoint
+
+- Added validator `--full-host-services` and phase `host_start_ns`, `host_stop_ns`, `host_stop_complete_ns`. Boundaries refer to session commands, not user Start or browser presentation.
+- Health analyzer now attributes error-bearing sample intervals before, during and after session commands. Boundary overlap and missing legacy timestamps remain unknown; sample counts stay separate from request totals.
+- Added S02 conservative five-second profile windows and post-run sourced milestone enrichment. Process observation is distinct from spawn, and uncovered sampling intervals remain unknown.
+- Validation: 53 selected tests passed with 2 opt-in skips; subsequent health attribution passed 5 focused tests. Full integration verification follows.
+- S00 first cold A/B/U = 83.029/91.407/91.723 s. Warm and repeat overlays in progress. Y binary hashes match; manifest at `build/boot60/s00-manifest.json`.
+- S01 remains open for full-service live verification and browser presentation. No speedup claimed. Luna/Terra implemented bounded modules; parent reviews and manages host runs.
+
 ## Boot60 implementation checkpoint · reporting and health analysis
 
 - Implemented `scripts/report_boot60.py`, reusing boot90 artifact validation with a separate 60-second evaluation. Requires real B readiness bound, ordered frame/input timestamps, explicit 30-second post-B soak, cold/warm phases and unique resolved run paths. CLI returns nonzero when any phase fails.

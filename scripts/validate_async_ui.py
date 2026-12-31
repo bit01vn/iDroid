@@ -517,8 +517,10 @@ def run_command(command, environment, log, timeout, limit=2 * 1024 * 1024):
 def execute_session(action, environment, args, state, log):
     cmd = [sys.executable, '-m', 'tools.linux_x86.linux_session', action]
     if action == 'start':
-        cmd += ['--root', str(args.output / 'merged'), '--gpu', '--surface-ram', str(args.surface_mib),
-                '--no-host-network', '--no-host-audio', '--panel-port', str(args.panel_port),
+        cmd += ['--root', str(args.output / 'merged'), '--gpu', '--surface-ram', str(args.surface_mib)]
+        if not getattr(args, 'full_host_services', False):
+            cmd += ['--no-host-network', '--no-host-audio']
+        cmd += ['--panel-port', str(args.panel_port),
                 '--web-port', str(args.web_port), '--translation-cache-mib', str(args.tb_mib)]
         if args.mode == 'async':
             cmd += ['--shared-tb-multi', '--shared-tb-async', '--shared-tb-dir', str(args.output / 'cache')]
@@ -620,6 +622,8 @@ def observe_boot(args, env, state, name):
         collector = start_collector(args, state, artifact, name, result['start_ns'])
         result['collector_ready_ns'] = time.monotonic_ns()
         result['session_start_command_ns'] = time.monotonic_ns()
+        result['host_start_ns'] = result['session_start_command_ns']
+        result['host_services_enabled'] = bool(getattr(args, 'full_host_services', False))
         rc = execute_session('start', session_env, args, state, artifact / 'start.log')
         result['start_exit'] = rc
         if rc:
@@ -715,7 +719,9 @@ def observe_boot(args, env, state, name):
             if latest:
                 snapshot = latest
             (artifact / 'session-before-stop.json').write_text(json.dumps(snapshot, indent=2) + '\n')
+            result['host_stop_ns'] = time.monotonic_ns()
             result['stop_exit'] = execute_session('stop', session_env, args, state, artifact / 'stop.log')
+            result['host_stop_complete_ns'] = time.monotonic_ns()
             if result['stop_exit']:
                 result['cleanup_error'] = 'session stop returned nonzero; namespace teardown required'
             for role in ('ikernel', 'gpu-host', 'web-panel', 'host-network', 'host-audio', 'shared_tb_async_writer'):
@@ -825,6 +831,8 @@ def main():
                         help='wait for phase/home-verified.json before starting soak')
     parser.add_argument('--observe-home', action='store_true',
                         help='run observe_private_home alongside panel polling')
+    parser.add_argument('--full-host-services', action='store_true',
+                        help='enable host network and audio bridges for full-session runs')
     parser.add_argument('--home-retry-fresh-frame', action='store_true',
                         help='retry Home swipes only after a newer A frame published after the last swipe')
     parser.add_argument('--soak-after-b', action='store_true',

@@ -85,6 +85,22 @@ class UiRunnerTest(unittest.TestCase):
                 runner.execute_session('start', {}, args, Path(temp), Path(temp) / 'log')
                 self.assertNotIn('--shared-tb-async', call.call_args.args[0])
 
+    def test_full_host_services_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            args = argparse.Namespace(output=base, surface_mib=128, panel_port=32100,
+                                      web_port=32101, tb_mib=64, mode='private')
+            with patch.object(runner, 'run_command', return_value=0) as call:
+                runner.execute_session('start', {}, args, base, base / 'log')
+                default = call.call_args.args[0]
+                self.assertIn('--no-host-network', default)
+                self.assertIn('--no-host-audio', default)
+                args.full_host_services = True
+                runner.execute_session('start', {}, args, base, base / 'log')
+                full = call.call_args.args[0]
+                self.assertNotIn('--no-host-network', full)
+                self.assertNotIn('--no-host-audio', full)
+
     def test_missing_frames_aborts_without_soak_and_stops(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
@@ -480,6 +496,10 @@ class UiRunnerTest(unittest.TestCase):
             self.assertEqual(result['home_verification']['stream'], 's-obs')
             self.assertEqual(result['home_verification']['connection_generation'], 2)
             self.assertGreaterEqual(result['home_response_ns'], result['home_appearance_ns'])
+            saved = json.loads((phase_dir / 'result.json').read_text())
+            self.assertLessEqual(saved['host_start_ns'], saved['host_stop_ns'])
+            self.assertLessEqual(saved['host_stop_ns'], saved['host_stop_complete_ns'])
+            self.assertFalse(saved['host_services_enabled'])
 
     def test_home_observer_preserves_retry_poll_and_stability_settings(self):
         from PIL import Image
