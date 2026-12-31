@@ -872,6 +872,43 @@ r.inner(args)
             self.assertTrue(confirmed['log_present'])
             self.assertTrue(confirmed['exec_page_cache_confirmed'])
 
+    def test_hybrid_shared_jit_env_filtering_and_activation_evidence(self):
+        parent_env = {
+            'PATH': '/usr/bin',
+            'IDROID_QEMU_HYBRID_SHARED_JIT': '/tmp/inherited-jit',
+            'IDROID_QEMU_ACTIVATION_LOG': '/tmp/inherited.log',
+            'QEMU_AUDIO_DRV': 'none',
+        }
+        filtered = runner.filtered_session_environment(parent_env)
+        self.assertEqual(filtered, {'PATH': '/usr/bin'})
+
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            default_env = runner.session_environment(filtered, state, False, hybrid_shared_jit=False)
+            self.assertNotIn('IDROID_QEMU_HYBRID_SHARED_JIT', default_env)
+            self.assertNotIn('IDROID_QEMU_ACTIVATION_LOG', default_env)
+
+            enabled_env = runner.session_environment(filtered, state, False, hybrid_shared_jit=True)
+            jit_dir = state / 'hybrid-shared-jit'
+            self.assertTrue(jit_dir.is_dir())
+            self.assertEqual(jit_dir.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(enabled_env['IDROID_QEMU_HYBRID_SHARED_JIT'], str(jit_dir))
+            self.assertEqual(enabled_env['IDROID_QEMU_ACTIVATION_LOG'], str(state / 'qemu-activation.log'))
+
+            missing = runner.read_activation_evidence(state)
+            self.assertFalse(missing['log_present'])
+            self.assertFalse(missing['hybrid_shared_jit_confirmed'])
+
+            (state / 'qemu-activation.log').write_text('hybrid_shared_jit=0\n', encoding='utf-8')
+            unconfirmed = runner.read_activation_evidence(state)
+            self.assertTrue(unconfirmed['log_present'])
+            self.assertFalse(unconfirmed['hybrid_shared_jit_confirmed'])
+
+            (state / 'qemu-activation.log').write_text('hybrid_shared_jit=1\n', encoding='utf-8')
+            confirmed = runner.read_activation_evidence(state)
+            self.assertTrue(confirmed['log_present'])
+            self.assertTrue(confirmed['hybrid_shared_jit_confirmed'])
+
 
 if __name__ == '__main__':
     unittest.main()

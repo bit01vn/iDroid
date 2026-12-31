@@ -42,6 +42,7 @@
 #include "log.h"
 #include "path.h"
 #include "signals.h"
+#include "syscall_profile.h"
 #include "threads.h"
 #include "tcp_endpoints.h"
 #include "ipc.h"
@@ -77,6 +78,7 @@ void usage() {
           "[--p-cores PROGRAMS] [--e-cores PROGRAMS] [--p-cores-apps] [--e-cores-widgets] [--launch-readahead-ms MS] "
           "[--avc-decoder] [--hevc-decoder] [--vp9-decoder] [--av1-decoder] "
           "[--syscall-user-dispatch [--exec-validation-helper /host/executable]] "
+          "[--syscall-profile] "
           "/guest/program [args...]\n");
   exit(2);
 }
@@ -144,6 +146,7 @@ int main(int argc, char** argv) {
     if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
     else if (!strcmp(argv[i], "--direct-lookup")) path::g_direct_lookup = true;
     else if (!strcmp(argv[i], "--syscall-user-dispatch")) syscall_user_dispatch = true;
+    else if (!strcmp(argv[i], "--syscall-profile")) profile::g_syscall_profile = true;
     else if (!strcmp(argv[i], "--exec-validation-helper") && i + 1 < argc)
       exec_validation_helper = argv[++i];
     else if (!strcmp(argv[i], "--avc-decoder")) avc::requested |= avc::kAvc;
@@ -272,6 +275,8 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--only") && i + 1 < argc) snprintf(g_log_only, sizeof g_log_only, "%s", argv[++i]);
     else usage();
   }
+  if (const char* sp = getenv("IDROID_IKERNEL_SYSCALL_PROFILE"); sp && strcmp(sp, "1") == 0)
+    profile::g_syscall_profile = true;
   if (!root || i >= argc) usage();
   // With one CPU what a watcher waits for can only come once it stops.
   if (sysconf(_SC_NPROCESSORS_ONLN) <= 1) shm::g_spin_cap_us = 0;

@@ -7,6 +7,16 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 Track A (`E01`/`Z3` PoC), Track B (`F02` live syscall profile), and C01 collector
+
+- **C01 official collector (`scripts/collect_cgroup_process_cpu.py`, `scripts/test_collect_cgroup_process_cpu.py` — 5/5 tests pass):** Replaced ad-hoc probe with bounded, PID-reuse-safe `/proc` + cgroup collector/summarizer (`--interval-s`, `--max-bytes`, `--duration-s`).
+- **Track A (`docs/plans/LINUX_X86_SHARED_TRANSLATION_ARCHITECTURE.md`, `tools/linux_x86/patches/qemu-10.2-hybrid-shared-jit.patch`):**
+  - **E01 full-session duplication (`D03/cold/session/tcg-diagnostics/`):** `531` files, `265` PIDs, `36,190` `translation_batch`es, **`37,058,560` translations**, **`356.377 s` total `translate_s`** (`~41.6%` of `857.08 s` cgroup CPU).
+  - **Z3 PoC (`build/host-kernel-tools/qemu-z3-hybrid/qemu-aarch64`, SHA256 `dfa19374...`, `--hybrid-shared-jit`):** Hybrid Fixed-VA `dyld_shared_cache` shared JIT (`0x600000000000`, `-no-pie`, `guest_base=0x100000000000`, native `GOTO_TB`/`GOTO_PTR` chaining for shared-to-shared, `private` fallback). Passed 4-process `fork()` synthetic ARM64 loop fixture (`shared_hits > 0`, `0` new translations in child/process 2). On live guest boot (`Z3_01`, `Z3_PS3`), `launchd` and `fsck` (`pid 2`) executed `dyld` (`0x180484e47..0x180600d48`) with `hybrid_shared_jit=1 pid=25` confirmed, then `fsck` spun at `99.9%` CPU at guest PC `0x180600d48` (`cold produced no observed frame before deadline`). Status: **INCOMPLETE / IN-PROGRESS PoC** (needs investigation of `CF_PCREL` / `0x180600d48` loop in `fsck`).
+- **Track B (`docs/plans/LINUX_X86_SYSCALL_IPC_PROFILE.md`, `kernel/syscall_profile.h`, `build/linux-arm64-prof/ikernel`):**
+  - Added bounded default-OFF `--syscall-profile` (`IDROID_IKERNEL_SYSCALL_PROFILE=1`, logging `ikernel[prof]:` to `kLogFd=1000` at `50k`/`150k`/`300k` traps and `B_exit`).
+  - Live cold `Y` boot `F02` (`/tmp/b60.f02.*/F02`, `SpringBoard` `pid 175`, `150,001` Darwin traps): `workq_kernreturn` (`9,719` calls, `559.39 s` thread-summed wall), `mach_msg2_trap` (`14,691`, `107.03 s`), `kevent_id` (`12,168`, `35.20 s`), `ulock_wait2` (`17,441`, `34.44 s`), `ulock_wait` (`455`, `10.40 s`), `ulock_wake` (`17,236`, `1.98 s`), `madvise` (`12,136`, `1.35 s`), `bsdthread_ctl` (`4,984`, `0.50 s`), `getattrlist` (`3,578`, `0.56 s`), `mach_port_deallocate` (`6,171`, `0.47 s`), `mig` (`< 0.6 s`). Confirms non-blocking `ikernel` trap CPU in `SpringBoard` is ~4–5 s across 150k traps, while `syscall_s` in `D03` is dominated by blocking/waiting (`ulock_wait2`, `mach_msg2_trap`, `kevent_id`).
+
 ## Boot60 Z2 valid rerun (`Z2_02` vs `Y04`), C01 210-PID accounting, and Phase B review
 
 - **D01 (`Z2_02` vs `Y04`, profile OFF, `Z2` SHA256 `f8c4c91b...`) — REJECTED:**

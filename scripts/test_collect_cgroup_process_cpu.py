@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Unit tests for scripts/collect_cgroup_process_cpu.py."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import collect_cgroup_process_cpu as collector
+
+
+class TestCollectCgroupProcessCpu(unittest.TestCase):
+    def test_parse_proc_stat_handles_spaces_and_parens_in_comm(self) -> None:
+        # 22 fields: pid (comm) state ppid pgrp session tty_nr tpgid flags
+        # minflt cminflt majflt cmajflt utime stime cutime cstime priority nice
+        # num_threads itrealvalue starttime
+        stat_line = (
+            "1234 (my (weird) proc) S 1 1234 1234 0 -1 4194304 "
+            "100 0 5 0 250 50 0 0 20 10 4 0 987654\n"
+        )
+        parsed = collector.parse_proc_stat(stat_line)
+        self.assertEqual(parsed["comm"], "my (weird) proc")
+        self.assertEqual(parsed["minflt"], 100)
+        self.assertEqual(parsed["majflt"], 5)
+        self.assertEqual(parsed["utime"], 250)
+        self.assertEqual(parsed["stime"], 50)
+        self.assertEqual(parsed["nice"], 10)
+        self.assertEqual(parsed["starttime"], 987654)
+
+    def test_parse_proc_status(self) -> None:
+        status_text = (
+            "Name:\ttest\n"
+            "VmRSS:\t   4096 kB\n"
+            "voluntary_ctxt_switches:\t120\n"
+            "nonvoluntary_ctxt_switches:\t15\n"
+        )
+        parsed = collector.parse_proc_status(status_text)
+        self.assertEqual(parsed["vm_rss_kib"], 4096)
+        self.assertEqual(parsed["voluntary_ctxt_switches"], 120)
+        self.assertEqual(parsed["nonvoluntary_ctxt_switches"], 15)
+
+    def test_extract_guest_name_qemu_aarch64(self) -> None:
+        cmdline = b"/usr/bin/qemu-aarch64\x00-L\x00/rootfs\x00-E\x00FOO=1\x00/usr/bin/ikernel\x00--flag\x00"
+        self.assertEqual(collector.extract_guest_name("qemu-aarch64", cmdline), "ikernel")
+
+        non_qemu_cmdline = b"/usr/bin/python3\x00script.py\x00"
+        self.assertEqual(collector.extract_guest_name("python3", non_qemu_cmdline), "python3")
+
+    def test_summarize_separates_pid_reuse_and_computes_deltas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "samples.jsonl"
+            samples = [
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 1_000_000, "throttled_usec": 100_000, "nr_throttled": 1},
+                    "processes": [
+                        {
+                            "pid": 42,
+                            "starttime": 100,
+                            "comm": "qemu-aarch64",
+                            "guest_name": "ikernel",
+                            "nice": 0,
+                            "user_s": 1.0,
+                            "system_s": 0.5,
+                            "cpu_s": 1.5,
+                            "minflt": 10,
+                            "majflt": 1,
+                            "vm_rss_kib": 2048,
+                            "voluntary_ctxt_switches": 20,
+                            "nonvoluntary_ctxt_switches": 2,
+                        }
+                    ],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 3_500_000, "throttled_usec": 250_000, "nr_throttled": 2},
+                    "processes": [
+                        {
+                            "pid": 42,
+                            "starttime": 100,
+                            "comm": "qemu-aarch64",
+                            "guest_name": "ikernel",
+                            "nice": 0,
+                            "user_s": 2.0,
+                            "system_s": 1.0,
+                            "cpu_s": 3.0,
+                            "minflt": 25,
+                            "majflt": 2,
+                            "vm_rss_kib": 4096,
+                            "voluntary_ctxt_switches": 50,
+                            "nonvoluntary_ctxt_switches": 5,
+                        },
+                        # Same PID 42, different starttime -> must NOT bridge!
+                        {
+                            "pid": 42,
+                            "starttime": 999,
+                            "comm": "qemu-aarch64",
+                            "guest_name": "ikernel",
+                            "nice": 5,
+                            "user_s": 0.2,
+                            "system_s": 0.1,
+                            "cpu_s": 0.3,
+                            "minflt": 5,
+                            "majflt": 0,
+                            "vm_rss_kib": 1024,
+                            "voluntary_ctxt_switches": 10,
+                            "nonvoluntary_ctxt_switches": 1,
+                        },
+                    ],
+                },
+            ]
+            jsonl_path.write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n",
+                encoding="utf-8",
+            )
+
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertEqual(summary["sample_count"], 2)
+            self.assertEqual(summary["covered_ns"], 1_000_000_000)
+            self.assertAlmostEqual(summary["cgroup_usage_s_delta"], 2.5)
+            self.assertAlmostEqual(summary["cgroup_throttled_s_delta"], 0.15)
+            self.assertAlmostEqual(summary["observed_process_cpu_s_sum"], 1.5)
+            self.assertAlmostEqual(summary["unobserved_or_short_lived_s"], 1.0)
+            self.assertEqual(len(summary["identities"]), 2)
+
+            ikernel_agg = summary["by_guest_name"]["ikernel"]
+            self.assertEqual(ikernel_agg["identity_count"], 2)
+            self.assertEqual(ikernel_agg["nice_values"], [0, 5])
+            self.assertAlmostEqual(ikernel_agg["cpu_s_delta"], 1.5)
+            self.assertAlmostEqual(ikernel_agg["max_rss_mib"], 4.0)
+            self.assertEqual(ikernel_agg["minflt_delta"], 15)
+            self.assertEqual(ikernel_agg["majflt_delta"], 1)
+            self.assertEqual(ikernel_agg["voluntary_ctxt_switches_delta"], 30)
+            self.assertEqual(ikernel_agg["nonvoluntary_ctxt_switches_delta"], 3)
+
+    def test_collect_loop_respects_max_bytes_bound(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cgroup_dir = tmp_path / "cg"
+            cgroup_dir.mkdir()
+            (cgroup_dir / "cpu.stat").write_text("usage_usec 1000\nthrottled_usec 0\nnr_throttled 0\n")
+            (cgroup_dir / "cgroup.stat").write_text("nr_descendants 0\n")
+            (cgroup_dir / "memory.current").write_text("1024\n")
+            (cgroup_dir / "cgroup.procs").write_text("")
+
+            out_path = tmp_path / "out.jsonl"
+            # Bound to 300 bytes: should write 1 sample and stop before exceeding 300 bytes.
+            written = collector.collect_loop(
+                cgroup_dir=cgroup_dir,
+                out_path=out_path,
+                interval_s=0.5,
+                max_bytes=300,
+                duration_s=5.0,
+                proc_root=tmp_path,
+            )
+            self.assertEqual(written, 1)
+            self.assertLessEqual(out_path.stat().st_size, 300)
+
+
+if __name__ == "__main__":
+    unittest.main()

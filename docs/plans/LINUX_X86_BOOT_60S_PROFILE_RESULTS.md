@@ -52,6 +52,8 @@ D04 (sampler `CLOCK_THREAD_CPUTIME_ID` 200 Hz trên `SpringBoard` luồng chính
 - `Z1` (`CPUJumpCache` 2-way, `Z1_01` tắt profile): Cold `20,942 / 86,578 / 94,515 / 94,738 s`, Warm `19,339 / 74,737 / 78,322 / 79,100 s` — không cải thiện so với Y, loại bỏ theo S07.
 - `Z2` (`exec_page_cache` opt-in `IDROID_QEMU_EXEC_PAGE_CACHE=1`, `Z2_01` tắt profile): Cold `20,845 / 85,479 / 94,508 / 94,631 s`, Warm `19,290 / 74,505 / 78,348 / 78,446 s` — **INCONCLUSIVE / INVALID** (bị `filtered_session_environment()` lọc mất `IDROID_QEMU_EXEC_PAGE_CACHE=1`).
 - `Z2` chạy lại hợp lệ (`Z2_02`, `--exec-page-cache`, xác nhận `exec_page_cache=1` trong `effective_config`, tắt profile): Cold `19,945 / 81,677 / 90,595 / 90,890 s`, Warm `19,296 / 74,347 / 77,285 / 78,185 s` so với đối chứng `Y04` (`91,577 s` cold / `77,114 s` warm) — chênh `-0,75%` cold / `+1,39%` warm, **REJECTED** theo S07.
+- `E01` (`D03/cold/session/tcg-diagnostics/`): `265` PID, `37.058.560` translations, `356,377 s` `translate_s` (`~41,6%` của `857,08 s` CPU cgroup). `Z3` PoC (`qemu-10.2-hybrid-shared-jit.patch`) pass fixture 4-process `fork()`, nhưng trên live boot `fsck` quay `99,9%` CPU tại `0x180600d48` (chưa ra frame trong 180 s).
+- `F02` (`--syscall-profile`, `SpringBoard` `pid 175`, `150.001` traps): `workq_kernreturn` `559,39 s`, `mach_msg2_trap` `107,03 s`, `kevent_id` `35,20 s`, `ulock_wait2` `34,44 s` (chờ bị chặn); các trap không chặn (`ulock_wake`, `madvise`, `bsdthread_ctl`, `getattrlist`, `mig`, ...) chỉ ~4–5 s.
 
 Mốc spawn thực của SpringBoard/backboardd và GPU submit đầu chưa xác định khi không có timestamp nguồn; thời điểm process được sampler thấy không phải thời điểm spawn. Không quy phần dư cho futex hay một dịch vụ cụ thể.
 

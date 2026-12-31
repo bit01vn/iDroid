@@ -221,6 +221,9 @@ case "${1:-}" in
     if [ "${IDROID_SESSION_TRACE_TIMELINE:-}" = 1 ]; then
       set -- "$@" --log timeline
     fi
+    if [ "${IDROID_IKERNEL_SYSCALL_PROFILE:-}" = 1 ]; then
+      set -- "$@" --syscall-profile
+    fi
     if [ -n "${IDROID_SESSION_IKERNEL_DIAG_ARGS:-}" ]; then
       _diag_flag=""
       for _diag_token in $IDROID_SESSION_IKERNEL_DIAG_ARGS; do

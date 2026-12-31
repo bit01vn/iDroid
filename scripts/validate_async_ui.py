@@ -386,6 +386,7 @@ class _LimitedReader:
 TCG_DIAGNOSTICS_ENV = 'IDROID_QEMU_TCG_DIAGNOSTICS'
 GPU_HOST_P_CORES_ENV = 'IDROID_GPU_HOST_P_CORES'
 EXEC_PAGE_CACHE_ENV = 'IDROID_QEMU_EXEC_PAGE_CACHE'
+HYBRID_SHARED_JIT_ENV = 'IDROID_QEMU_HYBRID_SHARED_JIT'
 ACTIVATION_LOG_ENV = 'IDROID_QEMU_ACTIVATION_LOG'
 
 
@@ -395,17 +396,27 @@ def filtered_session_environment(environment):
             if not key.startswith(('IDROID_', 'QEMU_'))}
 
 
-def session_environment(environment, state, enabled, exec_page_cache=False):
-    """Keep diagnostics and exec page cache opt-in and scope QEMU output to this phase."""
+def session_environment(environment, state, enabled, exec_page_cache=False, hybrid_shared_jit=False, syscall_profile=False):
+    """Keep diagnostics, exec page cache, and hybrid shared JIT opt-in and scope QEMU output to this phase."""
     result = dict(environment)
     result.pop(TCG_DIAGNOSTICS_ENV, None)
     result.pop(EXEC_PAGE_CACHE_ENV, None)
+    result.pop(HYBRID_SHARED_JIT_ENV, None)
     result.pop(ACTIVATION_LOG_ENV, None)
+    result.pop('IDROID_IKERNEL_SYSCALL_PROFILE', None)
     if enabled:
         result[TCG_DIAGNOSTICS_ENV] = str(Path(state) / 'tcg-diagnostics')
     if exec_page_cache:
         result[EXEC_PAGE_CACHE_ENV] = '1'
         result[ACTIVATION_LOG_ENV] = str(Path(state) / 'qemu-activation.log')
+    if hybrid_shared_jit:
+        jit_dir = Path(state) / 'hybrid-shared-jit'
+        jit_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        jit_dir.chmod(0o700)
+        result[HYBRID_SHARED_JIT_ENV] = str(jit_dir)
+        result.setdefault(ACTIVATION_LOG_ENV, str(Path(state) / 'qemu-activation.log'))
+    if syscall_profile:
+        result['IDROID_IKERNEL_SYSCALL_PROFILE'] = '1'
     return result
 
 
@@ -413,11 +424,17 @@ def read_activation_evidence(state):
     """Read QEMU activation log from state directory before cleanup."""
     log_path = Path(state) / 'qemu-activation.log'
     if not log_path.exists():
-        return {'log_present': False, 'exec_page_cache_confirmed': False, 'raw': None}
+        return {
+            'log_present': False,
+            'exec_page_cache_confirmed': False,
+            'hybrid_shared_jit_confirmed': False,
+            'raw': None,
+        }
     raw = log_path.read_text(encoding='utf-8', errors='replace')
     return {
         'log_present': True,
         'exec_page_cache_confirmed': 'exec_page_cache=1' in raw,
+        'hybrid_shared_jit_confirmed': 'hybrid_shared_jit=1' in raw,
         'raw': raw,
     }
 
@@ -722,7 +739,10 @@ def observe_boot(args, env, state, name, phase_setup_start_ns=None):
               'home_verification': None, 'home_appearance_ns': None, 'home_response_ns': None,
               'browser_observation': None, 'browser_home_response_ns': None,
               'tcg_diagnostics_enabled': bool(getattr(args, 'tcg_diagnostics', False)),
-              'requested_config': {'exec_page_cache': bool(getattr(args, 'exec_page_cache', False))},
+              'requested_config': {
+                  'exec_page_cache': bool(getattr(args, 'exec_page_cache', False)),
+                  'hybrid_shared_jit': bool(getattr(args, 'hybrid_shared_jit', False)),
+              },
               'effective_config': None,
               'frame_observations': [],
               'timing_notes': {'first_connected_s': 'poll start relative to start_ns',
@@ -736,8 +756,12 @@ def observe_boot(args, env, state, name, phase_setup_start_ns=None):
     collector = None
     snapshot = {}
     exec_page_cache_requested = bool(getattr(args, 'exec_page_cache', False))
+    hybrid_shared_jit_requested = bool(getattr(args, 'hybrid_shared_jit', False))
     session_env = session_environment(
-        env, state, result['tcg_diagnostics_enabled'], exec_page_cache=exec_page_cache_requested)
+        env, state, result['tcg_diagnostics_enabled'],
+        exec_page_cache=exec_page_cache_requested,
+        hybrid_shared_jit=hybrid_shared_jit_requested,
+        syscall_profile=bool(getattr(args, 'syscall_profile', False)))
     if getattr(args, 'browser_observe', False):
         session_env.update(
             IDROID_SESSION_BOOT60_OBSERVE_DIR=str(artifact),
@@ -877,12 +901,18 @@ def observe_boot(args, env, state, name, phase_setup_start_ns=None):
             activation_evidence = read_activation_evidence(state)
             result['effective_config'] = {
                 'exec_page_cache': activation_evidence['exec_page_cache_confirmed'],
+                'hybrid_shared_jit': activation_evidence['hybrid_shared_jit_confirmed'],
                 'activation_evidence': activation_evidence,
             }
             if exec_page_cache_requested and not activation_evidence['exec_page_cache_confirmed']:
                 result['activation_unverified'] = True
                 result['cleanup_error'] = (
                     'exec_page_cache requested but qemu-activation.log did not confirm exec_page_cache=1'
+                )
+            if hybrid_shared_jit_requested and not activation_evidence['hybrid_shared_jit_confirmed']:
+                result['activation_unverified'] = True
+                result['cleanup_error'] = (
+                    'hybrid_shared_jit requested but qemu-activation.log did not confirm hybrid_shared_jit=1'
                 )
             result['host_stop_ns'] = time.monotonic_ns()
             result['stop_exit'] = execute_session('stop', session_env, args, state, artifact / 'stop.log')
@@ -1030,6 +1060,10 @@ def main():
                         help='opt-in IDROID_QEMU_FD_OWNERSHIP=1 for async mode')
     parser.add_argument('--exec-page-cache', action='store_true',
                         help='opt-in IDROID_QEMU_EXEC_PAGE_CACHE=1 with activation log verification')
+    parser.add_argument('--hybrid-shared-jit', action='store_true',
+                        help='opt-in IDROID_QEMU_HYBRID_SHARED_JIT directory with activation log verification')
+    parser.add_argument('--syscall-profile', action='store_true',
+                        help='opt-in IDROID_IKERNEL_SYSCALL_PROFILE=1 for bounded ikernel syscall/IPC summary')
     parser.add_argument('--gpu-host-any-core', action='store_true',
                         help='disable linux_session default P-core-only affinity for gpu-host')
     parser.add_argument('--ikernel-diag-args', default=None,
