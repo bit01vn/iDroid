@@ -48,6 +48,7 @@ iterations and checks a checksum. Three alternating control/inline runs on
 | Inline | 140.22 ms | 140.53 ms | 138.16 ms | 140.22 ms |
 
 The median reduction in this narrow loop is 29.5%. This loop result does not
-establish a whole-boot speedup. A verify-mode cold boot is being run separately
-with the pad-13 refresh and fresh-frame Home retry protocol; its result will be
-recorded separately.
+establish a whole-boot speedup. A verify-mode cold boot and a no-verify
+control/inline cold pair were completed with the pad-13 refresh and fresh-frame
+Home retry protocol. The cold pair did not show a qualifying improvement; see
+[`LINUX_X86_A64_TB_STATE_INLINE_RESULTS.md`](LINUX_X86_A64_TB_STATE_INLINE_RESULTS.md).
