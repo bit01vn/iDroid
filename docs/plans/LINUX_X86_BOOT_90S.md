@@ -111,8 +111,15 @@ bracket bằng sequence dưới mmap lock; cache TLS giữ bản sao start/last/
 không giữ pointer node. Reader snapshot có read barrier trước recheck.
 
 Binary control/cache/verify và logs ở `build/boot90/pageflags-proto/`.
-Chưa có đo boot cho bản range-cache mới, chưa kết luận tăng tốc hay nghiệm
-thu cold ≤90 s. Bài test không thay thế kiểm chứng concurrency trên mọi host.
+Lượt cold đầu dùng range-cache, profile tắt, pad‑13 overlay, quota/RAM như
+baseline, đã hoàn tất. CSV tại `build/boot90/pageflags-proto/boot-cache-report.csv`:
+frame encode 20,310 s, A confirmed 98,453 s, B confirmed 110,767 s, B upper
+111,718 s. Start/stop/collector đều 0, xác nhận B và soak 30 s. Nguồn không
+đổi; scope inactive, không còn listener 19601–19603 hoặc mount của run.
+Đây chỉ một lượt cold, warm không được yêu cầu. Chưa có cặp đối chứng cho
+range-cache nên không tuyên bố tăng tốc; kết quả nằm trong dao động trước.
+Cold ≤90 s vẫn chưa đạt. Bản mặc định vẫn giữ nguyên. Bài test không thay
+thế kiểm chứng concurrency trên mọi host.
 
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
