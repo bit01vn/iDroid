@@ -12,6 +12,20 @@ giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 > - **KPI 2 — Interactive Readiness (`A -> B`):** Measured separately (target `<= 3 s` if feasible).
 > - **KPI 3 — Full Session (`B`, `U`, browser):** Retained as mandatory regression guards; full interactive `<= 60 s` is a separate stretch goal.
 
+## 2027-01-01 — Phase F Backend Feasibility, Track A/B Verification & C01 Fixes
+
+- **Branch / Base:** `linux_amd64` (`ffb3fee7` -> `6b1cae34`).
+- **Measurement Fixes (`6b1cae34`, 34/34 unit tests PASS):**
+  - `scripts/collect_cgroup_process_cpu.py`: Excluded `dt_ns <= 0` duplicate/decreasing intervals from `covered_ns` and deltas, incremented `skipped_intervals`, added `max_gap_ns`, and preserved `None` (`unknown`) vs `0` for missing `VmRSS` in `by_guest_name`.
+  - `scripts/collect_linux_x86_ui_soak.py`: Added `ikernel_entry`, `fsck_start`, `fsck_end` parsing in `build_boot_milestones()`.
+- **Track A & B Evidence (`Y07/cold` + `c01-procs.jsonl`):**
+  - Verified `Y07/cold` startup: `first_connected = 11.746 s`, first `newRenderPipelineStateWithDescriptor` (`gpu-host.log` UTC vs `start.log` mtime) `~13.20 s`, `encode_done = 20.595 s` (`+7.40 s`), `Home A = 85.604 s`.
+  - Windowed cgroup CPU (`Y07/cold`): `t0->14s` `97.85 s` (`6.88 s` thr), `14s->F` `95.98 s` (`16.0x` cores, `12.86 s` thr), `F->A` `969.42 s` (**`81.65 s` thr**, `75%` of total throttling). `/usr/libexec/asd` aborts `11` times (`namespace 1024 code 0x1: GS`, `8.12 s` CPU / 8 PIDs, `~0.8%` of `F->A`).
+- **Track C / Phase F (`docs/plans/LINUX_X86_PHASE_F_BACKEND_FEASIBILITY.md`) — CONDITIONAL GO (C5 Tiered Trace DBT):**
+  - Synthetic ARM64 vs native `x86_64` benchmark (`i5-13500`, `qemu-native-o3-build`): `int_direct` `1.45x`, `cond` `1.24x`, `mem` `1.42x`, `atomics` `2.52x`, **`indirect` (`br xN`) `18.88x`**, **`calls` (`bl`/`ret`) `16.28x`**, **`simd` `15.36x`**, `cold_blocks` `475x`, `fork_multi` (4 procs) `6.46x` (`maxrss 133.5 MiB` vs `0.75 MiB`).
+  - Performance model requires **`~1.5x` (system-wide) to `~1.9–2.0x` (critical-path)** guest speedup over QEMU `Y` to reach Cold `Home A <= 60.0 s`.
+  - **Next:** Milestone F1 — build an isolated Tier-2 trace-compilation PoC (shadow return stack + polymorphic `br xN` inline cache) targeting `>= 3x` on `calls` + `indirect`; in parallel, investigate `/usr/libexec/asd` `GS` abort loop and `gpu-host` `CLOCK_MONOTONIC` pipeline milestones.
+
 ## 2027-01-01 — E_BG_01 & E_WIDGETS_01 Scheduling Screenings (`REJECTED`)
 
 - **Branch / Base:** `linux_amd64` (`aad52d8d`).

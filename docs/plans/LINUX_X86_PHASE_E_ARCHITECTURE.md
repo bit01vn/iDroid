@@ -46,12 +46,13 @@ Measured with default-OFF `--boot-milestones` (`CLOCK_MONOTONIC` ns at source):
 | `Z4` `ikernel` syscall bodies | `4.91 s` (all SB threads) | `< 1.5 s` | `< 1 s` | Overlaps `exec_s` | Medium | Medium | `~90 s` | `~75 s` | **DEFERRED** |
 | `E02-PFC` TLS `PageFlagsCache` (`-DIDROID_PAGEFLAGS_CACHE`) | `interval_tree_iter_first` `5.65%` | `-1.11 s` (`-1.20%`) cold `U` / `+0.36 s` (`+0.47%`) warm `U` | `~0 s` | Low | Low | Low (seqlock) | `92.02 s` | `77.26 s` | **REJECTED** (`<3%` gate) |
 | `E02-JIT` Inline `tb_jmp_cache` in `GOTO_PTR` | `helper_lookup_tb_ptr` `16.73%` | `+2.33 s` (`+2.76%`) cold `A` / `+0.59 s` (`+0.81%`) warm `A` | Negative (`+33.5 s` cpu) | — | Medium | Low | `96.47 s` | `77.65 s` | **REJECTED** (regression) |
+| `E_WIDGETS_01` (`--e-cores-widgets`) | `StocksWidget` / `.appex` | `+8.51 s` (`+9.94%`) cold `A` / `+0.28 s` warm `A` | Negative (starved Home deps) | — | Low | Low | `97.90 s` | `78.12 s` | **REJECTED** (regression) |
+| `E_BG_01` (`dasd,geod,mobileassetd,eligibilityd` E-cores) | `95.4 s` background CPU | `+2.20 s` (`+2.53%`) cold `A` / `+0.35 s` warm `A` | Negative (E-core saturation) | — | Low | Low | `96.88 s` | `81.56 s` | **REJECTED** (regression) |
 
 ---
 
 ## 3. Architectural Assessment (Options A–F)
 
-Combining measured and projected savings from **Option A** (private TCG execution: `a64-tb-state-inline` + `GOTO_PTR` fast-path), **Option B** (startup dependency trimming), and **Option E** (first-swipe `A->B` settling) targets closing the **`23.35 s` cold / `13.12 s` warm** gap to the primary **`Home A <= 60.0 s`** KPI (`80s -> 75s -> 70s -> 65s -> 60s`), while `Full interactive 60s` (`B`, `U`, browser) remains a separate stretch goal and mandatory regression guard.
+Single-block QEMU TCG micro-optimizations (`Z1`, `Z2`, `Z3`, `E02-PFC`, `E02-JIT`) and P/E-core daemon moves (`E_WIDGETS_01`, `E_BG_01`) have all been **REJECTED** (`E02-JIT` regressed cold `A` by `+2.33 s` and is **not** a usable savings source; `A -> B` savings are tracked separately under KPI 2 and are **not** counted toward `Home A <= 60 s`).
 
-- **Option C / D (Process-local / immutable translation reuse):** Prior `Patch 22` and `Z3` proved that cross-process shared JIT in QEMU 10.2 user-mode incurs relocation, mapping-validation, and cache/lock contention overhead exceeding `translate_s` savings.
-- **Option F (Alternative translation backend feasibility):** If private QEMU 10.2 TCG + background CPU reduction (`857 s` cgroup CPU across `210` PIDs, only where XNU/iOS semantics permit without breaking `SpringBoard` dependencies) does not close the full `Home A <= 60 s` or stretch `Full interactive 60s` gap, a higher single-thread & multi-process JIT throughput engine (e.g., an AOT/cached-binary translator or lower-overhead indirect-branch/register-mapped translator) remains an architectural option.
+See [LINUX_X86_PHASE_F_BACKEND_FEASIBILITY.md](LINUX_X86_PHASE_F_BACKEND_FEASIBILITY.md) for the full Track C compatibility matrix, performance model (`~1.5x–2.0x` required speedup), and synthetic ARM64 vs `x86_64` benchmark (`calls` `16.28x`, `indirect` `18.88x`, `simd` `15.36x` vs `int_direct` `1.45x`), leading to **CONDITIONAL GO** on **Option F / C5 (QEMU Tier-1 + Cross-Block Trace/Region Tier-2 DBT)**.
