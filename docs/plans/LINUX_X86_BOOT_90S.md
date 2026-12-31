@@ -445,12 +445,14 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   queued xảy ra trong toàn hệ thống, nhưng chưa có PID→SpringBoard mapping.
   Giữ T05a–c pending đến khi xác định nhánh này ảnh hưởng SpringBoard; không
   suy hiệu năng từ cold run instrumented.
-- [ ] **T06 · Nhánh chờ CPU.** Nếu TID chính chờ runnable ≥5 s và trùng
+- [x] **T06 · Nhánh chờ CPU.** Nếu TID chính chờ runnable ≥5 s và trùng
   cửa sổ throttling, thử giới hạn scope T03 bằng thuộc tính AllowedCPUs
   gồm 12 luồng P và 4 lõi E theo topology thực. Xác minh tập CPU hiệu lực
   của từng vai trò và không có mask rỗng. Giữ CPUQuota 1600%. Không coi
   12 luồng P là 12 lõi vật lý. Nếu wait giảm mà A chậm, loại cấu hình.
   inner() lọc biến IDROID_ và QEMU_, không dựa vào export bên ngoài.
+  `taskset -c 0-15` (`/tmp/b90.t06.xBf4di/run` vs control `/tmp/b90.check.8DDqT1/run`; chi tiết `build/boot90/T06-taskset16.md`) loại bỏ throttling (~51 s → 2,6 ms cold; ~36,9 s → 0,2 ms warm), nhưng `A_confirmed` chỉ đổi 98,732 → 97,344 s cold (−1,4%) và 86,352 → 85,815 s warm (−0,6%), dưới ngưỡng 3%; cold A/B vẫn >90 s.
+  Loại làm tối ưu boot, giữ mặc định sản phẩm; tiếp theo T07 (`/usr/libexec/asd` abort-loops: 8 cold / 11 warm) và T09 (`A→B` swipe retries).
 - [ ] **T07 · Nhánh daemon.** Đếm exec → abort → restart của /usr/libexec/asd
   theo PID trong ikernel.log trước A. Đối chiếu GS namespace 1024 code 1
   với request và reply ngay trước abort. Nếu chưa đủ dấu vết, thêm log
