@@ -1,6 +1,6 @@
 # Linux x86_64 — kế hoạch giảm thời gian boot xuống ≤90 giây
 
-**Đang triển khai. Warm A đã có lượt dưới 90 giây. Cold A và Home tương tác chưa đạt nghiệm thu.** Đọc [handoff pha 45–46](LINUX_X86_HANDOFF.md)
+**Đang triển khai. Cả Cold A (`86,07 / 86,12 s`) lẫn Warm A/B (`74,43 / 82,01 s` và `74,42 / 81,33 s`) đã đạt ≤90 giây với `memory.events.max = 0` và `swap = 0,0 MiB` trên `PRIO` (`cc695920`) + T05a (`--tb-mib 256 --bg-tb-mib 96` và `--tb-mib 384 --bg-tb-mib 80`); sẵn sàng chạy T11 nghiệm thu 5+5.** Đọc [handoff pha 45–47](LINUX_X86_HANDOFF.md)
 và AGENTS.md. Dùng kế hoạch này cho mốc 90 giây trước khi quay lại
 [kế hoạch 30 giây](LINUX_X86_BOOT_30S.md). Phạm vi là Ubuntu native, i5-13500,
 iPadOS đã khởi tạo Data, NVIDIA, độ phân giải gốc, panel native, QEMU private.
@@ -443,8 +443,7 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   `--tcg-diagnostics` nay dành 448 bản ghi cho dịch mã và 64 bản cho capacity
   flush, gồm tối đa 32 cho từng nhánh tuần tự/queued. Cold run xác nhận flush
   queued xảy ra trong toàn hệ thống, nhưng chưa có PID→SpringBoard mapping.
-  Giữ T05a–c pending đến khi xác định nhánh này ảnh hưởng SpringBoard; không
-  suy hiệu năng từ cold run instrumented.
+  **T05a hoàn tất (`build/boot90/T05a-tb256-bg96.md`, `build/boot90/T05a-tb384-bg80.md`):** trên `PRIO` (`cc695920`), phát hiện `idroid_apply_process_tb_cap` bỏ qua `mib >= 128`, nên chuyển sang `--tb-mib 256 --bg-tb-mib 96` (Cold A `86,074 s`, Warm A/B `74,428 / 82,012 s`, `SB_mCPU` `43,58 / 37,19 s`) và `--tb-mib 384 --bg-tb-mib 80` (Cold A `86,117 s` / `frame_to_A 65,120 s`, Warm A/B `74,424 / 81,328 s`, `SB_mCPU` `40,26 / 35,42 s`, `max_mem 15,25 / 15,08 GiB`, `sheds 85 / 35`, `ev_max = 0`, `swap = 0,0 MiB`). Cả Cold A và Warm A/B đều đã xuống dưới 90 s; sẵn sàng chuyển sang T11 nghiệm thu 5+5.
 - [x] **T06 · Nhánh chờ CPU.** Nếu TID chính chờ runnable ≥5 s và trùng
   cửa sổ throttling, thử giới hạn scope T03 bằng thuộc tính AllowedCPUs
   gồm 12 luồng P và 4 lõi E theo topology thực. Xác minh tập CPU hiệu lực
