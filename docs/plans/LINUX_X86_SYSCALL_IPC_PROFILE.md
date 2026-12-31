@@ -2,7 +2,7 @@
 
 # Linux x86_64 Syscall Dispatch & Mach IPC Profiling Plan (F02)
 
-Status: Plan only (no `kernel/` edits, no live boot yet).
+Status: Implemented (default-OFF `--syscall-profile` in `kernel/syscall_profile.h`; F02 live boot evidence recorded; P0/P1 async-signal-safety, `CLOCK_THREAD_CPUTIME_ID` + `CLOCK_MONOTONIC` split, MIG overflow, and fork-reset fixes applied).
 
 ## 1. End-to-End Guest `svc #0x80` Path on Linux x86_64
 
