@@ -3,8 +3,10 @@
 **Trạng thái ngày 31/12/2026 — chưa đạt.** Review [handoff pha 47](LINUX_X86_HANDOFF.md)
 tại `18ecb9bf`, đối chiếu [T11](LINUX_X86_BOOT_90S.md) và đọc lại 10 pha Y.
 Bắt đầu ở S00. Giữ Y làm đối chứng. Ưu tiên đo đoạn frame đầu → Home trên Y
-vì riêng đoạn này ở cold đã dài hơn toàn bộ ngân sách. Các mốc S00–S08
-dưới đây là công việc dự kiến, chưa có số đo của ứng viên 60 s.
+vì riêng đoạn này ở cold đã dài hơn toàn bộ ngân sách. S00 đã có 3 overlay cold/warm, S01 có smoke browser (`B01`) cùng hai cặp toàn dịch vụ (`B02`, `B03`; `B04` cold timeout chờ click),
+S02 đã có hai cặp profile/control, cặp giảm nhịp `P03`/`C03` và diff cold/warm, và S03 đã có phép đo tách CPU luồng chính `SpringBoard` trên binary chẩn đoán (`D03`). Các ứng viên tối ưu
+60 s chưa được triển khai. Xem [bảng kết quả](LINUX_X86_BOOT_60S_PROFILE_RESULTS.md)
+và checkpoint mới nhất trong handoff.
 
 ## 1. “Boot toàn bộ” được đo thế nào?
 
@@ -194,6 +196,13 @@ ref B    0e8dd7c1eaad8d7df713b0baabbe918982bb330ea8d3bd20454387b11ea11e0c
 ```
 
 ### S01 · Đo đúng kết quả trước khi tối ưu
+
+Đã có reporter server 60 s, health attribution, full-service mode, mốc trước
+staging và observer bitmap browser mặc định tắt. Browser đòi A ổn định 1 s,
+click Next thật và B ổn định 1 s. Reporter riêng giữ cả thời gian chờ thao tác.
+Đây là bằng chứng ảnh đã decode, chưa phải compositor. B01 smoke thành công,
+B02 đã hoàn tất cold/warm; B03/B04 còn tiếp tục. Không đánh dấu nghiệm thu
+60 s hay chức năng audio/Internet chỉ dựa trên bridge còn sống.
 
 - [ ] Tách hàm đọc pha trong reporter để tái sử dụng. Thêm chế độ 60 s
   riêng, giữ giao diện cũ. Bắt buộc U thật, khớp `home_response_ns`,

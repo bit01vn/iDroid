@@ -1,0 +1,260 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Unit tests for analyze_boot60_critical_path.py."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from analyze_boot60_critical_path import (
+    analyze_run,
+    extract_cgroup_window,
+    parse_psi_totals,
+)
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _make_sample(
+    ts: int,
+    *,
+    usage_usec: int,
+    throttled_usec: int,
+    pgmajfault: int,
+    mem_bytes: int,
+    swap_bytes: int,
+    some_total: int,
+    full_total: int,
+    runtime_delta: int | None = None,
+    wait_delta: int | None = None,
+) -> dict:
+    thread = {
+        "tid": 100,
+        "thread_starttime": 10,
+        "baseline": runtime_delta is None,
+    }
+    if runtime_delta is not None:
+        thread["sched_runtime_ns_delta"] = runtime_delta
+    if wait_delta is not None:
+        thread["runqueue_wait_ns_delta"] = wait_delta
+    return {
+        "monotonic_ns": ts,
+        "cgroup": {
+            "cpu_stat": {
+                "usage_usec": usage_usec,
+                "user_usec": usage_usec // 2,
+                "system_usec": usage_usec - (usage_usec // 2),
+                "throttled_usec": throttled_usec,
+                "nr_throttled": 1 if throttled_usec else 0,
+            },
+            "cpu_pressure": (
+                f"some avg10=0.00 avg60=0.00 avg300=0.00 total={some_total}\n"
+                f"full avg10=0.00 avg60=0.00 avg300=0.00 total={full_total}"
+            ),
+            "memory_stat_bytes": {
+                "pgmajfault": pgmajfault,
+                "workingset_refault_anon": pgmajfault * 2,
+                "workingset_refault_file": pgmajfault * 3,
+            },
+            "memory_current_bytes": mem_bytes,
+            "memory_swap_current_bytes": swap_bytes,
+            "memory_events": {"max": 1, "oom": 0, "oom_kill": 0},
+        },
+        "processes": {
+            "SpringBoard": {
+                "status": "observed",
+                "pid": 100,
+                "starttime": 5,
+                "threads": [thread],
+            }
+        },
+    }
+
+
+def _populate_phase(
+    phase_dir: Path,
+    *,
+    t0: int,
+    frame_1: int,
+    home_a: int,
+    home_b: int,
+    runtime_ns: int,
+    wait_ns: int,
+    throttled_delta: int,
+    pgmajfault_delta: int,
+    shed_count: int,
+    asd_count: int,
+) -> None:
+    _write_json(phase_dir / "result.json", {"start_ns": t0, "end_ns": home_b + 100})
+    _write_json(
+        phase_dir / "observation.json",
+        {
+            "start_ns": t0,
+            "a": {"confirmed": {"published_ns": home_a}},
+            "b": {"confirmed": {"published_ns": home_b}},
+        },
+    )
+    _write_json(
+        phase_dir / "metrics.jsonl.summary.json",
+        {
+            "window_monotonic_ns": {"start": t0},
+            "frames": {"first_fresh_frame_monotonic_ns": frame_1},
+        },
+    )
+    samples = [
+        _make_sample(
+            t0,
+            usage_usec=100,
+            throttled_usec=0,
+            pgmajfault=1,
+            mem_bytes=1000,
+            swap_bytes=10,
+            some_total=10,
+            full_total=5,
+        ),
+        _make_sample(
+            frame_1,
+            usage_usec=300,
+            throttled_usec=50,
+            pgmajfault=3,
+            mem_bytes=2000,
+            swap_bytes=20,
+            some_total=20,
+            full_total=10,
+        ),
+        _make_sample(
+            home_a,
+            usage_usec=900,
+            throttled_usec=50 + throttled_delta,
+            pgmajfault=3 + pgmajfault_delta,
+            mem_bytes=5000,
+            swap_bytes=40,
+            some_total=70,
+            full_total=30,
+            runtime_delta=runtime_ns,
+            wait_delta=wait_ns,
+        ),
+    ]
+    (phase_dir / "metrics.boot90-profile.jsonl").write_text(
+        "\n".join(json.dumps(s) for s in samples) + "\n",
+        encoding="utf-8",
+    )
+    log_lines = ["foo shed at memory level bar\n"] * shed_count
+    log_lines += ["abort_with_payload (/usr/libexec/asd)\n"] * asd_count
+    (phase_dir / "ikernel.log").write_text("".join(log_lines), encoding="utf-8")
+
+
+class CriticalPathTests(unittest.TestCase):
+    def test_parse_psi_totals(self) -> None:
+        parsed = parse_psi_totals(
+            "some avg10=0.00 avg60=0.00 avg300=0.00 total=91\n"
+            "full avg10=0.00 avg60=0.00 avg300=0.00 total=42"
+        )
+        self.assertEqual(parsed, {"some_total": 91, "full_total": 42})
+        self.assertEqual(parse_psi_totals(None), {"some_total": None, "full_total": None})
+
+    def test_extract_cgroup_window(self) -> None:
+        samples = [
+            _make_sample(
+                100,
+                usage_usec=10,
+                throttled_usec=5,
+                pgmajfault=2,
+                mem_bytes=100,
+                swap_bytes=10,
+                some_total=1,
+                full_total=0,
+            ),
+            _make_sample(
+                200,
+                usage_usec=60,
+                throttled_usec=25,
+                pgmajfault=7,
+                mem_bytes=500,
+                swap_bytes=30,
+                some_total=11,
+                full_total=4,
+            ),
+        ]
+        cg = extract_cgroup_window(samples, 100, 200)
+        self.assertIsNotNone(cg)
+        assert cg is not None
+        self.assertEqual(cg["cpu_stat"]["usage_usec"], 50)
+        self.assertEqual(cg["cpu_stat"]["throttled_usec"], 20)
+        self.assertEqual(cg["cpu_pressure"], {"some_total": 10, "full_total": 4})
+        self.assertEqual(cg["memory_stat_bytes"]["pgmajfault"], 5)
+        self.assertEqual(cg["memory_current_bytes_max"], 500)
+        self.assertEqual(cg["memory_swap_current_bytes_max"], 30)
+        self.assertIsNone(extract_cgroup_window(samples, 300, 400))
+
+    def test_cold_vs_warm_comparison(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "P03"
+            _populate_phase(
+                run_dir / "cold",
+                t0=1_000_000_000,
+                frame_1=2_000_000_000,
+                home_a=5_000_000_000,
+                home_b=6_000_000_000,
+                runtime_ns=1_200_000_000,
+                wait_ns=300_000_000,
+                throttled_delta=400,
+                pgmajfault_delta=12,
+                shed_count=3,
+                asd_count=2,
+            )
+            _populate_phase(
+                run_dir / "warm",
+                t0=1_000_000_000,
+                frame_1=1_500_000_000,
+                home_a=3_500_000_000,
+                home_b=4_000_000_000,
+                runtime_ns=800_000_000,
+                wait_ns=100_000_000,
+                throttled_delta=100,
+                pgmajfault_delta=2,
+                shed_count=1,
+                asd_count=0,
+            )
+            report = analyze_run(run_dir)
+            diff = report["cold_minus_warm"]
+            self.assertEqual(diff["t0_to_f_ns"], 500_000_000)
+            self.assertEqual(diff["f_to_a_ns"], 1_000_000_000)
+            self.assertEqual(diff["runtime_ns"], 400_000_000)
+            self.assertEqual(diff["runqueue_ns"], 200_000_000)
+            self.assertEqual(diff["residual_ns"], 400_000_000)
+            self.assertEqual(diff["throttled_usec"], 300)
+            self.assertEqual(diff["pgmajfault"], 10)
+            self.assertEqual(diff["shed_lines"], 2)
+            self.assertEqual(diff["asd_abort_lines"], 2)
+
+    def test_missing_or_incomplete_phase(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "P00"
+            _populate_phase(
+                run_dir / "cold",
+                t0=1_000_000_000,
+                frame_1=2_000_000_000,
+                home_a=4_000_000_000,
+                home_b=5_000_000_000,
+                runtime_ns=500_000_000,
+                wait_ns=100_000_000,
+                throttled_delta=50,
+                pgmajfault_delta=0,
+                shed_count=0,
+                asd_count=0,
+            )
+            # warm directory intentionally missing
+            report = analyze_run(run_dir)
+            self.assertEqual(report["cold"]["status"], "observed")
+            self.assertEqual(report["warm"]["status"], "incomplete")
+            self.assertIsNone(report["cold_minus_warm"]["f_to_a_ns"])
+            self.assertIsNone(report["cold_minus_warm"]["shed_lines"])
+
+
+if __name__ == "__main__":
+    unittest.main()

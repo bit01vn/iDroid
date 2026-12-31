@@ -42,6 +42,11 @@ Các số sau chỉ là **luồng chính** SpringBoard trong những khoảng m�
 
 D01 bật chẩn đoán TCG riêng. File SpringBoard mỗi pha có 512 batch được ghi trước A, tương ứng 524.288 translation; tổng elapsed của batch cold 4,003 s, warm 3,881 s. Đây là record có giới hạn, không đầy đủ và elapsed của các luồng có thể chồng lấn, không phải wall time. Không có record capacity flush trong hai file đã chạm 512 record không chứng minh không có flush; chưa xác lập provenance source chính xác của binary. PID được nối với danh tính process lấy mẫu, không chứng minh liên tục toàn bộ vòng đời.
 
+D03 chạy trên binary chẩn đoán riêng (`qemu-tcg-diag-build`, `perf_event_paranoid=4`) để tách CPU luồng chính SpringBoard trong F→A (đo bằng TSC wall-clock theo từng đoạn):
+- Cold (`F→A = 64,12 s`, `runtime = 38,96 s`, `runqueue = 7,94 s`, `residual = 16,13 s`): `exec_s` (mã guest đã dịch + helper + preempt trong vòng lặp) `28,311 s`, `translate_s` `8,662 s` (`1.238.496` TB), `syscall_s` `27,213 s` (`229.313` syscall, gồm `~16,13 s` chờ bị chặn), `lookup_s` `0,149 s`, `flush_s` `0,156 s` (`0` serial / `2` queued capacity flush), `inv_s` `0,006 s`.
+- Warm (`F→A = 55,19 s`, `runtime = 34,56 s`, `runqueue = 4,61 s`, `residual = 14,85 s`): `exec_s` `23,946 s`, `translate_s` `7,566 s` (`1.249.845` TB), `syscall_s` `24,402 s` (`226.830` syscall), `lookup_s` `0,132 s`, `flush_s` `0,126 s` (`0` serial / `2` queued), `inv_s` `0,006 s`.
+- Kết luận: lookup, capacity flush và invalidation cộng lại `<0,32 s`, không phải nút nghẽn; tăng `--tb-mib` trên 384 không có dư địa đáng kể.
+
 Mốc spawn thực của SpringBoard/backboardd và GPU submit đầu chưa xác định khi không có timestamp nguồn; thời điểm process được sampler thấy không phải thời điểm spawn. Không quy phần dư cho futex hay một dịch vụ cụ thể.
 
 ## Thứ tự điều tra tiếp

@@ -1,0 +1,393 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+--- a/accel/tcg/internal-common.h
++++ b/accel/tcg/internal-common.h
+@@ -142,4 +142,33 @@
+ void tcg_get_stats(AccelState *accel, GString *buf);
+ void idroid_tcg_diagnostics_capacity_flush(const char *kind);
+ 
++extern char *idroid_tcg_breakdown_prefix;
++extern __thread uint64_t idroid_tcg_bd_exec_entries;
++extern __thread uint64_t idroid_tcg_bd_exec_tsc;
++extern __thread uint64_t idroid_tcg_bd_lookup_calls;
++extern __thread uint64_t idroid_tcg_bd_lookup_misses;
++extern __thread uint64_t idroid_tcg_bd_lookup_tsc;
++extern __thread uint64_t idroid_tcg_bd_translate_count;
++extern __thread uint64_t idroid_tcg_bd_translate_tsc;
++extern __thread uint64_t idroid_tcg_bd_cap_flush_serial;
++extern __thread uint64_t idroid_tcg_bd_cap_flush_queued;
++extern __thread uint64_t idroid_tcg_bd_flush_tsc;
++extern __thread uint64_t idroid_tcg_bd_inv_calls;
++extern __thread uint64_t idroid_tcg_bd_inv_tsc;
++extern __thread uint64_t idroid_tcg_bd_syscall_count;
++extern __thread uint64_t idroid_tcg_bd_syscall_tsc;
++
++static inline uint64_t idroid_tcg_bd_rdtsc(void)
++{
++#ifdef __x86_64__
++    uint32_t lo, hi;
++    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
++    return ((uint64_t)hi << 32) | lo;
++#else
++    return 0;
++#endif
++}
++
++void idroid_tcg_breakdown_maybe_emit(bool force);
++
+ #endif
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -51,6 +51,25 @@
+ static __thread uint64_t idroid_tcg_diag_count, idroid_tcg_diag_elapsed_us;
+ static __thread unsigned idroid_tcg_diag_batches;
+ 
++char *idroid_tcg_breakdown_prefix;
++static uint64_t idroid_tcg_bd_init_monotonic_ns;
++static uint64_t idroid_tcg_bd_init_tsc;
++__thread uint64_t idroid_tcg_bd_exec_entries;
++__thread uint64_t idroid_tcg_bd_exec_tsc;
++__thread uint64_t idroid_tcg_bd_lookup_calls;
++__thread uint64_t idroid_tcg_bd_lookup_misses;
++__thread uint64_t idroid_tcg_bd_lookup_tsc;
++__thread uint64_t idroid_tcg_bd_translate_count;
++__thread uint64_t idroid_tcg_bd_translate_tsc;
++__thread uint64_t idroid_tcg_bd_cap_flush_serial;
++__thread uint64_t idroid_tcg_bd_cap_flush_queued;
++__thread uint64_t idroid_tcg_bd_flush_tsc;
++__thread uint64_t idroid_tcg_bd_inv_calls;
++__thread uint64_t idroid_tcg_bd_inv_tsc;
++__thread uint64_t idroid_tcg_bd_syscall_count;
++__thread uint64_t idroid_tcg_bd_syscall_tsc;
++static __thread uint64_t idroid_tcg_bd_last_emit_ns;
++
+ void idroid_tcg_diagnostics_after_fork(void)
+ {
+     idroid_tcg_diag_serial_capacity_records = 0;
+@@ -58,15 +77,110 @@
+     idroid_tcg_diag_translation_records = 0;
+     idroid_tcg_diag_count = idroid_tcg_diag_elapsed_us = 0;
+     idroid_tcg_diag_batches = 0;
++    idroid_tcg_bd_exec_entries = 0;
++    idroid_tcg_bd_exec_tsc = 0;
++    idroid_tcg_bd_lookup_calls = 0;
++    idroid_tcg_bd_lookup_misses = 0;
++    idroid_tcg_bd_lookup_tsc = 0;
++    idroid_tcg_bd_translate_count = 0;
++    idroid_tcg_bd_translate_tsc = 0;
++    idroid_tcg_bd_cap_flush_serial = 0;
++    idroid_tcg_bd_cap_flush_queued = 0;
++    idroid_tcg_bd_flush_tsc = 0;
++    idroid_tcg_bd_inv_calls = 0;
++    idroid_tcg_bd_inv_tsc = 0;
++    idroid_tcg_bd_syscall_count = 0;
++    idroid_tcg_bd_syscall_tsc = 0;
++    idroid_tcg_bd_last_emit_ns = 0;
+ }
+ 
+ void idroid_tcg_diagnostics_init(void)
+ {
+     const char *prefix = getenv("IDROID_QEMU_TCG_DIAGNOSTICS");
++    const char *bd_prefix = getenv("IDROID_QEMU_TCG_BREAKDOWN");
+ 
+     if (prefix && *prefix) {
+         idroid_tcg_diag_prefix = g_strdup(prefix);
+     }
++    if (bd_prefix && *bd_prefix) {
++        idroid_tcg_breakdown_prefix = g_strdup(bd_prefix);
++    } else if (prefix && *prefix) {
++        idroid_tcg_breakdown_prefix = g_strdup_printf("%s.bd", prefix);
++    }
++    if (idroid_tcg_breakdown_prefix) {
++        struct timespec ts;
++        if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
++            idroid_tcg_bd_init_monotonic_ns =
++                (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
++            idroid_tcg_bd_last_emit_ns = idroid_tcg_bd_init_monotonic_ns;
++        }
++        idroid_tcg_bd_init_tsc = idroid_tcg_bd_rdtsc();
++    }
++}
++
++void idroid_tcg_breakdown_maybe_emit(bool force)
++{
++    struct timespec ts;
++    uint64_t now_ns, now_tsc;
++    char path[PATH_MAX];
++    char line[512];
++    int fd, len;
++    pid_t pid;
++
++    if (likely(!idroid_tcg_breakdown_prefix)) {
++        return;
++    }
++    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0) {
++        return;
++    }
++    now_ns = (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
++    if (!force && now_ns < idroid_tcg_bd_last_emit_ns + 2000000000ULL) {
++        return;
++    }
++    idroid_tcg_bd_last_emit_ns = now_ns;
++    now_tsc = idroid_tcg_bd_rdtsc();
++    pid = getpid();
++    len = snprintf(path, sizeof(path), "%s.%d", idroid_tcg_breakdown_prefix, pid);
++    if (len < 0 || len >= sizeof(path)) {
++        return;
++    }
++    len = snprintf(
++        line, sizeof(line),
++        "pid=%d tid=%ld monotonic_ns=%llu tsc=%llu "
++        "exec_entries=%llu exec_tsc=%llu "
++        "lookup_calls=%llu lookup_misses=%llu lookup_tsc=%llu "
++        "translate_count=%llu translate_tsc=%llu "
++        "cap_flush_serial=%llu cap_flush_queued=%llu flush_tsc=%llu "
++        "inv_calls=%llu inv_tsc=%llu "
++        "syscall_count=%llu syscall_tsc=%llu\n",
++        pid, (long)syscall(SYS_gettid),
++        (unsigned long long)now_ns,
++        (unsigned long long)now_tsc,
++        (unsigned long long)idroid_tcg_bd_exec_entries,
++        (unsigned long long)idroid_tcg_bd_exec_tsc,
++        (unsigned long long)idroid_tcg_bd_lookup_calls,
++        (unsigned long long)idroid_tcg_bd_lookup_misses,
++        (unsigned long long)idroid_tcg_bd_lookup_tsc,
++        (unsigned long long)idroid_tcg_bd_translate_count,
++        (unsigned long long)idroid_tcg_bd_translate_tsc,
++        (unsigned long long)idroid_tcg_bd_cap_flush_serial,
++        (unsigned long long)idroid_tcg_bd_cap_flush_queued,
++        (unsigned long long)idroid_tcg_bd_flush_tsc,
++        (unsigned long long)idroid_tcg_bd_inv_calls,
++        (unsigned long long)idroid_tcg_bd_inv_tsc,
++        (unsigned long long)idroid_tcg_bd_syscall_count,
++        (unsigned long long)idroid_tcg_bd_syscall_tsc);
++    if (len <= 0 || len >= sizeof(line)) {
++        return;
++    }
++    fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
++    if (fd >= 0) {
++        ssize_t written;
++        do {
++            written = write(fd, line, len);
++        } while (written < 0 && errno == EINTR);
++        close(fd);
++    }
+ }
+ 
+ static void idroid_tcg_diag_emit(const char *kind, uint64_t count,
+@@ -394,7 +504,14 @@
+         if (cpu_in_serial_context(cpu)) {
+             trace_idroid_capacity_flush();
+             idroid_tcg_diagnostics_capacity_flush("capacity_flush_serial");
+-            tb_flush__exclusive_or_serial();
++            if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++                uint64_t t0 = idroid_tcg_bd_rdtsc();
++                tb_flush__exclusive_or_serial();
++                idroid_tcg_bd_cap_flush_serial++;
++                idroid_tcg_bd_flush_tsc += idroid_tcg_bd_rdtsc() - t0;
++            } else {
++                tb_flush__exclusive_or_serial();
++            }
+             goto buffer_overflow;
+         }
+         queue_tb_flush(cpu);
+@@ -442,7 +559,14 @@
+          trace_event_get_state(TRACE_IDROID_TRANSLATION_BATCH)) &&
+         idroid_tcg_diag_batches < (idroid_tcg_diag_prefix ? 448 : 128)) {
+         gint64 start = g_get_monotonic_time();
+-        gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
++        if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++            uint64_t t0 = idroid_tcg_bd_rdtsc();
++            gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
++            idroid_tcg_bd_translate_count++;
++            idroid_tcg_bd_translate_tsc += idroid_tcg_bd_rdtsc() - t0;
++        } else {
++            gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
++        }
+         idroid_tcg_diag_elapsed_us += g_get_monotonic_time() - start;
+         if (++idroid_tcg_diag_count == 1024) {
+             if (trace_event_get_state(TRACE_IDROID_TRANSLATION_BATCH)) {
+@@ -455,7 +579,14 @@
+             idroid_tcg_diag_batches++;
+         }
+     } else {
+-        gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
++        if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++            uint64_t t0 = idroid_tcg_bd_rdtsc();
++            gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
++            idroid_tcg_bd_translate_count++;
++            idroid_tcg_bd_translate_tsc += idroid_tcg_bd_rdtsc() - t0;
++        } else {
++            gen_code_size = setjmp_gen_code(env, tb, s.pc, host_pc, &max_insns, &ti);
++        }
+     }
+     if (unlikely(gen_code_size < 0)) {
+         switch (gen_code_size) {
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -992,7 +992,17 @@
+                 break;
+             }
+ 
+-            tb = tb_lookup(cpu, s);
++            if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++                uint64_t t0 = idroid_tcg_bd_rdtsc();
++                tb = tb_lookup(cpu, s);
++                idroid_tcg_bd_lookup_calls++;
++                if (tb == NULL) {
++                    idroid_tcg_bd_lookup_misses++;
++                }
++                idroid_tcg_bd_lookup_tsc += idroid_tcg_bd_rdtsc() - t0;
++            } else {
++                tb = tb_lookup(cpu, s);
++            }
+             if (tb == NULL) {
+                 CPUJumpCache *jc;
+                 uint32_t h;
+@@ -1035,7 +1045,17 @@
+                 tb_add_jump(last_tb, tb_exit, tb);
+             }
+ 
+-            cpu_loop_exec_tb(cpu, tb, s.pc, &last_tb, &tb_exit);
++            if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++                uint64_t t0 = idroid_tcg_bd_rdtsc();
++                cpu_loop_exec_tb(cpu, tb, s.pc, &last_tb, &tb_exit);
++                idroid_tcg_bd_exec_entries++;
++                idroid_tcg_bd_exec_tsc += idroid_tcg_bd_rdtsc() - t0;
++                if ((idroid_tcg_bd_exec_entries & 4095) == 0) {
++                    idroid_tcg_breakdown_maybe_emit(false);
++                }
++            } else {
++                cpu_loop_exec_tb(cpu, tb, s.pc, &last_tb, &tb_exit);
++            }
+ 
+             /* Try to align the host and virtual clocks
+                if the guest is in advance */
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -802,7 +802,14 @@
+     if (tb_ctx.tb_flush_count == tb_flush_count.host_int) {
+         trace_idroid_capacity_flush();
+         idroid_tcg_diagnostics_capacity_flush("capacity_flush_queued");
+-        tb_flush__exclusive_or_serial();
++        if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++            uint64_t t0 = idroid_tcg_bd_rdtsc();
++            tb_flush__exclusive_or_serial();
++            idroid_tcg_bd_cap_flush_queued++;
++            idroid_tcg_bd_flush_tsc += idroid_tcg_bd_rdtsc() - t0;
++        } else {
++            tb_flush__exclusive_or_serial();
++        }
+     }
+ }
+ 
+@@ -979,7 +986,14 @@
+ static void tb_phys_invalidate__locked(TranslationBlock *tb)
+ {
+     qemu_thread_jit_write();
+-    do_tb_phys_invalidate(tb, true);
++    if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++        uint64_t t0 = idroid_tcg_bd_rdtsc();
++        do_tb_phys_invalidate(tb, true);
++        idroid_tcg_bd_inv_calls++;
++        idroid_tcg_bd_inv_tsc += idroid_tcg_bd_rdtsc() - t0;
++    } else {
++        do_tb_phys_invalidate(tb, true);
++    }
+     qemu_thread_jit_execute();
+ }
+ 
+@@ -991,10 +1005,24 @@
+ {
+     if (page_addr == -1 && tb_page_addr0(tb) != -1) {
+         tb_lock_pages(tb);
+-        do_tb_phys_invalidate(tb, true);
++        if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++            uint64_t t0 = idroid_tcg_bd_rdtsc();
++            do_tb_phys_invalidate(tb, true);
++            idroid_tcg_bd_inv_calls++;
++            idroid_tcg_bd_inv_tsc += idroid_tcg_bd_rdtsc() - t0;
++        } else {
++            do_tb_phys_invalidate(tb, true);
++        }
+         tb_unlock_pages(tb);
+     } else {
+-        do_tb_phys_invalidate(tb, false);
++        if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++            uint64_t t0 = idroid_tcg_bd_rdtsc();
++            do_tb_phys_invalidate(tb, false);
++            idroid_tcg_bd_inv_calls++;
++            idroid_tcg_bd_inv_tsc += idroid_tcg_bd_rdtsc() - t0;
++        } else {
++            do_tb_phys_invalidate(tb, false);
++        }
+     }
+ }
+ 
+--- a/linux-user/aarch64/cpu_loop.c
++++ b/linux-user/aarch64/cpu_loop.c
+@@ -153,6 +153,22 @@
+     force_sig_fault(si_signo, si_code, addr);
+ }
+ 
++extern char *idroid_tcg_breakdown_prefix;
++extern __thread uint64_t idroid_tcg_bd_syscall_count;
++extern __thread uint64_t idroid_tcg_bd_syscall_tsc;
++extern void idroid_tcg_breakdown_maybe_emit(bool force);
++
++static inline uint64_t idroid_tcg_bd_rdtsc_cpu_loop(void)
++{
++#ifdef __x86_64__
++    uint32_t lo, hi;
++    __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi));
++    return ((uint64_t)hi << 32) | lo;
++#else
++    return 0;
++#endif
++}
++
+ /* AArch64 main loop */
+ void cpu_loop(CPUARMState *env)
+ {
+@@ -170,15 +186,33 @@
+         case EXCP_SWI:
+             /* On syscall, PSTATE.ZA is preserved, PSTATE.SM is cleared. */
+             aarch64_set_svcr(env, 0, R_SVCR_SM_MASK);
+-            ret = do_syscall(env,
+-                             env->xregs[8],
+-                             env->xregs[0],
+-                             env->xregs[1],
+-                             env->xregs[2],
+-                             env->xregs[3],
+-                             env->xregs[4],
+-                             env->xregs[5],
+-                             0, 0);
++            if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++                uint64_t t0 = idroid_tcg_bd_rdtsc_cpu_loop();
++                if (env->xregs[8] == TARGET_NR_exit_group) {
++                    idroid_tcg_breakdown_maybe_emit(true);
++                }
++                ret = do_syscall(env,
++                                 env->xregs[8],
++                                 env->xregs[0],
++                                 env->xregs[1],
++                                 env->xregs[2],
++                                 env->xregs[3],
++                                 env->xregs[4],
++                                 env->xregs[5],
++                                 0, 0);
++                idroid_tcg_bd_syscall_count++;
++                idroid_tcg_bd_syscall_tsc += idroid_tcg_bd_rdtsc_cpu_loop() - t0;
++            } else {
++                ret = do_syscall(env,
++                                 env->xregs[8],
++                                 env->xregs[0],
++                                 env->xregs[1],
++                                 env->xregs[2],
++                                 env->xregs[3],
++                                 env->xregs[4],
++                                 env->xregs[5],
++                                 0, 0);
++            }
+             if (ret == -QEMU_ERESTARTSYS) {
+                 env->pc -= 4;
+             } else if (ret != -QEMU_ESIGRETURN) {
