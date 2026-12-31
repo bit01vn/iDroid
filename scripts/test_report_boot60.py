@@ -81,6 +81,26 @@ class Boot60Tests(unittest.TestCase):
             p.write_text(json.dumps(result))
             self.assertIn("soak", report.phase_row(run, "warm")["reason"])
 
+    def test_every_swipe_attempt_requires_ordered_timestamps(self):
+        for attempts, message in (
+                ([{"dispatch_ns": T0 + 47_000_000_000, "success": True}], "completed_ns"),
+                ([{"dispatch_ns": True, "completed_ns": T0 + 47_000_000_000,
+                   "success": True}], "dispatch_ns"),
+                ([{"dispatch_ns": T0 + 47_000_000_000, "completed_ns": T0 + 48_000_000_000,
+                   "success": True},
+                  {"dispatch_ns": T0 + 47_500_000_000, "completed_ns": T0 + 49_000_000_000,
+                   "success": True}], "chronological"),
+                ([{"dispatch_ns": T0 + 47_000_000_000, "completed_ns": T0 + 51_000_000_000,
+                   "success": True}], "after B")):
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as tmp:
+                run = Path(tmp) / "r1"
+                fixture(run, "cold")
+                p = run / "cold" / "observation.json"
+                obs = json.loads(p.read_text())
+                obs["swipe_attempts"] = attempts
+                p.write_text(json.dumps(obs))
+                self.assertIn(message, report.phase_row(run, "cold")["reason"])
+
     def test_health_unknown_when_logs_or_memory_counters_missing(self):
         for options in ({"logs": False}, {"counters": False}):
             with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
@@ -101,6 +121,28 @@ class Boot60Tests(unittest.TestCase):
             p.write_text(json.dumps(summary))
             row = report.phase_row(run, "cold")
             self.assertEqual((row["healthy"], row["pass"]), ("no", "no"))
+
+    def test_watchdog_does_not_hide_fatal_or_memory_pressure(self):
+        for log, counter in (("watchdog panic", None), ("watchdog", "oom")):
+            with self.subTest(log=log, counter=counter), tempfile.TemporaryDirectory() as tmp:
+                run = Path(tmp) / "r1"
+                fixture(run, "cold")
+                (run / "cold" / "ikernel.log").write_text(log + "\n")
+                if counter:
+                    p = run / "cold" / "metrics.jsonl.summary.json"
+                    summary = json.loads(p.read_text())
+                    summary["whole_run_cgroup_window"]["memory_events_delta"][counter] = 1
+                    p.write_text(json.dumps(summary))
+                row = report.phase_row(run, "cold")
+                self.assertEqual(row["healthy"], "no")
+                self.assertIn("watchdog", row["health_detail"])
+
+    def test_health_scope_is_explicitly_limited(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "r1"
+            fixture(run, "cold")
+            row = report.phase_row(run, "cold")
+            self.assertIn("limited scan", row["health_scope"])
 
     def test_duplicate_paths_and_missing_warm_return_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

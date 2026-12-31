@@ -7,6 +7,11 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 reporter validation follow-up
+
+- All swipe attempts now require ordered dispatch/completion evidence before B. Fatal log signals and positive cgroup counters remain unhealthy even when watchdog evidence also exists. CSV explicitly labels the limited health scan.
+- Validation: 28 reporter/profile/enrichment/health tests passed. Full browser presentation, watchdog baseline comparison and clean GPU shutdown are still separate open requirements.
+
 ## Boot60 S01 instrumentation checkpoint
 
 - Added validator `--full-host-services` and phase `host_start_ns`, `host_stop_ns`, `host_stop_complete_ns`. Boundaries refer to session commands, not user Start or browser presentation.

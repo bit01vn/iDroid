@@ -12,14 +12,15 @@ import report_boot90 as boot90
 
 LIMIT_NS = 60_000_000_000
 FIELDS = ("run", "phase", "valid", "within_budget", "healthy", "pass",
-          "readiness_s", "health_detail", "reason")
+          "readiness_s", "health_scope", "health_detail", "reason")
+HEALTH_SCOPE = "limited scan: ikernel/gpu fatal markers and cgroup max/oom/oom_kill only"
 
 
 def phase_row(run: Path, phase: str) -> dict:
     run = run.resolve()
     row = dict.fromkeys(FIELDS, "")
     row.update(run=str(run), phase=phase, valid="no", within_budget="no",
-               healthy="unknown", **{"pass": "no"})
+               healthy="unknown", health_scope=HEALTH_SCOPE, **{"pass": "no"})
     base = boot90.phase_row(run, phase)
     if base["valid"] != "yes":
         row["reason"] = base["reason"]
@@ -43,15 +44,23 @@ def phase_row(run: Path, phase: str) -> dict:
         dispatches = observation.get("swipe_attempts")
         if not isinstance(dispatches, list) or not dispatches:
             raise ValueError("swipe attempt evidence missing")
-        successful = [x for x in dispatches if isinstance(x, dict) and x.get("success") is True]
-        if not successful or len(successful) != len(dispatches):
+        if any(not isinstance(x, dict) or x.get("success") is not True for x in dispatches):
             raise ValueError("swipe delivery failed or attempt is malformed")
-        dispatch = boot90._stamp(successful[-1].get("dispatch_ns"), "swipe dispatch_ns")
         frame = summary.get("frames", {}).get("first_fresh_frame_monotonic_ns")
         frame = boot90._stamp(frame, "collector first frame timestamp")
         a_ns = boot90._stamp(a.get("published_ns"), "A confirmed timestamp")
         b_ns = boot90._stamp(b["confirmed"].get("published_ns"), "B confirmed timestamp")
         end = boot90._stamp(result.get("end_ns"), "result end_ns")
+        previous_completed = None
+        for index, attempt in enumerate(dispatches, 1):
+            dispatch = boot90._stamp(attempt.get("dispatch_ns"), f"swipe {index} dispatch_ns")
+            completed = boot90._stamp(attempt.get("completed_ns"), f"swipe {index} completed_ns")
+            if dispatch < a_ns or completed < dispatch or completed > b_ns:
+                raise ValueError(f"swipe {index} timing is out of order or after B")
+            if previous_completed is not None and dispatch < previous_completed:
+                raise ValueError("swipe attempts are not chronological")
+            previous_completed = completed
+        dispatch = boot90._stamp(dispatches[-1].get("dispatch_ns"), "swipe dispatch_ns")
         if not (t0 <= frame <= a_ns <= dispatch < b_ns <= upper <= end):
             raise ValueError("frame/A/dispatch/B/readiness timestamps are out of order")
 
@@ -73,13 +82,20 @@ def phase_row(run: Path, phase: str) -> dict:
             text = "\n".join(path.read_text(errors="replace").lower() for path in log_paths)
             fatal = any(mark in text for mark in ("fatal", "panic", "segfault", "device-lost"))
             pressure = any(events[k] > 0 for k in keys)
-            if "watchdog" in text:
+            watchdog = "watchdog" in text
+            if fatal or pressure:
+                health = "no"
+                detail = "scanned fatal marker or selected cgroup memory event"
+                if watchdog:
+                    detail += "; watchdog also observed"
+            elif watchdog:
                 detail = "watchdog observed; baseline comparison unavailable"
             else:
-                health = "no" if fatal or pressure else "yes"
-                detail = "fatal GPU/guest log or cgroup memory event" if fatal or pressure else "logs and cgroup counters clean"
+                health = "yes"
+                detail = "scanned fatal markers absent; selected cgroup counters zero"
         row.update(valid="yes", within_budget="yes" if upper - t0 <= LIMIT_NS else "no",
-                   healthy=health, readiness_s=(upper - t0) / 1e9, health_detail=detail)
+                   healthy=health, readiness_s=(upper - t0) / 1e9,
+                   health_scope=HEALTH_SCOPE, health_detail=detail)
         if row["within_budget"] != "yes":
             row["reason"] = "B readiness upper bound exceeds 60 s"
         elif health != "yes":
@@ -102,7 +118,8 @@ def report(runs: list[Path], output=sys.stdout) -> bool:
             for phase in boot90.PHASES:
                 row = dict.fromkeys(FIELDS, "")
                 row.update(run=str(resolved), phase=phase, valid="no", within_budget="no",
-                           healthy="unknown", **{"pass": "no"}, reason="duplicate run ID/path")
+                           healthy="unknown", health_scope=HEALTH_SCOPE,
+                           **{"pass": "no"}, reason="duplicate run ID/path")
                 writer.writerow(row)
             ok = False
             continue
