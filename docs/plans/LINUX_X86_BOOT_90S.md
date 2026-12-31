@@ -453,7 +453,7 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   inner() lọc biến IDROID_ và QEMU_, không dựa vào export bên ngoài.
   `taskset -c 0-15` (`/tmp/b90.t06.xBf4di/run` vs control `/tmp/b90.check.8DDqT1/run`; chi tiết `build/boot90/T06-taskset16.md`) loại bỏ throttling (~51 s → 2,6 ms cold; ~36,9 s → 0,2 ms warm), nhưng `A_confirmed` chỉ đổi 98,732 → 97,344 s cold (−1,4%) và 86,352 → 85,815 s warm (−0,6%), dưới ngưỡng 3%; cold A/B vẫn >90 s.
   Loại làm tối ưu boot, giữ mặc định sản phẩm; tiếp theo T07 (`/usr/libexec/asd` abort-loops: 8 cold / 11 warm) và T09 (`A→B` swipe retries).
-- [ ] **T07 · Nhánh daemon.** Đếm exec → abort → restart của /usr/libexec/asd
+- [x] **T07 · Nhánh daemon.** Đếm exec → abort → restart của /usr/libexec/asd
   theo PID trong ikernel.log trước A. Đối chiếu GS namespace 1024 code 1
   với request và reply ngay trước abort. Nếu chưa đủ dấu vết, thêm log
   opt-in giới hạn theo process và operation trong bản chẩn đoán. Chỉ sửa
@@ -461,6 +461,7 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   và tests/abi/README.md. Viết regression test trả lời đúng cả trường hợp
   lỗi. Không nuốt abort, giả thành công hoặc tắt daemon. Đo số restart,
   CPU và A. Nếu không ảnh hưởng A, ghi nhận riêng là sửa ổn định.
+  Hoàn tất (`e9a17d05`, biên bản `build/boot90/T07-asd-daemon.md`): `asd` abort 8–12 lần/lượt (`0,44–1,58 s` CPU trước A). Đã thêm chuyển tiếp cờ chẩn đoán opt-in có kiểm tra `IkernelDiagnosticArgsPolicy` (`--ikernel-diag-args` / `IDROID_SESSION_IKERNEL_DIAG_ARGS`) và chạy truy vết `--only asd --log missing,path,caller,trap` (`/tmp/b90.t07-asd-trace.20261231/run/cold/ikernel.log:9797-9813`): ngay trước `abort_with_payload(1024, 0x1, "GS")`, `asd` gửi truy vấn Keychain `genp` (`com.apple.asd`/`asd.uuid.data.a`) tới `securityd` (task 46), gọi `AppleKeyStore` selector 11 & 7 (đều đã triển khai tại `kernel/iokit.cpp:7901-7931`) và nhận `-25291` (`errSecNotAvailable`) từ `securityd`. Không phải sai lệch ABI `ikernel`; tuân thủ quy tắc T07 không nuốt abort, không giả thành công Keychain và không tắt daemon.
 - [x] **T08 · Nhánh chờ dịch vụ.** Nếu TID chính ít chạy và ít chờ runnable,
   đối chiếu các khoảng nghỉ dài nhất với IPC, timer và service restart.
   Ghi 3 khoảng lớn nhất kèm client, server, thời điểm gửi/nhận. Chỉ thử
