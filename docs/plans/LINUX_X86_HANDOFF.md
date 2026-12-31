@@ -7,6 +7,13 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 S02 analysis tooling checkpoint
+
+- Added `summarize_boot60_baseline.py` for three distinct recorded cold/warm overlays, complete timing groups, historical median drift and recorded registry evidence. Missing or invalid phases are retained and prevent valid group statistics.
+- Corrected half-open wchan window boundaries in the profile analyzer to avoid counting one snapshot twice. Runtime/wait totals cover contained intervals only and do not estimate uncovered edges.
+- Validation: baseline helper 2 tests passed; profile analyzer 3 tests passed, including boundary regression. Existing T05a replay confirms actual schema, process/thread identity guards and incomplete sampling coverage.
+- S00 Y01 and Y02 completed cleanly; Y03 cold A/B/U 83.349/91.915/91.986 s. A browser visual check after B showed the correct rendered second Home page; this is not browser timing evidence. Y03 warm remains in progress.
+
 ## Boot60 reporter validation follow-up
 
 - All swipe attempts now require ordered dispatch/completion evidence before B. Fatal log signals and positive cgroup counters remain unhealthy even when watchdog evidence also exists. CSV explicitly labels the limited health scan.

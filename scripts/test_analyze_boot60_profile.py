@@ -42,7 +42,15 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(rows[0]['runqueue_ns'], 2)
         self.assertEqual(rows[0]['residual_ns'], 3_999_999_994)
         self.assertEqual(rows[1]['covered_ns'], 2_000_000_000)
-        self.assertEqual(json.loads(rows[1]['wchan_snapshot_counts']), {'futex': 3})
+        self.assertEqual(json.loads(rows[1]['wchan_snapshot_counts']), {'futex': 2})
+
+    def test_snapshot_on_boundary_counted_once(self):
+        records = [self.sample(1, baseline=True), self.sample(5_000_000_001),
+                   self.sample(10_000_000_001)]
+        (self.phase / 'metrics.boot90-profile.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in records))
+        _, rows = windows(self.run, 'cold')
+        self.assertIsNone(rows[0]['wchan_snapshot_counts'])
+        self.assertEqual(json.loads(rows[1]['wchan_snapshot_counts']), {'futex': 1})
 
     def test_missing_profile_and_bad_timestamps(self):
         _, rows = windows(self.run, 'cold')

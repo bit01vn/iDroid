@@ -101,7 +101,7 @@ def windows(run, phase):
             left, right = previous['monotonic_ns'], sample['monotonic_ns']
             thread = main_thread(sample)
             prior = main_thread(previous)
-            if start <= right <= stop and thread:
+            if start <= right < stop and thread:
                 wchan = thread[1].get('wchan') if thread[1].get('wchan_status') == 'observed' else None
                 if wchan:
                     snapshots[wchan] = snapshots.get(wchan, 0) + 1
