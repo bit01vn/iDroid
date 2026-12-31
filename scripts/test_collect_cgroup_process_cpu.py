@@ -158,6 +158,131 @@ class TestCollectCgroupProcessCpu(unittest.TestCase):
             self.assertEqual(written, 1)
             self.assertLessEqual(out_path.stat().st_size, 300)
 
+    def test_sample_cgroup_missing_metrics_are_none_not_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cgroup_dir = tmp_path / "cg"
+            cgroup_dir.mkdir()
+            (cgroup_dir / "cgroup.procs").write_text("123\n")
+
+            proc_dir = tmp_path / "123"
+            proc_dir.mkdir()
+            (proc_dir / "stat").write_text(
+                "123 (worker) S 1 123 123 0 -1 4194304 "
+                "10 0 1 0 50 10 0 0 20 0 1 0 1000\n"
+            )
+            # status omits VmRSS and nonvoluntary_ctxt_switches; voluntary is genuinely 0.
+            (proc_dir / "status").write_text("Name:\tworker\nvoluntary_ctxt_switches:\t0\n")
+
+            sample = collector.sample_cgroup(cgroup_dir=cgroup_dir, proc_root=tmp_path, clk_tck=100)
+            self.assertIsNone(sample["cpu_stat"]["usage_usec"])
+            self.assertIsNone(sample["cpu_stat"]["throttled_usec"])
+            self.assertIsNone(sample["cpu_stat"]["nr_throttled"])
+            self.assertIsNone(sample["memory_current"])
+
+            self.assertEqual(len(sample["processes"]), 1)
+            proc = sample["processes"][0]
+            self.assertIsNone(proc["vm_rss_kib"])
+            self.assertEqual(proc["voluntary_ctxt_switches"], 0)
+            self.assertIsNone(proc["nonvoluntary_ctxt_switches"])
+
+    def test_summarize_handles_missing_and_reset_cpu_stat(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "reset.jsonl"
+            samples = [
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 5_000_000, "throttled_usec": 100_000, "nr_throttled": 1},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 1_000_000, "throttled_usec": 50_000, "nr_throttled": 0},
+                    "processes": [],
+                },
+            ]
+            jsonl_path.write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n",
+                encoding="utf-8",
+            )
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertTrue(summary["cgroup_usage_reset"])
+            self.assertIsNone(summary["cgroup_usage_s_delta"])
+            self.assertIsNone(summary["cgroup_throttled_s_delta"])
+            self.assertIsNone(summary["unobserved_or_short_lived_s"])
+            self.assertIsNone(summary["skew_s"])
+
+            missing_path = Path(tmp) / "missing.jsonl"
+            missing_samples = [
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": None, "throttled_usec": None, "nr_throttled": None},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 2_000_000, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+            ]
+            missing_path.write_text(
+                "\n".join(json.dumps(s) for s in missing_samples) + "\n",
+                encoding="utf-8",
+            )
+            missing_summary = collector.summarize_cgroup_processes(missing_path)
+            self.assertFalse(missing_summary["cgroup_usage_reset"])
+            self.assertIsNone(missing_summary["cgroup_usage_s_delta"])
+            self.assertIsNone(missing_summary["unobserved_or_short_lived_s"])
+
+    def test_summarize_counts_duplicate_timestamps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "dups.jsonl"
+            samples = [
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 2_000_000, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 1_000_000, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 2_500_000, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+            ]
+            jsonl_path.write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n",
+                encoding="utf-8",
+            )
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertEqual(summary["sample_count"], 3)
+            self.assertEqual(summary["duplicate_timestamps"], 1)
+            self.assertAlmostEqual(summary["cgroup_usage_s_delta"], 1.5)
+
+    def test_collect_loop_truncates_when_single_sample_exceeds_max_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cgroup_dir = tmp_path / "cg"
+            cgroup_dir.mkdir()
+            (cgroup_dir / "cpu.stat").write_text("usage_usec 1000\nthrottled_usec 0\nnr_throttled 0\n")
+            (cgroup_dir / "cgroup.procs").write_text("")
+
+            out_path = tmp_path / "tiny.jsonl"
+            written = collector.collect_loop(
+                cgroup_dir=cgroup_dir,
+                out_path=out_path,
+                interval_s=0.5,
+                max_bytes=10,
+                duration_s=5.0,
+                proc_root=tmp_path,
+            )
+            self.assertEqual(written, 0)
+            self.assertEqual(out_path.stat().st_size, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,12 +47,15 @@ def parse_proc_stat(stat_text: str) -> dict[str, Any]:
     }
 
 
-def parse_proc_status(status_text: str) -> dict[str, int]:
-    """Parse VmRSS (KiB) and context switch counts from /proc/<pid>/status."""
-    result = {
-        "vm_rss_kib": 0,
-        "voluntary_ctxt_switches": 0,
-        "nonvoluntary_ctxt_switches": 0,
+def parse_proc_status(status_text: str) -> dict[str, int | None]:
+    """Parse VmRSS (KiB) and context switch counts from /proc/<pid>/status.
+
+    Missing keys are returned as None to distinguish unknown from genuine 0.
+    """
+    result: dict[str, int | None] = {
+        "vm_rss_kib": None,
+        "voluntary_ctxt_switches": None,
+        "nonvoluntary_ctxt_switches": None,
     }
     for line in status_text.splitlines():
         if ":" not in line:
@@ -140,10 +143,13 @@ def sample_cgroup(
         clk_tck = os.sysconf("SC_CLK_TCK")
 
     ts_ns = time.monotonic_ns()
-    cpu_stat = parse_kv_stat(_read_text_if_exists(cgroup_dir / "cpu.stat") or "")
-    cgroup_stat = parse_kv_stat(_read_text_if_exists(cgroup_dir / "cgroup.stat") or "")
-    mem_raw = (_read_text_if_exists(cgroup_dir / "memory.current") or "0").strip()
-    memory_current = int(mem_raw) if mem_raw.isdigit() else 0
+    cpu_stat_text = _read_text_if_exists(cgroup_dir / "cpu.stat")
+    cpu_stat = parse_kv_stat(cpu_stat_text) if cpu_stat_text is not None else {}
+    cgroup_stat_text = _read_text_if_exists(cgroup_dir / "cgroup.stat")
+    cgroup_stat = parse_kv_stat(cgroup_stat_text) if cgroup_stat_text is not None else {}
+    mem_text = _read_text_if_exists(cgroup_dir / "memory.current")
+    mem_raw = mem_text.strip() if mem_text is not None else ""
+    memory_current: int | None = int(mem_raw) if mem_raw.isdigit() else None
 
     procs_text = _read_text_if_exists(cgroup_dir / "cgroup.procs") or ""
     pids = [int(line) for line in procs_text.splitlines() if line.strip().isdigit()]
@@ -159,8 +165,15 @@ def sample_cgroup(
         except ValueError:
             continue
 
-        status_text = _read_text_if_exists(pdir / "status") or ""
-        status = parse_proc_status(status_text)
+        status_text = _read_text_if_exists(pdir / "status")
+        if status_text is not None:
+            status = parse_proc_status(status_text)
+        else:
+            status = {
+                "vm_rss_kib": None,
+                "voluntary_ctxt_switches": None,
+                "nonvoluntary_ctxt_switches": None,
+            }
 
         try:
             cmdline_bytes = (pdir / "cmdline").read_bytes()
@@ -188,9 +201,9 @@ def sample_cgroup(
         "ts_ns": ts_ns,
         "cgroup_dir": str(cgroup_dir),
         "cpu_stat": {
-            "usage_usec": cpu_stat.get("usage_usec", 0),
-            "throttled_usec": cpu_stat.get("throttled_usec", 0),
-            "nr_throttled": cpu_stat.get("nr_throttled", 0),
+            "usage_usec": cpu_stat.get("usage_usec"),
+            "throttled_usec": cpu_stat.get("throttled_usec"),
+            "nr_throttled": cpu_stat.get("nr_throttled"),
         },
         "cgroup_stat": cgroup_stat,
         "memory_current": memory_current,
@@ -224,15 +237,23 @@ def summarize_cgroup_processes(
             "window_ns": 0 if start_ns is None or end_ns is None else max(0, end_ns - start_ns),
             "covered_ns": 0,
             "sample_count": 0,
+            "duplicate_timestamps": 0,
             "cgroup_usage_s_delta": 0.0,
+            "cgroup_usage_reset": False,
             "cgroup_throttled_s_delta": 0.0,
             "observed_process_cpu_s_sum": 0.0,
             "unobserved_or_short_lived_s": 0.0,
+            "skew_s": 0.0,
+            "counter_resets": 0,
             "identities": [],
             "by_guest_name": {},
         }
 
-    samples.sort(key=lambda s: s["ts_ns"])
+    indexed = sorted(enumerate(samples), key=lambda pair: (int(pair[1]["ts_ns"]), pair[0]))
+    samples = [s for _, s in indexed]
+    duplicate_timestamps = sum(
+        1 for i in range(1, len(samples)) if int(samples[i]["ts_ns"]) == int(samples[i - 1]["ts_ns"])
+    )
     first_ts = int(samples[0]["ts_ns"])
     last_ts = int(samples[-1]["ts_ns"])
     covered_ns = max(0, last_ts - first_ts)
@@ -243,20 +264,33 @@ def summarize_cgroup_processes(
 
     first_cpu = samples[0].get("cpu_stat", {})
     last_cpu = samples[-1].get("cpu_stat", {})
-    cgroup_usage_s_delta = max(
-        0.0,
-        (last_cpu.get("usage_usec", 0) - first_cpu.get("usage_usec", 0)) / 1_000_000.0,
-    )
-    cgroup_throttled_s_delta = max(
-        0.0,
-        (last_cpu.get("throttled_usec", 0) - first_cpu.get("throttled_usec", 0)) / 1_000_000.0,
-    )
+    first_usage = first_cpu.get("usage_usec")
+    last_usage = last_cpu.get("usage_usec")
+    cgroup_usage_reset = False
+    cgroup_usage_s_delta: float | None
+    if first_usage is None or last_usage is None:
+        cgroup_usage_s_delta = None
+    elif last_usage < first_usage:
+        cgroup_usage_reset = True
+        cgroup_usage_s_delta = None
+    else:
+        cgroup_usage_s_delta = (last_usage - first_usage) / 1_000_000.0
+
+    first_throttled = first_cpu.get("throttled_usec")
+    last_throttled = last_cpu.get("throttled_usec")
+    cgroup_throttled_s_delta: float | None
+    if first_throttled is None or last_throttled is None or last_throttled < first_throttled:
+        cgroup_throttled_s_delta = None
+    else:
+        cgroup_throttled_s_delta = (last_throttled - first_throttled) / 1_000_000.0
 
     # Track each (pid, starttime) identity separately so PID reuse is never bridged.
     identities: dict[tuple[int, int], dict[str, Any]] = {}
     for sample in samples:
         for proc in sample.get("processes", []):
             key = (int(proc["pid"]), int(proc["starttime"]))
+            rss_raw = proc.get("vm_rss_kib")
+            rss_kib = int(rss_raw) if rss_raw is not None else 0
             entry = identities.get(key)
             if entry is None:
                 identities[key] = {
@@ -266,32 +300,50 @@ def summarize_cgroup_processes(
                     "nice": int(proc.get("nice", 0)),
                     "first": proc,
                     "last": proc,
-                    "max_rss_kib": int(proc.get("vm_rss_kib", 0)),
+                    "max_rss_kib": rss_kib,
                 }
             else:
                 entry["last"] = proc
                 entry["nice"] = int(proc.get("nice", entry["nice"]))
-                rss_kib = int(proc.get("vm_rss_kib", 0))
                 if rss_kib > entry["max_rss_kib"]:
                     entry["max_rss_kib"] = rss_kib
 
     identity_summaries: list[dict[str, Any]] = []
     by_guest_name: dict[str, dict[str, Any]] = {}
     observed_cpu_sum = 0.0
+    counter_resets = 0
+
+    def _safe_float_delta(last_val: Any, first_val: Any) -> float:
+        nonlocal counter_resets
+        diff = float(last_val) - float(first_val)
+        if diff < 0.0:
+            counter_resets += 1
+            return 0.0
+        return diff
+
+    def _safe_int_delta(last_val: Any, first_val: Any) -> int:
+        nonlocal counter_resets
+        if last_val is None or first_val is None:
+            return 0
+        diff = int(last_val) - int(first_val)
+        if diff < 0:
+            counter_resets += 1
+            return 0
+        return diff
 
     for entry in identities.values():
         first = entry["first"]
         last = entry["last"]
-        cpu_delta = max(0.0, float(last["cpu_s"]) - float(first["cpu_s"]))
-        user_delta = max(0.0, float(last["user_s"]) - float(first["user_s"]))
-        system_delta = max(0.0, float(last["system_s"]) - float(first["system_s"]))
-        minflt_delta = max(0, int(last["minflt"]) - int(first["minflt"]))
-        majflt_delta = max(0, int(last["majflt"]) - int(first["majflt"]))
-        vol_ctxt_delta = max(
-            0, int(last["voluntary_ctxt_switches"]) - int(first["voluntary_ctxt_switches"])
+        cpu_delta = _safe_float_delta(last["cpu_s"], first["cpu_s"])
+        user_delta = _safe_float_delta(last["user_s"], first["user_s"])
+        system_delta = _safe_float_delta(last["system_s"], first["system_s"])
+        minflt_delta = _safe_int_delta(last.get("minflt"), first.get("minflt"))
+        majflt_delta = _safe_int_delta(last.get("majflt"), first.get("majflt"))
+        vol_ctxt_delta = _safe_int_delta(
+            last.get("voluntary_ctxt_switches"), first.get("voluntary_ctxt_switches")
         )
-        nonvol_ctxt_delta = max(
-            0, int(last["nonvoluntary_ctxt_switches"]) - int(first["nonvoluntary_ctxt_switches"])
+        nonvol_ctxt_delta = _safe_int_delta(
+            last.get("nonvoluntary_ctxt_switches"), first.get("nonvoluntary_ctxt_switches")
         )
         max_rss_mib = entry["max_rss_kib"] / 1024.0
 
@@ -344,14 +396,28 @@ def summarize_cgroup_processes(
     for agg in by_guest_name.values():
         agg["nice_values"] = sorted(agg["nice_values"])
 
+    # Keep exact difference when cgroup_usage_s_delta is known; flag negative read skew via skew_s.
+    unobserved_or_short_lived_s: float | None
+    skew_s: float | None
+    if cgroup_usage_s_delta is None:
+        unobserved_or_short_lived_s = None
+        skew_s = None
+    else:
+        unobserved_or_short_lived_s = cgroup_usage_s_delta - observed_cpu_sum
+        skew_s = unobserved_or_short_lived_s if unobserved_or_short_lived_s < 0.0 else 0.0
+
     return {
         "window_ns": window_ns,
         "covered_ns": covered_ns,
         "sample_count": len(samples),
+        "duplicate_timestamps": duplicate_timestamps,
         "cgroup_usage_s_delta": cgroup_usage_s_delta,
+        "cgroup_usage_reset": cgroup_usage_reset,
         "cgroup_throttled_s_delta": cgroup_throttled_s_delta,
         "observed_process_cpu_s_sum": observed_cpu_sum,
-        "unobserved_or_short_lived_s": cgroup_usage_s_delta - observed_cpu_sum,
+        "unobserved_or_short_lived_s": unobserved_or_short_lived_s,
+        "skew_s": skew_s,
+        "counter_resets": counter_resets,
         "identities": identity_summaries,
         "by_guest_name": by_guest_name,
     }
