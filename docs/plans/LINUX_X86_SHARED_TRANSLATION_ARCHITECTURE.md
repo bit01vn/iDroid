@@ -22,16 +22,16 @@ Exact technical causes observed in `tools/linux_x86/patches/qemu-10.2-shared-tb-
    - On cold boot (`106,584` stored) and warm boot (`43,145` stored), TBs are checksummed, packed into `4096`-byte buffers, and sent to `writer_daemon.c` -> `store.c` (`flock` + `write_all` + `ftruncate`).
    - Across 200+ QEMU processes, this extra CPU + lock/IPC contention saturated `CPUQuota=1600%`, causing `cpu_throttled_usec = 94.76s` on warm boot—making warm boot *slower* than cold (`72.20s` vs `58.93s`).
 
-## 2. E01 Upper Bound (Verified Data)
+## 2. E01 Upper Bound (SUPERSEDED / INSUFFICIENT_EVIDENCE)
 
 - **`D03` cold `SpringBoard` (`F->A = 64.12s`):**
   - `1,238,496` translations, `translate_s = 8.649s` (`13.4%` of `SpringBoard` F->A), `exec_s = 28.280s` (`43.9%`).
-- **`C01` system-wide:** `210` PIDs, `857.08s` total cgroup CPU.
-- **`D03/cold/session/tcg-diagnostics/` (full session):**
-  - `531` diagnostic files, `265` PIDs with `translation_batch`es, `36,190` batches.
-  - `37,058,560` total translations, `356.377s` total `translate_s` (**~41.6%** of `857.08s` cgroup CPU).
+- **`C01` system-wide:** `210` PIDs, `857.08s` total cgroup CPU in `[F, A]`.
+- **`D03/cold/session/tcg-diagnostics/`:**
+  - Strict `[F, A]` (`64.120 s`): `192` PIDs, `22,980,608` translations, `230.074 s` summed `translation_batch` elapsed (`g_get_monotonic_time()`, not thread CPU).
+  - Full session (historical): `531` files, `265` PIDs, `37,058,560` translations, `356.377 s` summed elapsed. Dividing full-session `356.377 s` by `[F, A]` `857.08 s` (`~41.6%`) was an **INVALID** mismatched-window ratio.
 
-**Upper bound:** Eliminating translation CPU saves at most **8.65s** (`13.4%`) on `SpringBoard` F->A directly, and up to **356.38s** (`41.6%`) of system-wide cgroup CPU—which also relieves `CPUQuota=1600%` throttling across the 200+ processes.
+**Upper bound:** Eliminating translation CPU saves at most **8.65s** on `SpringBoard` F->A directly; cross-process duplication percentage and `80–90%` system-wide savings remain **UNPROVEN HYPOTHESIS (`INSUFFICIENT_EVIDENCE`)** because `D03` batch logs lack PC/mapping identity.
 
 ## 3. Architecture Comparison Matrix (A–F)
 
@@ -65,4 +65,4 @@ Exact technical causes observed in `tools/linux_x86/patches/qemu-10.2-shared-tb-
 - **Live Gate Results (`qemu-z3-fixed`):**
   - Fixed `fsck` (`pid 2`) `0x180600d48` spin and reached first frame (`21.85–22.87 s`, `0` sheds, `trans=50,000`, `hits=102,971`).
   - Failed Gate 5 (Home A): timed out at `>100–120 s` (vs `Y` `83.3 s` cold) even after removing `tb_add_jump()` global lock and hot-path atomic `shared_hits`/`shared_misses` counters.
-- **Conclusion:** **REJECTED** for 60s boot target (kept default-OFF). Cross-process `tb_gen_code` mutex contention, per-lookup mapping validation, and `48 MiB` shared hash table L3 thrashing outweigh `translate_s` savings.
+- **Conclusion:** **REJECTED** for 60s boot target (kept default-OFF). Hypotheses for the regression (cross-process `tb_gen_code` mutex contention, per-lookup mapping validation, and `48 MiB` shared hash table L3 thrashing) were not isolated by standalone contention/L3 counters, as live Gate 5 already established `Z3` cannot beat `Y`.
