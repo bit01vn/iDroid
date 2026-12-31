@@ -7,6 +7,12 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 browser reporting checkpoint
+
+- Added `report_boot60_browser.py`, distinct from the server regression report. It verifies raw/embedded receipt identity, explicit full-run/phase timing reference, ordered A/click/B timestamps, service liveness, zero exits and 30 s post-B soak. Reports operator wait without subtracting it and returns nonzero when over 60 s or invalid.
+- Two focused reporter tests pass, covering exact limit/+1 ns and malformed/missing/stale/future/identity evidence. B01 cold replay is structurally valid and over budget.
+- B02 cold live repetition completed: pre-staging start→A/click/B 87.808/93.539/96.964 s, operator wait 5.731 s, click→B 3.425 s; both bridges verified alive, soak complete. Warm observation is in progress. These measurements include operator scheduling and decoded-bitmap semantics, not compositor presentation.
+
 ## Boot60 browser observer live smoke and reduced profile cadence
 
 - Added default-off `--browser-observe`, mutually exclusive with server Home observer. A separate browser module samples decoded pixels of the existing MJPEG image, compares the reference ROIs, waits 1 s for A, requires one trusted pointer click on Next, then waits 1 s for B. The normal MJPEG/input path remains active. Receipt records carry host monotonic timestamps, stream/generation and explicit limits: no compositor proof or exact decoded frame revision association.
