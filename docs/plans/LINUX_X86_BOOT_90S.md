@@ -121,6 +121,31 @@ range-cache nên không tuyên bố tăng tốc; kết quả nằm trong dao đ�
 Cold ≤90 s vẫn chưa đạt. Bản mặc định vẫn giữ nguyên. Bài test không thay
 thế kiểm chứng concurrency trên mọi host.
 
+Đối chứng lạnh kế tiếp chạy control A rồi cache A dưới scope 16 GiB / 16 CPU,
+profile tắt, references-current, pad‑13 refresh, TB/surface 128 MiB và timeout
+180 s. Hash QEMU control/cache lần lượt là
+`83a31bcb45a53b51cdf2710e6fd6a5b9863d8e57c3163f85e4dab2117d4719a9` và
+`40b91a7e62944edee012e146b6c46ccc77e351c9b455bc0d989c34b929353465`. Control A
+publish A tại 98,366 s nhưng không xác nhận B; sau ba swipe retry, ảnh cuối ở
+`/tmp/b90.flags.WcJWN3/run/cold/last-unmatched.jpg` là App Library. First frame
+poll 20,840 s, 0 lỗi poll. Cache A xác nhận A 98,943 s, B 112,960 s, B upper
+113,179 s và hoàn tất soak 30 s; CSV ở
+`build/boot90/pageflags-proto/boot-cache-A-report.csv`. Control report không hợp
+lệ ở `build/boot90/pageflags-proto/boot-control-A-report.csv`, nên không có
+delta matched. Cache A chậm hơn khoảng 0,5% so với lượt cache trước (98,453 s);
+không chạy cặp đảo chiều. Chi tiết runtime nằm trong
+`build/boot90/pageflags-proto/controlled-cold-attempts.md` (ignored artifact).
+
+Cả hai registry proof giữ nguyên nguồn pad‑12 (`source_read_only=true`) và tạo
+overlay pad‑13 cùng SHA256 `7257eed6745330a4ae87ab7778bd0d6f12c0b862df86564b0e9252c88e40ed95`.
+`memory.events.max` delta lần lượt 9556/8504, OOM/kill 0, CPU throttle 64,0/61,2 s;
+không có swap counter trong summary. GPU-host log kết thúc `quiesced (not clean)`
+ở cả hai, không có device-lost/fatal/panic/segfault. Control ikernel log ghi
+72 lần jetsam shed, 10 signal-9 exit và 4 `asd` abort-with-payload; cache ghi
+60, 9 và 12. Không có SpringBoard mention; lượt cache đầu không giữ raw
+ikernel/GPU log để so sánh. Sau cleanup không còn QEMU/ikernel, mount run hoặc
+listener 19601/19603; launch lock đã thả.
+
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
 - T00, T01, T02a, T02b và phần triển khai/kiểm thử giả procfs của T04a đã xong.
