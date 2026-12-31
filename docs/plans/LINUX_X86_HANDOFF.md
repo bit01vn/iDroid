@@ -7,6 +7,14 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 S01 full-services live checkpoint and end-to-end timing
+
+- F01 `/tmp/b60.s02.TJaktZ/F01` completed two full-service phases. Cold F/A/B/U 19.728/87.362/94.206/94.809 s; warm 18.599/73.355/76.943/77.354 s. Observer B-confirmed with soak. Both bridge records present before stop; viewer showed Home B and host Ethernet route. Internet/audio functionality was not independently established.
+- Browser inspection during cold soak confirmed decoded Home B. A previous-page click started transition just as scheduled shutdown disconnected the viewer; this is not a completed interaction test or precise browser timing measurement.
+- New validator instrumentation captures `full_run_start_ns` after preflight and before output creation/unshare/staging, `root_setup_start_ns`, and explicit cold/warm timing references. It requires both bridges alive in full-services mode and records identity-checked liveness evidence. F01 predates these extra fields.
+- Validation: 66 tests passed with 2 opt-in skips. S01 remains open for new-field live verification and timed browser presentation with stable image matching and actual viewer gesture. Existing server readiness remains separate.
+- S02 P01/C01/P02/C02 interleaved profile/control sequence is running. No speedup claim or candidate deployment.
+
 ## Boot60 S00 completed · three cold/warm overlays
 
 - Local runs: `/tmp/b60.s00.ozJrHM/Y01`, `/tmp/b60.s00.RXJXlM/Y02`, `/tmp/b60.s00.0i33F4/Y03`; private Y 384/80, surface 128, 16 GiB and quota 16 CPUs. Separate validator invocation and fresh overlay per run; warm reuses only its own overlay.

@@ -101,6 +101,42 @@ class UiRunnerTest(unittest.TestCase):
                 self.assertNotIn('--no-host-network', full)
                 self.assertNotIn('--no-host-audio', full)
 
+    def test_full_run_start_precedes_root_setup_and_phase_references_are_explicit(self):
+        args = argparse.Namespace(source=Path('/source'), overlay_mib=64, full_run_start_ns=1)
+        with patch.object(runner.safety, 'check_proc_identity'), \
+             patch.object(runner.os, 'getpid', return_value=1), \
+             patch.object(runner, 'disk_source', side_effect=RuntimeError('stop at source')) as source:
+            with self.assertRaisesRegex(RuntimeError, 'stop at source'):
+                runner.inner(args)
+        self.assertLessEqual(args.full_run_start_ns, args.root_setup_start_ns)
+        self.assertGreaterEqual(source.call_count, 1)
+
+        cold = runner.phase_start_reference('cold', 10, 20)
+        warm = runner.phase_start_reference('warm', 10, 30)
+        self.assertEqual(cold, {'kind': 'full_run_start_ns', 'monotonic_ns': 10})
+        self.assertEqual(warm, {'kind': 'phase_setup_start_ns', 'monotonic_ns': 30})
+        aggregate = runner.aggregate_result(
+            argparse.Namespace(full_run_start_ns=10, root_setup_start_ns=11, mode='private',
+                               cache_mib=16, overlay_mib=64, log_mib=1),
+            [{'phase': 'cold', 'readiness_start_reference': cold},
+             {'phase': 'warm', 'readiness_start_reference': warm}])
+        self.assertEqual(aggregate['full_run_start_ns'], 10)
+        self.assertEqual(aggregate['phase_start_references'], {'cold': cold, 'warm': warm})
+
+    def test_full_host_bridge_evidence_uses_session_identity_check(self):
+        snapshot = {'host-network': {'pid': 2, 'start': 'n:20'},
+                    'host-audio': {'pid': 3, 'start': 'n:30'}}
+        session = unittest.mock.Mock()
+        session.alive.side_effect = lambda process: process in snapshot.values()
+        evidence = runner.host_service_evidence(session, snapshot, True)
+        self.assertTrue(all(row['requested'] and row['in_snapshot'] and row['alive_before_stop']
+                            for row in evidence.values()))
+        self.assertEqual(session.alive.call_count, 2)
+        session.alive.side_effect = lambda process: process is snapshot['host-network']
+        evidence = runner.host_service_evidence(session, snapshot, True)
+        self.assertTrue(evidence['host-network']['alive_before_stop'])
+        self.assertFalse(evidence['host-audio']['alive_before_stop'])
+
     def test_missing_frames_aborts_without_soak_and_stops(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

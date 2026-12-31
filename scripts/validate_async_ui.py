@@ -562,6 +562,40 @@ def start_collector(args, state, artifact, name, started_ns):
         raise
 
 
+def phase_start_reference(name, full_run_start_ns, phase_setup_start_ns):
+    """Return the start marker used for end-to-end phase timing."""
+    if name == 'cold' and isinstance(full_run_start_ns, int) and not isinstance(full_run_start_ns, bool):
+        return {'kind': 'full_run_start_ns', 'monotonic_ns': full_run_start_ns}
+    return {'kind': 'phase_setup_start_ns', 'monotonic_ns': phase_setup_start_ns}
+
+
+def aggregate_result(args, results):
+    full_start = getattr(args, 'full_run_start_ns', None)
+    return {
+        'full_run_start_ns': full_start,
+        'root_setup_start_ns': getattr(args, 'root_setup_start_ns', None),
+        'phase_start_references': {
+            result.get('phase', str(index)): result.get('readiness_start_reference')
+            for index, result in enumerate(results)
+        },
+        'mode': args.mode, 'boots': results, 'same_overlay_for_boots': True,
+        'cache_limit_mib': args.cache_mib, 'overlay_limit_mib': args.overlay_mib,
+        'log_limit_mib': args.log_mib, 'frame_counter_only_not_ui_acceptance': True,
+        'registry_refresh': ('registry-refresh.json'
+                             if getattr(args, 'refresh_registry', False) else None),
+        'gpu_host_any_core': bool(getattr(args, 'gpu_host_any_core', False)),
+    }
+
+
+def host_service_evidence(session, snapshot, requested):
+    """Record bridge presence and start-time-checked liveness from session state."""
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    return {name: {'requested': bool(requested),
+                   'in_snapshot': isinstance(snapshot.get(name), dict),
+                   'alive_before_stop': session.alive(snapshot.get(name))}
+            for name in ('host-network', 'host-audio')}
+
+
 def read_home_marker(artifact, run_id, phase, start_ns, now_ns, observed_frames, stream_id, generation):
     """Accept only a recent manual verification tied to this run and image."""
     marker = artifact / 'home-verified.json'
@@ -596,12 +630,20 @@ def read_home_marker(artifact, run_id, phase, start_ns, now_ns, observed_frames,
         return None
 
 
-def observe_boot(args, env, state, name):
+def observe_boot(args, env, state, name, phase_setup_start_ns=None):
     artifact = args.output / name
     artifact.mkdir(mode=0o700)
+    phase_setup_start_ns = (phase_setup_start_ns if isinstance(phase_setup_start_ns, int)
+                            and not isinstance(phase_setup_start_ns, bool) else time.monotonic_ns())
+    full_run_start_ns = getattr(args, 'full_run_start_ns', None)
+    start_reference = phase_start_reference(name, full_run_start_ns, phase_setup_start_ns)
     start_ns = time.monotonic_ns()
     started = start_ns / 1_000_000_000
     result = {'phase': name, 'start_ns': start_ns, 'first_connected_s': None,
+              'full_run_start_ns': full_run_start_ns,
+              'root_setup_start_ns': getattr(args, 'root_setup_start_ns', None),
+              'phase_setup_start_ns': phase_setup_start_ns,
+              'readiness_start_reference': start_reference,
               'first_frame_s': None, 'max_frames': 0, 'polls': 0, 'poll_errors': 0,
               'soak_completed': False, 'home_marker_required': args.require_home_marker,
               'home_verification': None, 'home_appearance_ns': None, 'home_response_ns': None,
@@ -689,7 +731,10 @@ def observe_boot(args, env, state, name):
             if pump.overflow:
                 raise RuntimeError(f'{name} session log limit exceeded')
             snapshot = session.load()
-            for role in ('ikernel', 'gpu-host', 'web-panel'):
+            required_roles = ['ikernel', 'gpu-host', 'web-panel']
+            if getattr(args, 'full_host_services', False):
+                required_roles.extend(('host-network', 'host-audio'))
+            for role in required_roles:
                 if not session.alive(snapshot.get(role)):
                     raise RuntimeError(f'{name} {role} exited before observation completed')
             if args.mode == 'async':
@@ -718,6 +763,13 @@ def observe_boot(args, env, state, name):
             latest = session.load()
             if latest:
                 snapshot = latest
+            result['host_service_evidence'] = host_service_evidence(
+                session, snapshot, getattr(args, 'full_host_services', False))
+            if getattr(args, 'full_host_services', False):
+                failed = [name for name, evidence in result['host_service_evidence'].items()
+                          if not evidence['alive_before_stop']]
+                if failed:
+                    result['cleanup_error'] = 'full host services not alive before stop: ' + ', '.join(failed)
             (artifact / 'session-before-stop.json').write_text(json.dumps(snapshot, indent=2) + '\n')
             result['host_stop_ns'] = time.monotonic_ns()
             result['stop_exit'] = execute_session('stop', session_env, args, state, artifact / 'stop.log')
@@ -749,6 +801,7 @@ def observe_boot(args, env, state, name):
 
 
 def inner(args):
+    args.root_setup_start_ns = time.monotonic_ns()
     safety.check_proc_identity()
     if os.getpid() != 1:
         raise RuntimeError('runner must be PID 1 in a private PID namespace')
@@ -804,19 +857,13 @@ def inner(args):
     apply_ikernel_diag_args_env(env, getattr(args, 'ikernel_diag_args', None))
     results = []
     for name in ('cold', 'warm')[:args.boots]:
+        phase_setup_start_ns = time.monotonic_ns()
         available_ports(args.panel_port, args.web_port)
         state = base / 'overlay' / ('state-' + name)
         state.mkdir(mode=0o700)
         env['IDROID_X86_STATE'] = str(state)
-        results.append(observe_boot(args, env, state, name))
-    (base / 'result.json').write_text(json.dumps({
-        'mode': args.mode, 'boots': results, 'same_overlay_for_boots': True,
-        'cache_limit_mib': args.cache_mib, 'overlay_limit_mib': args.overlay_mib,
-        'log_limit_mib': args.log_mib, 'frame_counter_only_not_ui_acceptance': True,
-        'registry_refresh': ('registry-refresh.json'
-                             if getattr(args, 'refresh_registry', False) else None),
-        'gpu_host_any_core': bool(getattr(args, 'gpu_host_any_core', False)),
-    }, indent=2) + '\n')
+        results.append(observe_boot(args, env, state, name, phase_setup_start_ns))
+    (base / 'result.json').write_text(json.dumps(aggregate_result(args, results), indent=2) + '\n')
 
 
 def main():
@@ -869,6 +916,7 @@ def main():
     parser.add_argument('--ikernel-diag-args', default=None,
                         help='opt-in bounded ikernel diagnostic args (--only/--log pairs only)')
     parser.add_argument('--inside-namespace', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--full-run-start-ns', type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         IkernelDiagnosticArgsPolicy.parse_and_validate(args.ikernel_diag_args)
@@ -915,11 +963,13 @@ def main():
     args.source, args.output = safety.validate_paths(args.source, args.output)
     validate_socket_paths(args.output)
     available_ports(args.panel_port, args.web_port)
+    args.full_run_start_ns = time.monotonic_ns()
     args.output.mkdir(mode=0o700)
     (args.output / 'cache').mkdir(mode=0o700)
     (args.output / 'limits.json').write_text(json.dumps(limits, indent=2) + '\n')
     cmd = ['unshare', '--user', '--map-root-user', '--mount', '--pid', '--fork', '--kill-child', '--mount-proc',
-           sys.executable, str(Path(__file__).resolve()), '--inside-namespace'] + sys.argv[1:]
+           sys.executable, str(Path(__file__).resolve()), '--inside-namespace'] + sys.argv[1:] + [
+               '--full-run-start-ns', str(args.full_run_start_ns)]
     process = subprocess.Popen(cmd, start_new_session=True)
     def interrupted(signum, _frame):
         raise InterruptedError(f'interrupted by signal {signum}')
