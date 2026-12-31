@@ -36,7 +36,8 @@ def _stat(path: Path) -> dict:
     fields = text[close + 1:].split()  # field 3 starts at index 0
     if len(fields) < 37:
         raise ValueError("short proc stat")
-    return {"state": fields[0], "utime": int(fields[11]), "stime": int(fields[12]),
+    return {"state": fields[0], "minflt": int(fields[7]), "majflt": int(fields[9]),
+            "utime": int(fields[11]), "stime": int(fields[12]),
             "nice": int(fields[16]), "starttime": int(fields[19]), "cpu": int(fields[36])}
 
 
@@ -87,7 +88,7 @@ class Boot90Sampler:
         self.clock = clock
         self.ticks = ticks_per_second or os.sysconf("SC_CLK_TCK")
         self.targets: dict[str, dict] = {}
-        self.previous: dict[tuple[str, int, int, int, int], tuple[int, int, int]] = {}
+        self.previous: dict[tuple[str, int, int, int, int], tuple[int, int, int, int, int, int | None, int | None]] = {}
         self.missing: dict[str, int] = {role: 0 for role in ROLES}
         self.missing_process: dict[str, int] = {role: 0 for role in ROLES}
         self.bytes_written = 0
@@ -174,16 +175,33 @@ class Boot90Sampler:
             thread_start = stat["starttime"]
             key = (role, pid, process_start, tid, thread_start)
             cpu_ticks = stat["utime"] + stat["stime"]
-            prior = self.previous.get(key)
-            self.previous[key] = (cpu_ticks, sched[0], sched[1])
-            delta_ticks = max(0, cpu_ticks - prior[0]) if prior else 0
-            delta_runtime = max(0, sched[0] - prior[1]) if prior else 0
-            delta_wait = max(0, sched[1] - prior[2]) if prior else 0
             status = {}
             for line in _read(base / "status").splitlines():
                 k, sep, val = line.partition(":")
-                if sep and k in ("Cpus_allowed_list",):
+                if sep and k in ("Cpus_allowed_list", "voluntary_ctxt_switches", "nonvoluntary_ctxt_switches"):
                     status[k] = val.strip()
+            def parse_optional_int(raw):
+                if raw is None:
+                    return None
+                try:
+                    return int(raw)
+                except ValueError:
+                    return None
+            vol_ctxt = parse_optional_int(status.get("voluntary_ctxt_switches"))
+            nonvol_ctxt = parse_optional_int(status.get("nonvoluntary_ctxt_switches"))
+            minflt = stat["minflt"]
+            majflt = stat["majflt"]
+            prior = self.previous.get(key)
+            self.previous[key] = (cpu_ticks, sched[0], sched[1], minflt, majflt, vol_ctxt, nonvol_ctxt)
+            delta_ticks = max(0, cpu_ticks - prior[0]) if prior else 0
+            delta_runtime = max(0, sched[0] - prior[1]) if prior else 0
+            delta_wait = max(0, sched[1] - prior[2]) if prior else 0
+            delta_minflt = max(0, minflt - prior[3]) if prior and prior[3] is not None else None
+            delta_majflt = max(0, majflt - prior[4]) if prior and prior[4] is not None else None
+            delta_vol_ctxt = (max(0, vol_ctxt - prior[5])
+                              if prior and vol_ctxt is not None and prior[5] is not None else None)
+            delta_nonvol_ctxt = (max(0, nonvol_ctxt - prior[6])
+                                 if prior and nonvol_ctxt is not None and prior[6] is not None else None)
             try:
                 wchan = _read(base / "wchan").strip()[:128]
                 wchan_status = "observed"
@@ -195,6 +213,9 @@ class Boot90Sampler:
                     "cpu_seconds_delta": delta_ticks / self.ticks,
                     "sched_runtime_ns_delta": delta_runtime,
                     "runqueue_wait_ns_delta": delta_wait, "sched_timeslices_total": sched[2],
+                    "minflt_delta": delta_minflt, "majflt_delta": delta_majflt,
+                    "voluntary_ctxt_switches_delta": delta_vol_ctxt,
+                    "nonvoluntary_ctxt_switches_delta": delta_nonvol_ctxt,
                     "nice": stat["nice"], "cpu": stat["cpu"], "thread_starttime": stat["starttime"],
                     "cpus_allowed_list": status.get("Cpus_allowed_list"),
                     "baseline": prior is None}

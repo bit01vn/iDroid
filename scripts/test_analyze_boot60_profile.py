@@ -67,9 +67,65 @@ class ProfileTest(unittest.TestCase):
     def test_missing_profile_and_bad_timestamps(self):
         _, rows = windows(self.run, 'cold')
         self.assertIsNone(rows[0]['runtime_ns'])
+        self.assertIsNone(rows[0]['ctxt_switches'])
+        self.assertIsNone(rows[0]['faults'])
         self.write('observation.json', {'start_ns': 2})
         with self.assertRaises(ValueError):
             windows(self.run, 'cold')
+
+    def test_ctxt_faults_and_worker_threads_summary(self):
+        def rich_sample(ts, *, baseline=False, vol=None, nonvol=None, minflt=None, majflt=None, workers=()):
+            main = {'tid': 2, 'thread_starttime': 3, 'baseline': baseline,
+                    'sched_runtime_ns_delta': 10, 'runqueue_wait_ns_delta': 5,
+                    'wchan_status': 'observed', 'wchan': 'futex_do_wait'}
+            if vol is not None:
+                main['voluntary_ctxt_switches_delta'] = vol
+            if nonvol is not None:
+                main['nonvoluntary_ctxt_switches_delta'] = nonvol
+            if minflt is not None:
+                main['minflt_delta'] = minflt
+            if majflt is not None:
+                main['majflt_delta'] = majflt
+            return {'monotonic_ns': ts, 'processes': {'SpringBoard': {'status': 'observed',
+                    'pid': 2, 'starttime': 3, 'threads': [main, *workers]}}}
+
+        w1_base = {'tid': 10, 'thread_starttime': 5, 'baseline': True,
+                   'sched_runtime_ns_delta': 0, 'runqueue_wait_ns_delta': 0,
+                   'state': 'S', 'wchan_status': 'observed', 'wchan': 'futex_do_wait'}
+        w2_base = {'tid': 11, 'thread_starttime': 6, 'baseline': True,
+                   'sched_runtime_ns_delta': 0, 'runqueue_wait_ns_delta': 0,
+                   'state': 'R', 'wchan_status': 'observed', 'wchan': '0'}
+        w1_t1 = {'tid': 10, 'thread_starttime': 5, 'baseline': False,
+                 'sched_runtime_ns_delta': 100, 'runqueue_wait_ns_delta': 20,
+                 'state': 'S', 'wchan_status': 'observed', 'wchan': 'futex_do_wait'}
+        w2_t1 = {'tid': 11, 'thread_starttime': 6, 'baseline': False,
+                 'sched_runtime_ns_delta': 200, 'runqueue_wait_ns_delta': 30,
+                 'state': 'R', 'wchan_status': 'observed', 'wchan': '0'}
+        w1_t2 = {'tid': 10, 'thread_starttime': 5, 'baseline': False,
+                 'sched_runtime_ns_delta': 50, 'runqueue_wait_ns_delta': 10,
+                 'state': 'S', 'wchan_status': 'observed', 'wchan': 'ep_poll'}
+        records = [
+            rich_sample(1, baseline=True, workers=[w1_base, w2_base]),
+            rich_sample(2_000_000_001, vol=12, nonvol=3, minflt=7, majflt=1, workers=[w1_t1, w2_t1]),
+            rich_sample(4_000_000_001, vol=8, nonvol=2, minflt=3, majflt=0, workers=[w1_t2]),
+        ]
+        (self.phase / 'metrics.boot90-profile.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in records))
+        _, rows = windows(self.run, 'cold')
+        whole = whole_window(self.run, 'cold')
+        self.assertEqual(json.loads(rows[0]['ctxt_switches']), {'voluntary': 20, 'nonvoluntary': 5})
+        self.assertEqual(json.loads(rows[0]['faults']), {'minflt': 10, 'majflt': 1})
+        self.assertEqual(json.loads(rows[0]['worker_threads_summary']), {
+            'runtime_ns': 350,
+            'runqueue_ns': 60,
+            'wchan_snapshot_counts': {'R': 1, 'futex_do_wait': 1, 'other': 1},
+        })
+        self.assertEqual(whole['ctxt_switches'], {'voluntary': 20, 'nonvoluntary': 5})
+        self.assertEqual(whole['faults'], {'minflt': 10, 'majflt': 1})
+        self.assertEqual(whole['worker_threads_summary'], {
+            'runtime_ns': 350,
+            'runqueue_ns': 60,
+            'wchan_snapshot_counts': {'R': 1, 'futex_do_wait': 1, 'other': 1},
+        })
 
 
 if __name__ == '__main__':

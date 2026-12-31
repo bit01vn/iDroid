@@ -15,7 +15,7 @@ import sys
 WINDOW_NS = 5_000_000_000
 FIELDS = ("run_id", "phase", "window_start_ns", "window_end_ns", "window_duration_ns",
           "covered_ns", "runtime_ns", "runqueue_ns", "residual_ns", "max_interval_ns",
-          "wchan_snapshot_counts", "evidence")
+          "wchan_snapshot_counts", "ctxt_switches", "faults", "worker_threads_summary", "evidence")
 
 
 def read_json(path):
@@ -107,6 +107,98 @@ def contained_intervals(samples, start, stop):
     return intervals
 
 
+def main_thread_counters(samples, start, stop):
+    vol = nonvol = minflt = majflt = 0
+    has_vol = has_nonvol = has_minflt = has_majflt = False
+    for previous, sample in zip(samples, samples[1:]):
+        left, right = previous['monotonic_ns'], sample['monotonic_ns']
+        if left < start or right > stop:
+            continue
+        thread, prior = main_thread(sample), main_thread(previous)
+        if not thread or not prior:
+            continue
+        proc, item = thread
+        old_proc, old_item = prior
+        if (proc['pid'], proc['starttime'], item['thread_starttime']) != (old_proc['pid'], old_proc['starttime'], old_item['thread_starttime']):
+            continue
+        runtime, wait = item.get('sched_runtime_ns_delta'), item.get('runqueue_wait_ns_delta')
+        if item.get('baseline') is not False or not integer(runtime) or not integer(wait):
+            continue
+        val = item.get('voluntary_ctxt_switches_delta')
+        if integer(val):
+            vol += val
+            has_vol = True
+        val = item.get('nonvoluntary_ctxt_switches_delta')
+        if integer(val):
+            nonvol += val
+            has_nonvol = True
+        val = item.get('minflt_delta')
+        if integer(val):
+            minflt += val
+            has_minflt = True
+        val = item.get('majflt_delta')
+        if integer(val):
+            majflt += val
+            has_majflt = True
+    ctxt = {'voluntary': vol if has_vol else None,
+            'nonvoluntary': nonvol if has_nonvol else None} if (has_vol or has_nonvol) else None
+    faults = {'minflt': minflt if has_minflt else None,
+              'majflt': majflt if has_majflt else None} if (has_minflt or has_majflt) else None
+    return ctxt, faults
+
+
+def worker_threads_summary(samples, start, stop):
+    runtime_total = 0
+    runqueue_total = 0
+    counts = {'R': 0, 'futex_do_wait': 0, 'other': 0}
+    for previous, sample in zip(samples, samples[1:]):
+        left, right = previous['monotonic_ns'], sample['monotonic_ns']
+        proc = nested(sample, 'processes', 'SpringBoard')
+        if not isinstance(proc, dict) or proc.get('status') != 'observed':
+            continue
+        pid = proc.get('pid')
+        threads = proc.get('threads')
+        if not integer(pid) or not integer(proc.get('starttime')) or not isinstance(threads, list):
+            continue
+        if start <= right < stop:
+            for thread in threads:
+                if not isinstance(thread, dict) or thread.get('tid') == pid:
+                    continue
+                if thread.get('state') == 'R':
+                    counts['R'] += 1
+                elif thread.get('wchan_status') == 'observed' and thread.get('wchan') == 'futex_do_wait':
+                    counts['futex_do_wait'] += 1
+                else:
+                    counts['other'] += 1
+        if left < start or right > stop:
+            continue
+        old_proc = nested(previous, 'processes', 'SpringBoard')
+        if not isinstance(old_proc, dict) or old_proc.get('status') != 'observed':
+            continue
+        if (old_proc.get('pid'), old_proc.get('starttime')) != (pid, proc['starttime']):
+            continue
+        old_threads = old_proc.get('threads')
+        if not isinstance(old_threads, list):
+            continue
+        old_index = {
+            (t['tid'], t['thread_starttime']): t
+            for t in old_threads
+            if isinstance(t, dict) and integer(t.get('tid')) and integer(t.get('thread_starttime'))
+        }
+        for thread in threads:
+            if not isinstance(thread, dict) or thread.get('tid') == pid:
+                continue
+            tid, tstart = thread.get('tid'), thread.get('thread_starttime')
+            if not integer(tid) or not integer(tstart) or (tid, tstart) not in old_index:
+                continue
+            runtime, wait = thread.get('sched_runtime_ns_delta'), thread.get('runqueue_wait_ns_delta')
+            if thread.get('baseline') is not False or not integer(runtime) or not integer(wait):
+                continue
+            runtime_total += runtime
+            runqueue_total += wait
+    return {'runtime_ns': runtime_total, 'runqueue_ns': runqueue_total, 'wchan_snapshot_counts': counts}
+
+
 def whole_window(run, phase):
     directory = run / phase
     markers = timeline(directory)
@@ -119,9 +211,12 @@ def whole_window(run, phase):
     runtime = sum(x[1] for x in intervals)
     wait = sum(x[2] for x in intervals)
     residual = covered - runtime - wait
+    ctxt, faults = main_thread_counters(samples, start, end)
+    workers = worker_threads_summary(samples, start, end)
     return {'status': 'observed', 'window_ns': end - start, 'covered_ns': covered,
             'coverage_ratio': covered / (end - start), 'runtime_ns': runtime,
             'runqueue_ns': wait, 'residual_ns': residual if residual >= 0 else None,
+            'ctxt_switches': ctxt, 'faults': faults, 'worker_threads_summary': workers,
             'scope': 'complete sample intervals inside whole F-to-A window only; no extrapolation'}
 
 
@@ -134,6 +229,8 @@ def windows(run, phase):
     while start < end:
         stop = min(start + WINDOW_NS, end)
         intervals = contained_intervals(samples, start, stop)
+        ctxt, faults = main_thread_counters(samples, start, stop)
+        workers = worker_threads_summary(samples, start, stop)
         snapshots = {}
         for previous, sample in zip(samples, samples[1:]):
             right = sample['monotonic_ns']
@@ -154,6 +251,9 @@ def windows(run, phase):
                      'residual_ns': residual if intervals and residual >= 0 else None,
                      'max_interval_ns': max((x[0] for x in intervals), default=None),
                      'wchan_snapshot_counts': json.dumps(snapshots, sort_keys=True) if snapshots else None,
+                     'ctxt_switches': json.dumps(ctxt, sort_keys=True) if ctxt else None,
+                     'faults': json.dumps(faults, sort_keys=True) if faults else None,
+                     'worker_threads_summary': json.dumps(workers, sort_keys=True),
                      'evidence': 'contained sample intervals only; residual covers sampled intervals only; wchan is instantaneous'})
         start = stop
     return markers, rows
