@@ -233,18 +233,26 @@ def summarize_cgroup_processes(
             samples.append(rec)
 
     if not samples:
+        window_ns = 0 if start_ns is None or end_ns is None else max(0, end_ns - start_ns)
         return {
-            "window_ns": 0 if start_ns is None or end_ns is None else max(0, end_ns - start_ns),
+            "window_ns": window_ns,
             "covered_ns": 0,
             "sample_count": 0,
             "duplicate_timestamps": 0,
-            "cgroup_usage_s_delta": 0.0,
+            "cgroup_usage_s_delta": None,
             "cgroup_usage_reset": False,
-            "cgroup_throttled_s_delta": 0.0,
+            "cgroup_throttled_s_delta": None,
             "observed_process_cpu_s_sum": 0.0,
-            "unobserved_or_short_lived_s": 0.0,
-            "skew_s": 0.0,
+            "unobserved_or_short_lived_s": None,
+            "skew_s": None,
             "counter_resets": 0,
+            "coverage": {
+                "covered_ns": 0,
+                "window_ns": window_ns,
+                "coverage_ratio": None,
+                "skipped_intervals": 0,
+                "invalid_intervals": 0,
+            },
             "identities": [],
             "by_guest_name": {},
         }
@@ -262,27 +270,52 @@ def summarize_cgroup_processes(
     else:
         window_ns = covered_ns
 
-    first_cpu = samples[0].get("cpu_stat", {})
-    last_cpu = samples[-1].get("cpu_stat", {})
-    first_usage = first_cpu.get("usage_usec")
-    last_usage = last_cpu.get("usage_usec")
+    invalid_intervals = 0
+    skipped_intervals = 0
     cgroup_usage_reset = False
-    cgroup_usage_s_delta: float | None
-    if first_usage is None or last_usage is None:
-        cgroup_usage_s_delta = None
-    elif last_usage < first_usage:
-        cgroup_usage_reset = True
-        cgroup_usage_s_delta = None
-    else:
-        cgroup_usage_s_delta = (last_usage - first_usage) / 1_000_000.0
+    cgroup_usage_s_delta: float | None = None
+    cgroup_throttled_s_delta: float | None = None
 
-    first_throttled = first_cpu.get("throttled_usec")
-    last_throttled = last_cpu.get("throttled_usec")
-    cgroup_throttled_s_delta: float | None
-    if first_throttled is None or last_throttled is None or last_throttled < first_throttled:
-        cgroup_throttled_s_delta = None
-    else:
-        cgroup_throttled_s_delta = (last_throttled - first_throttled) / 1_000_000.0
+    if len(samples) >= 2:
+        usage_valid = True
+        throttled_valid = True
+        for i in range(1, len(samples)):
+            prev_cpu = samples[i - 1].get("cpu_stat", {})
+            curr_cpu = samples[i].get("cpu_stat", {})
+            prev_usage = prev_cpu.get("usage_usec")
+            curr_usage = curr_cpu.get("usage_usec")
+            prev_throttled = prev_cpu.get("throttled_usec")
+            curr_throttled = curr_cpu.get("throttled_usec")
+
+            pair_invalid = False
+            if prev_usage is None or curr_usage is None:
+                usage_valid = False
+                pair_invalid = True
+            elif curr_usage < prev_usage:
+                cgroup_usage_reset = True
+                usage_valid = False
+                pair_invalid = True
+
+            if prev_throttled is None or curr_throttled is None:
+                throttled_valid = False
+                pair_invalid = True
+            elif curr_throttled < prev_throttled:
+                throttled_valid = False
+                pair_invalid = True
+
+            if pair_invalid:
+                invalid_intervals += 1
+
+        if usage_valid:
+            first_usage = samples[0].get("cpu_stat", {}).get("usage_usec")
+            last_usage = samples[-1].get("cpu_stat", {}).get("usage_usec")
+            if first_usage is not None and last_usage is not None:
+                cgroup_usage_s_delta = (last_usage - first_usage) / 1_000_000.0
+        if throttled_valid:
+            first_throttled = samples[0].get("cpu_stat", {}).get("throttled_usec")
+            last_throttled = samples[-1].get("cpu_stat", {}).get("throttled_usec")
+            if first_throttled is not None and last_throttled is not None:
+                cgroup_throttled_s_delta = (last_throttled - first_throttled) / 1_000_000.0
 
     # Track each (pid, starttime) identity separately so PID reuse is never bridged.
     identities: dict[tuple[int, int], dict[str, Any]] = {}
@@ -298,12 +331,11 @@ def summarize_cgroup_processes(
                     "starttime": key[1],
                     "guest_name": proc.get("guest_name", proc.get("comm", "")),
                     "nice": int(proc.get("nice", 0)),
-                    "first": proc,
-                    "last": proc,
+                    "samples": [proc],
                     "max_rss_kib": rss_kib,
                 }
             else:
-                entry["last"] = proc
+                entry["samples"].append(proc)
                 entry["nice"] = int(proc.get("nice", entry["nice"]))
                 if rss_kib > entry["max_rss_kib"]:
                     entry["max_rss_kib"] = rss_kib
@@ -313,41 +345,47 @@ def summarize_cgroup_processes(
     observed_cpu_sum = 0.0
     counter_resets = 0
 
-    def _safe_float_delta(last_val: Any, first_val: Any) -> float:
+    def _safe_series_float_delta(proc_samples: list[dict[str, Any]], key: str) -> float | None:
         nonlocal counter_resets
-        diff = float(last_val) - float(first_val)
-        if diff < 0.0:
-            counter_resets += 1
-            return 0.0
-        return diff
+        if len(proc_samples) < 2:
+            return None
+        for i in range(1, len(proc_samples)):
+            prev_val = proc_samples[i - 1].get(key)
+            curr_val = proc_samples[i].get(key)
+            if prev_val is None or curr_val is None:
+                return None
+            if float(curr_val) < float(prev_val):
+                counter_resets += 1
+                return None
+        return float(proc_samples[-1][key]) - float(proc_samples[0][key])
 
-    def _safe_int_delta(last_val: Any, first_val: Any) -> int:
+    def _safe_series_int_delta(proc_samples: list[dict[str, Any]], key: str) -> int | None:
         nonlocal counter_resets
-        if last_val is None or first_val is None:
-            return 0
-        diff = int(last_val) - int(first_val)
-        if diff < 0:
-            counter_resets += 1
-            return 0
-        return diff
+        if len(proc_samples) < 2:
+            return None
+        for i in range(1, len(proc_samples)):
+            prev_val = proc_samples[i - 1].get(key)
+            curr_val = proc_samples[i].get(key)
+            if prev_val is None or curr_val is None:
+                return None
+            if int(curr_val) < int(prev_val):
+                counter_resets += 1
+                return None
+        return int(proc_samples[-1][key]) - int(proc_samples[0][key])
 
     for entry in identities.values():
-        first = entry["first"]
-        last = entry["last"]
-        cpu_delta = _safe_float_delta(last["cpu_s"], first["cpu_s"])
-        user_delta = _safe_float_delta(last["user_s"], first["user_s"])
-        system_delta = _safe_float_delta(last["system_s"], first["system_s"])
-        minflt_delta = _safe_int_delta(last.get("minflt"), first.get("minflt"))
-        majflt_delta = _safe_int_delta(last.get("majflt"), first.get("majflt"))
-        vol_ctxt_delta = _safe_int_delta(
-            last.get("voluntary_ctxt_switches"), first.get("voluntary_ctxt_switches")
-        )
-        nonvol_ctxt_delta = _safe_int_delta(
-            last.get("nonvoluntary_ctxt_switches"), first.get("nonvoluntary_ctxt_switches")
-        )
+        proc_samples = entry["samples"]
+        cpu_delta = _safe_series_float_delta(proc_samples, "cpu_s")
+        user_delta = _safe_series_float_delta(proc_samples, "user_s")
+        system_delta = _safe_series_float_delta(proc_samples, "system_s")
+        minflt_delta = _safe_series_int_delta(proc_samples, "minflt")
+        majflt_delta = _safe_series_int_delta(proc_samples, "majflt")
+        vol_ctxt_delta = _safe_series_int_delta(proc_samples, "voluntary_ctxt_switches")
+        nonvol_ctxt_delta = _safe_series_int_delta(proc_samples, "nonvoluntary_ctxt_switches")
         max_rss_mib = entry["max_rss_kib"] / 1024.0
 
-        observed_cpu_sum += cpu_delta
+        if cpu_delta is not None:
+            observed_cpu_sum += cpu_delta
         id_summary = {
             "pid": entry["pid"],
             "starttime": entry["starttime"],
@@ -383,13 +421,20 @@ def summarize_cgroup_processes(
         )
         agg["nice_values"].add(entry["nice"])
         agg["identity_count"] += 1
-        agg["cpu_s_delta"] += cpu_delta
-        agg["user_s_delta"] += user_delta
-        agg["system_s_delta"] += system_delta
-        agg["minflt_delta"] += minflt_delta
-        agg["majflt_delta"] += majflt_delta
-        agg["voluntary_ctxt_switches_delta"] += vol_ctxt_delta
-        agg["nonvoluntary_ctxt_switches_delta"] += nonvol_ctxt_delta
+        if cpu_delta is not None:
+            agg["cpu_s_delta"] += cpu_delta
+        if user_delta is not None:
+            agg["user_s_delta"] += user_delta
+        if system_delta is not None:
+            agg["system_s_delta"] += system_delta
+        if minflt_delta is not None:
+            agg["minflt_delta"] += minflt_delta
+        if majflt_delta is not None:
+            agg["majflt_delta"] += majflt_delta
+        if vol_ctxt_delta is not None:
+            agg["voluntary_ctxt_switches_delta"] += vol_ctxt_delta
+        if nonvol_ctxt_delta is not None:
+            agg["nonvoluntary_ctxt_switches_delta"] += nonvol_ctxt_delta
         if max_rss_mib > agg["max_rss_mib"]:
             agg["max_rss_mib"] = max_rss_mib
 
@@ -406,6 +451,8 @@ def summarize_cgroup_processes(
         unobserved_or_short_lived_s = cgroup_usage_s_delta - observed_cpu_sum
         skew_s = unobserved_or_short_lived_s if unobserved_or_short_lived_s < 0.0 else 0.0
 
+    coverage_ratio = (covered_ns / window_ns) if window_ns > 0 else None
+
     return {
         "window_ns": window_ns,
         "covered_ns": covered_ns,
@@ -418,6 +465,13 @@ def summarize_cgroup_processes(
         "unobserved_or_short_lived_s": unobserved_or_short_lived_s,
         "skew_s": skew_s,
         "counter_resets": counter_resets,
+        "coverage": {
+            "covered_ns": covered_ns,
+            "window_ns": window_ns,
+            "coverage_ratio": coverage_ratio,
+            "skipped_intervals": skipped_intervals,
+            "invalid_intervals": invalid_intervals,
+        },
         "identities": identity_summaries,
         "by_guest_name": by_guest_name,
     }

@@ -283,6 +283,146 @@ class TestCollectCgroupProcessCpu(unittest.TestCase):
             self.assertEqual(written, 0)
             self.assertEqual(out_path.stat().st_size, 0)
 
+    def test_summarize_empty_samples_returns_none_not_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "empty.jsonl"
+            jsonl_path.write_text("", encoding="utf-8")
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertEqual(summary["sample_count"], 0)
+            self.assertEqual(summary["covered_ns"], 0)
+            self.assertIsNone(summary["cgroup_usage_s_delta"])
+            self.assertIsNone(summary["cgroup_throttled_s_delta"])
+            self.assertIsNone(summary["unobserved_or_short_lived_s"])
+            self.assertIsNone(summary["skew_s"])
+            self.assertIn("coverage", summary)
+            self.assertEqual(summary["coverage"]["covered_ns"], 0)
+            self.assertIsNone(summary["coverage"]["coverage_ratio"])
+
+    def test_summarize_single_sample_returns_none_deltas(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "single.jsonl"
+            samples = [
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 100_000, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [
+                        {
+                            "pid": 7,
+                            "starttime": 10,
+                            "comm": "worker",
+                            "guest_name": "worker",
+                            "nice": 0,
+                            "user_s": 0.5,
+                            "system_s": 0.1,
+                            "cpu_s": 0.6,
+                            "minflt": 5,
+                            "majflt": 0,
+                            "vm_rss_kib": 1024,
+                            "voluntary_ctxt_switches": 3,
+                            "nonvoluntary_ctxt_switches": 1,
+                        }
+                    ],
+                }
+            ]
+            jsonl_path.write_text(json.dumps(samples[0]) + "\n", encoding="utf-8")
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertEqual(summary["sample_count"], 1)
+            self.assertEqual(summary["covered_ns"], 0)
+            self.assertIsNone(summary["cgroup_usage_s_delta"])
+            self.assertIsNone(summary["cgroup_throttled_s_delta"])
+            self.assertIsNone(summary["unobserved_or_short_lived_s"])
+            self.assertEqual(len(summary["identities"]), 1)
+            self.assertIsNone(summary["identities"][0]["cpu_s_delta"])
+            self.assertIn("coverage", summary)
+            self.assertEqual(summary["coverage"]["covered_ns"], 0)
+
+    def test_summarize_valid_zero_to_zero_counter_is_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "zero.jsonl"
+            samples = [
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 0, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 0, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+            ]
+            jsonl_path.write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n", encoding="utf-8"
+            )
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertEqual(summary["cgroup_usage_s_delta"], 0.0)
+            self.assertEqual(summary["cgroup_throttled_s_delta"], 0.0)
+            self.assertFalse(summary["cgroup_usage_reset"])
+
+    def test_summarize_detects_mid_window_usage_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "mid_reset.jsonl"
+            samples = [
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 100, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 200, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 3_000_000_000,
+                    "cpu_stat": {"usage_usec": 10, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 4_000_000_000,
+                    "cpu_stat": {"usage_usec": 150, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+            ]
+            jsonl_path.write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n", encoding="utf-8"
+            )
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertTrue(summary["cgroup_usage_reset"])
+            self.assertIsNone(summary["cgroup_usage_s_delta"])
+            self.assertIsNone(summary["unobserved_or_short_lived_s"])
+            self.assertGreater(summary["coverage"]["invalid_intervals"], 0)
+
+    def test_summarize_missing_intermediate_counter_invalidates_delta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "mid_missing.jsonl"
+            samples = [
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 100_000, "throttled_usec": 10_000, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": None, "throttled_usec": None, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 3_000_000_000,
+                    "cpu_stat": {"usage_usec": 300_000, "throttled_usec": 20_000, "nr_throttled": 0},
+                    "processes": [],
+                },
+            ]
+            jsonl_path.write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n", encoding="utf-8"
+            )
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertFalse(summary["cgroup_usage_reset"])
+            self.assertIsNone(summary["cgroup_usage_s_delta"])
+            self.assertIsNone(summary["cgroup_throttled_s_delta"])
+            self.assertIsNone(summary["unobserved_or_short_lived_s"])
+            self.assertGreater(summary["coverage"]["invalid_intervals"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
