@@ -221,6 +221,27 @@ case "${1:-}" in
     if [ "${IDROID_SESSION_TRACE_TIMELINE:-}" = 1 ]; then
       set -- "$@" --log timeline
     fi
+    if [ -n "${IDROID_SESSION_IKERNEL_DIAG_ARGS:-}" ]; then
+      _diag_flag=""
+      for _diag_token in $IDROID_SESSION_IKERNEL_DIAG_ARGS; do
+        if [ -z "$_diag_flag" ]; then
+          case "$_diag_token" in
+            --only|--log) _diag_flag="$_diag_token" ;;
+            *) echo "invalid IDROID_SESSION_IKERNEL_DIAG_ARGS flag: $_diag_token" >&2; exit 2 ;;
+          esac
+        else
+          case "$_diag_token" in
+            ""|-*) echo "invalid IDROID_SESSION_IKERNEL_DIAG_ARGS value for $_diag_flag: $_diag_token" >&2; exit 2 ;;
+          esac
+          set -- "$@" "$_diag_flag" "$_diag_token"
+          _diag_flag=""
+        fi
+      done
+      if [ -n "$_diag_flag" ]; then
+        echo "missing value for IDROID_SESSION_IKERNEL_DIAG_ARGS flag: $_diag_flag" >&2
+        exit 2
+      fi
+    fi
     if [ -n "${IDROID_SESSION_LOCATION_SOCKET:-}" ]; then
       set -- "$@" --battery-socket "$IDROID_SESSION_LOCATION_SOCKET"
     fi

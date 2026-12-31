@@ -23,7 +23,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import observe_private_home
 from scripts import validate_async_firmware as safety
+from scripts.ikernel_diag_args_policy import IkernelDiagnosticArgsPolicy
 from tools.linux_x86.linux_session import LinuxSession
+
+
+def apply_ikernel_diag_args_env(environment, raw_args):
+    """Validate opt-in diagnostic args and set the session env var only when non-empty."""
+    tokens = IkernelDiagnosticArgsPolicy.parse_and_validate(raw_args)
+    if tokens:
+        environment['IDROID_SESSION_IKERNEL_DIAG_ARGS'] = IkernelDiagnosticArgsPolicy.format_env_value(tokens)
 
 
 def validate_gpu_bundle(path):
@@ -787,6 +795,7 @@ def inner(args):
         env['IDROID_QEMU_PRIVATE_FALLBACK_CHAIN'] = str(args.async_fallback_mode)
     if getattr(args, 'async_fd_ownership', False):
         env['IDROID_QEMU_FD_OWNERSHIP'] = '1'
+    apply_ikernel_diag_args_env(env, getattr(args, 'ikernel_diag_args', None))
     results = []
     for name in ('cold', 'warm')[:args.boots]:
         available_ports(args.panel_port, args.web_port)
@@ -849,8 +858,14 @@ def main():
                         help='opt-in IDROID_QEMU_FD_OWNERSHIP=1 for async mode')
     parser.add_argument('--gpu-host-any-core', action='store_true',
                         help='disable linux_session default P-core-only affinity for gpu-host')
+    parser.add_argument('--ikernel-diag-args', default=None,
+                        help='opt-in bounded ikernel diagnostic args (--only/--log pairs only)')
     parser.add_argument('--inside-namespace', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    try:
+        IkernelDiagnosticArgsPolicy.parse_and_validate(args.ikernel_diag_args)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.refresh_registry != (args.fwprep is not None):
         parser.error('--refresh-registry and --fwprep must be supplied together')
     if args.home_retry_fresh_frame and not args.observe_home:

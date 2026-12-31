@@ -668,6 +668,20 @@ r.inner(args)
             self.assertEqual([x['phase'] for x in result['boots']], ['cold', 'warm'])
             self.assertFalse((output / 'overlay/upper').exists())
 
+    def test_ikernel_diag_args_flag_validates_and_sets_env_only_when_non_empty(self):
+        env = {}
+        runner.apply_ikernel_diag_args_env(env, None)
+        self.assertNotIn('IDROID_SESSION_IKERNEL_DIAG_ARGS', env)
+        runner.apply_ikernel_diag_args_env(env, '   ')
+        self.assertNotIn('IDROID_SESSION_IKERNEL_DIAG_ARGS', env)
+        runner.apply_ikernel_diag_args_env(env, '--only asd --log missing,path,caller')
+        self.assertEqual(
+            env['IDROID_SESSION_IKERNEL_DIAG_ARGS'],
+            '--only asd --log missing,path,caller',
+        )
+        with self.assertRaises(ValueError):
+            runner.apply_ikernel_diag_args_env(env, '--gpu /tmp/sock')
+
 
 if __name__ == '__main__':
     unittest.main()

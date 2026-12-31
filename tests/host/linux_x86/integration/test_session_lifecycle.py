@@ -570,6 +570,34 @@ class SessionLifecycleTest(unittest.TestCase):
         self.assertNotIn("--audio-socket", args_no_audio)
         self.assertNotIn("Audio:", self.command("status").stdout)
 
+    def test_session_run_forwards_ikernel_diag_args_and_rejects_invalid_flags(self):
+        captured_args = self.directory / "captured-diag-args"
+        self.translator.write_text(
+            '#!/bin/sh\n'
+            f'printf "%s\\n" "$@" > "{captured_args}"\n'
+            'exit 0\n'
+        )
+        self.translator.chmod(0o755)
+        self.environment.update(
+            IDROID_SESSION_TRANSLATOR=str(self.translator),
+            IDROID_SESSION_IKERNEL="/bin/true",
+            IDROID_SESSION_HELPER="/bin/true",
+            IDROID_SESSION_IKERNEL_DIAG_ARGS="--only asd --log missing,path,caller",
+        )
+        result = self.command(
+            "_session-run", str(self.root), str(self.state), "0", "/sbin/launchd"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = captured_args.read_text().splitlines()
+        idx = args.index("--only")
+        self.assertEqual(args[idx : idx + 4], ["--only", "asd", "--log", "missing,path,caller"])
+
+        self.environment["IDROID_SESSION_IKERNEL_DIAG_ARGS"] = "--gpu /tmp/sock"
+        bad = self.command(
+            "_session-run", str(self.root), str(self.state), "0", "/sbin/launchd"
+        )
+        self.assertEqual(bad.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
