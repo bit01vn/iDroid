@@ -92,6 +92,28 @@ cache này.
   `build/boot90/pgo-data/t17-gcc13-fixed32/benchmarks/`. Cold A vẫn chưa đạt
   90 s.
 
+## Prototype cache page flags sau khi agent hết credit
+
+Các agent Luna tiếp tục dừng do workspace hết credit sau khi build ba bản
+control/cache/verify. Primary sửa fixture SIGILL để xóa PSTATE.BTYPE khi
+resume sau BTI fault, rồi build lại đúng bản range-cache (DWARF xác nhận
+start/last, thay vì binary exact-page cũ). Ba fixture QEMU BTI/MTE và
+fixture thay đổi mapping chạy thành công trên cả ba binary, tổng 12 tổ hợp.
+Fixture mới kiểm tra thêm vị trí/loại signal, mprotect split/BTI clear,
+munmap + MAP_FIXED, fork, NX và concurrent mprotect. Mã ở
+`tests/host/linux_x86/translated_page_flags_cache_test.c`.
+
+Patch `tools/linux_x86/patches/qemu-10.2-page-flags-cache.patch` chỉ có tác
+dụng khi build với `-DIDROID_PAGEFLAGS_CACHE`; thêm
+`-DIDROID_PAGEFLAGS_CACHE_VERIFY` để đối chiếu mỗi hit với interval tree.
+Patch chưa được thêm vào builder mặc định. Các thay đổi page flags được
+bracket bằng sequence dưới mmap lock; cache TLS giữ bản sao start/last/flags,
+không giữ pointer node. Reader snapshot có read barrier trước recheck.
+
+Binary control/cache/verify và logs ở `build/boot90/pageflags-proto/`.
+Chưa có đo boot cho bản range-cache mới, chưa kết luận tăng tốc hay nghiệm
+thu cold ≤90 s. Bài test không thay thế kiểm chứng concurrency trên mọi host.
+
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
 - T00, T01, T02a, T02b và phần triển khai/kiểm thử giả procfs của T04a đã xong.

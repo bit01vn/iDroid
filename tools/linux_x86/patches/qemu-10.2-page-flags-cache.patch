@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# QEMU 10.2.0 user-exec.c; existing GPL-2.0-or-later notices retained.
+# Experimental, compile-time opt-in with -DIDROID_PAGEFLAGS_CACHE.
+# Cache positive interval values; invalidate around every page-flags mutation.
+# IDROID_PAGEFLAGS_CACHE_VERIFY checks hits against the original tree lookup.
+--- a/accel/tcg/user-exec.c
++++ b/accel/tcg/user-exec.c
+@@ -167,6 +167,25 @@
+ 
+ static IntervalTreeRoot pageflags_root;
+ 
++#ifdef IDROID_PAGEFLAGS_CACHE
++/*
++ * A page-flags writer brackets every interval-tree mutation with an odd/even
++ * sequence update.  Readers may reuse one positive interval lookup only when the
++ * sequence is stable on both sides of the cache read.
++ */
++static uint64_t pageflags_seq;
++
++typedef struct PageFlagsCache {
++    vaddr start;
++    vaddr last;
++    uint64_t seq;
++    int flags;
++    bool valid;
++} PageFlagsCache;
++
++static __thread PageFlagsCache pageflags_cache;
++#endif
++
+ static PageFlagsNode *pageflags_find(vaddr start, vaddr last)
+ {
+     IntervalTreeNode *n;
+@@ -238,7 +257,32 @@
+ 
+ int page_get_flags(vaddr address)
+ {
+-    PageFlagsNode *p = pageflags_find(address, address);
++    PageFlagsNode *p;
++#ifdef IDROID_PAGEFLAGS_CACHE
++    PageFlagsCache *cache = &pageflags_cache;
++    uint64_t seq = qatomic_load_acquire(&pageflags_seq);
++
++    if (!(seq & 1) && cache->valid && cache->seq == seq &&
++        address >= cache->start && address <= cache->last &&
++        qatomic_load_acquire(&pageflags_seq) == seq) {
++#ifdef IDROID_PAGEFLAGS_CACHE_VERIFY
++        /* Keep the fast-path result covered by a debug-time tree comparison. */
++        p = pageflags_find(address, address);
++        vaddr tree_start = p ? p->itree.start : 0;
++        vaddr tree_last = p ? p->itree.last : 0;
++        int tree_flags = p ? p->flags : 0;
++        smp_rmb();
++        if (qatomic_load_acquire(&pageflags_seq) == seq) {
++            assert(p && tree_start == cache->start && tree_last == cache->last &&
++                   tree_flags == cache->flags);
++        }
++#endif
++        return cache->flags;
++    }
++
++    cache->valid = false;
++#endif
++    p = pageflags_find(address, address);
+ 
+     /*
+      * See util/interval-tree.c re lockless lookups: no false positives but
+@@ -246,7 +290,24 @@
+      * lock acquired.
+      */
+     if (p) {
++#ifdef IDROID_PAGEFLAGS_CACHE
++        vaddr start = p->itree.start;
++        vaddr last = p->itree.last;
++        int flags = p->flags;
++        smp_rmb();
++        uint64_t after = qatomic_load_acquire(&pageflags_seq);
++
++        if (!(seq & 1) && after == seq) {
++            cache->start = start;
++            cache->last = last;
++            cache->seq = seq;
++            cache->flags = flags;
++            cache->valid = true;
++        }
++        return flags;
++#else
+         return p->flags;
++#endif
+     }
+     if (have_mmap_lock()) {
+         return 0;
+@@ -322,6 +383,11 @@
+     vaddr p_start, p_last;
+     int p_flags, merge_flags;
+     bool inval_tb = false;
++
++#ifdef IDROID_PAGEFLAGS_CACHE
++    /* Serialize cache invalidation around every insertion, removal and update. */
++    qatomic_fetch_inc(&pageflags_seq);
++#endif
+ 
+  restart:
+     p = pageflags_find(start, last);
+@@ -452,6 +518,9 @@
+     }
+ 
+  done:
++#ifdef IDROID_PAGEFLAGS_CACHE
++    qatomic_fetch_inc(&pageflags_seq);
++#endif
+     return inval_tb;
+ }
+ 
