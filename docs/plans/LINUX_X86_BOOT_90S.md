@@ -493,6 +493,7 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
   chứng mới. Pha 46 async chỉ có một frame trong 180 s. X/Y/Y/X hoàn tất;
   treatment Y là registry refresh cộng MobileGestalt cache clear. A cải thiện
   nhất quán, nhưng cold median 98,502 s và B median >90 s ở cả hai pha.
+  Đợt chuẩn hóa `HEAD` `build/linux-arm64/ikernel` + 3 policy SOLID (`cc695920`: `WidgetSheddingPolicy`, `JetsamCapacityPolicy`, `ExecPriorityPolicy`; chi tiết `build/boot90/T10-head-solid-policies.md`) loại bỏ hoàn toàn `memory.events.max` (`9.932 → 0`) và swap (`2.297 MiB → 0`) ở cold, xóa treo 10 s `futex_do_wait` (`HEAD` 106,77/94,42 s → `PRIO` 97,679 s cold / **84,899 s warm**; B 111,111 s cold / 99,805 s warm). Thử nghiệm phụ `BootDaemonSheddingPolicy` làm chậm cold `97,68 → 108,68 s` và warm `84,90 → 88,89 s` (tăng throttling `56,1 → 71,0 s`) nên đã loại và rollback về `cc695920`.
 - [ ] **T11 · Nghiệm thu độc lập.** Chạy scripts/build-linux-x86.sh nếu
   sửa kernel/launcher, test T00–T02 và nếu sửa QEMU chạy
   `PYTHONPATH=scripts python3 -m unittest discover -s scripts -p 'test_qemu_*.py'`

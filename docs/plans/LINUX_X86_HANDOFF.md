@@ -2,6 +2,25 @@
 
 Kế hoạch tiếp theo cho GPT‑6 Luna — [Boot đến Home trong ≤90 giây](LINUX_X86_BOOT_90S.md). Bắt đầu từ T00.
 
+## Private mode phase 47: T06/T08/T09 closure, HEAD ikernel parity, and SOLID jetsam/priority policies (`cc695920`)
+
+- **T06/T08/T09 completed & committed (`2dabff71`, `02d9c90d`):**
+  - **T06 (`build/boot90/T06-taskset16.md`):** `taskset -c 0-15` eliminated cgroup throttling (`~51 s -> 2.6 ms` cold; `~36.9 s -> 0.2 ms` warm) but moved `A_confirmed` only `98.732 -> 97.344 s` cold (`-1.4%`) and `86.352 -> 85.815 s` warm (`-0.6%`), rejected.
+  - **T08 (`build/boot90/T08-service-wait.md`):** `SpringBoard` main TID is 68.3–72.3% CPU-bound in `frame_encode -> A_confirmed` with no multi-second service-wait stalls after `t=29 s`; exposed that prior `pad-13` runs used stale `build/sealed-tsd-candidate/ikernel` (`Dec 30 18:55`, missing 5 `HEAD` kernel commits), causing `memory.events.max = 9,932` and `2.3 GiB` swap in Cold `t=49–65 s`.
+  - **T09 (`build/boot90/T09-ab-and-preframe1.md`):** Across 8 runs, `A -> B` takes `11.4–14.7 s` (2–3 swipe attempts spaced `~4.1 s` while fresh frames still classify as A); Pre-Frame-1 (`18.8–20.9 s`) has deterministic `first_connected_s = 11.79–11.81 s` (`connection_generation=12`, lazy `hostlink::start()` on detached thread + `1.0 s` retry sleep in `panel_bridge.py:215`, non-blocking to guest frame production).
+- **Root-cause fix for `HEAD` `ikernel` + `pad-13` (`cc695920`, `build/boot90/T10-head-solid-policies.md`):**
+  - Baseline `HEAD` `build/linux-arm64/ikernel` (`82323d3a...`) + `pad-13` eliminated `memory.events.max` (`9,932 -> 0`) and swap (`2,297 MiB -> 0.0 MiB`) and improved `frame_encode` (`20.26 -> 18.14 s` cold, `18.47 -> 16.55 s` warm), but regressed `frame_to_A` by `+10 s` due to a continuous 9–10 s `SpringBoard` `futex_do_wait` stall at `t=41–51 s` (triggered 4 s before jetsam by `d0360f09`/`d688b2df` starving `chronod`, `PosterBoard`, UI `.appex/`, and core daemons at `nice 15`) plus host-vs-guest capacity unit mismatch in `shed_levels()` (`4 GiB` scaling inflating `severe_pct` `6% -> 11%` on a `16 GiB` cgroup) and `WidgetSheddingPolicy` bypass in `shed_tier()`.
+  - Implemented 3 SOLID policies with TDD unit tests (`17/17` C++20 platform seam tests + `136/136` Python tests):
+    1. `WidgetSheddingPolicy` (`kernel/widget_shedding_policy.h`, `tests/host/platform/widget_shedding_policy_test.cpp`): defers boot-protected Home/Lock Screen widget/poster `.appex/` extensions during the 120 s boot grace window while `pct >= critical_pct`.
+    2. `JetsamCapacityPolicy` (`kernel/platform/domain/policies/jetsam_capacity_policy.hpp`, `tests/host/platform/jetsam_capacity_policy_test.cpp`): separates guest-scaled 4 GiB `memorystatus` reporting from physical host/cgroup 16 GiB capacity thresholds (`severe_pct = 6%`, `critical_pct = 3%`, `low_ram = false`).
+    3. `ExecPriorityPolicy` (`kernel/platform/domain/policies/exec_priority_policy.hpp`, `tests/host/platform/exec_priority_policy_test.cpp`): prevents `nice 15` / E-core starvation of `chronod`, `PosterBoard`, core protected daemons, and boot-protected UI `.appex/` while retaining `nice 15` for true background E-core daemons.
+  - **Verified 2-boot `PRIO` result (`/tmp/b90.exec-prio-fix.20261231/run`, `ikernel` `985d9a94...`, 16 GiB / 16 CPU, `--soak-after-b --refresh-registry --boot90-profile`):**
+    - **Cold:** `frame_encode = 18.570 s` (`-1.69 s` vs CTRL), `A_confirmed = 97.679 s` (`-9.09 s` vs HEAD, `-1.05 s` vs CTRL), `B_confirmed = 111.111 s` (`-10.28 s` vs HEAD, `-2.48 s` vs CTRL), `memory.events.max = 0`, `swap = 0.0 MiB`, `MobileGestaltHelper` sheds = `0`.
+    - **Warm:** `frame_encode = 17.791 s`, **`A_confirmed = 84.899 s`** (`-9.52 s` vs HEAD, `-1.45 s` vs CTRL — **5.10 s under 90 s!**), `B_confirmed = 99.805 s` (`-14.12 s` vs HEAD), `memory.events.max = 0`, `swap = 0.0 MiB`.
+- **Rejected experiment (`BootDaemonSheddingPolicy`, `/tmp/b90.boot-daemon-policy.20261231/run`):** Deferring `installd`/`installcoordinationd`/`MobileInstallationHelperService`/`systemstatusd`/`MTLCompilerService`/`datamigrator` + guarding `tier 1` fast respawns regressed Cold `A_confirmed` `97.68 -> 108.68 s` (`+11.00 s`) and Warm `84.90 -> 88.89 s` (`+3.99 s`) with higher CPU throttling (`56.1 -> 71.0 s` cold) because those daemons stayed alive at `nice 0` competing on P-cores; reverted cleanly back to `cc695920`.
+- **Next toward Cold A ≤ 90 s (`-7.68 s` needed) & B ≤ 90 s:**
+  - `PRIO/cold` still suffers `8.45 s` `SpringBoard` runqueue wait (`+3.57 s` vs warm) and `56.1 s` throttling because ~120 non-core/non-UI background daemons run at `nice 0` on P-cores `0-11` equal to `SpringBoard`/`backboardd`. Testing mild Tier-B `nice 5` (3:1 CFS weight vs `nice 0`, avoiding `nice 15`'s 68:1 starvation) in `ExecPriorityPolicy`, plus T07 (`/usr/libexec/asd` diagnostic trace) and `A -> B` swipe reliability.
+
 ## Private mode phase 46: Patch 22 Async GOTO_TB bring-up, QEMU LTO/PGO/Clang trials, and build cleanup
 
 - **Patch 22 (`tools/linux_x86/patches/qemu-10.2-shared-tb-copy-goto-tb.patch`, `build/host-kernel-tools/qemu-copy-goto-tb/qemu-aarch64`):**
