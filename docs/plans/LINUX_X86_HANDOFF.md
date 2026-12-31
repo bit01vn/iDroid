@@ -7,6 +7,19 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 S03 200 Hz CPU RIP sampling (`D04`) & Z1 2-way JumpCache rejection
+
+- **S03 200 Hz `CLOCK_THREAD_CPUTIME_ID` RIP sampler (`tools/linux_x86/patches/qemu-10.2-tcg-cpu-sample.patch`, `scripts/analyze_boot60_cpu_samples.py`, 5/5 unit tests pass):**
+  - `D04` (`/tmp/b60.s03.bohBfZ/D04`, `cold` completed A & B, then stopped at `cold TCG diagnostics log limit exceeded` 18 MiB > 16 MiB because `smp.*` emitted for all processes; `warm/` not run).
+  - `D04` `SpringBoard` main-thread `F→A` (`8,047` CPU-time samples, `0` hash-table overflow, `4.86%` `other` unclassified, `build/boot60/d04-cpu-samples-cold.json`):
+    - **Translated JIT code (`jit`):** `32.51%` (`2,616` samples).
+    - **Indirect-branch lookup ecosystem (`29.41%`, ~11.5 s of ~39 s CPU):** `helper_lookup_tb_ptr` `16.73%` (`1,366` samples), `interval_tree_iter_first` `5.65%` (`461`), `qht_lookup_custom` `4.74%` (`387`), `tb_htable_lookup` `0.92%` (`75`), `arm_get_tb_cpu_state` `0.73%` (`60`), `curr_cflags` `0.64%` (`52`). Earlier `D03` missed this inside `exec_s` because `helper_lookup_tb_ptr` is called directly from JIT `GOTO_PTR`.
+    - **Other QEMU:** `cpu_exec_setjmp.isra.0` `3.55%`, `liveness_pass_1` `1.90%`, `helper_rebuild_hflags_a64` `1.26%`, `interval_tree_insert` `1.13%`, `tcg_optimize` `0.81%`, `helper_guarded_page_check` `0.75%`, `tcg_cflags_set` `0.64%`, `tb_gen_code` `0.51%`.
+  - Follow-up `D05` (filtering `smp_total >= 50` + adding `jmp_hits`/`jmp_misses` in `tb_lookup`) exited at 5 s twice (`pid 1` `reboot(0xc00)` after `thread 90/92` died) and was not used.
+- **S04 cgroup CPU attribution (`P03` cold `F→A`):** Out of `~730 s` total cgroup CPU in `F→A`, `SpringBoard` (all threads) uses `80.54 s`, `backboardd` `8.82 s`, `gpu-host` `3.43 s`, `asd` `0.58 s`; the remaining `~637 s` (~87%) is spread across background daemons, driving `60.52 s` cgroup `throttled_usec` and `6.68 s` `SpringBoard` `runqueue`.
+- **S07 candidate `Z1` (`tools/linux_x86/patches/qemu-10.2-jmp-cache-2way.patch`, `build/host-kernel-tools/qemu-z1-jmp2way/qemu-aarch64` SHA256 `cd61e25b...`) — REJECTED:**
+  - 2-way set-associative `CPUJumpCache` (`16,384` sets × 2 ways) in `Z1_01` (`/tmp/b60.s07.T5oYuN/Z1_01`, profile OFF): Cold `F/A/B/U` = `20.942 / 86.578 / 94.515 / 94.738 s`, Warm = `19.339 / 74.737 / 78.322 / 79.100 s` (no improvement over Y baseline `83.349 / 91.986 s` cold, `73.121 / 77.150 s` warm).
+
 ## Boot60 S02/S03 critical-path diff and TCG CPU breakdown
 
 - **S01 browser runs (`B02`–`B04`):** `B02` and `B03` both completed cold and warm full-service browser runs (`host-network` and `host-audio` identity-checked alive before stop, 30 s soak complete): `B02` start→A/click/B cold `87.808/93.539/96.964 s`, warm `74.391/97.544/101.071 s`; `B03` cold `86.271/90.657/95.357 s`, warm `75.643/75.773/79.422 s`. `B04` cold reached `home_a_stable` at `87.854 s` (`stream_id=164c0e3eb1584484b876ae27408e0725`) but timed out at 300 s without `trusted_next_click`, so `warm/` was not run.

@@ -1,0 +1,324 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index d604168..7b9b537 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -245,9 +245,15 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, TCGTBCPUState s)
+                tb->cs_base == s.cs_base &&
+                tb->flags == s.flags &&
+                tb_cflags(tb) == s.cflags)) {
++        if (idroid_tcg_breakdown_prefix != NULL) {
++            idroid_tcg_jmp_hits++;
++        }
+         goto hit;
+     }
+ 
++    if (idroid_tcg_breakdown_prefix != NULL) {
++        idroid_tcg_jmp_misses++;
++    }
+     tb = tb_htable_lookup(cpu, s);
+     if (tb == NULL) {
+         return NULL;
+@@ -959,6 +965,10 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
+ {
+     int ret;
+ 
++    if (unlikely(idroid_tcg_breakdown_prefix != NULL)) {
++        idroid_tcg_sample_maybe_arm();
++    }
++
+     /* if an exception is pending, we execute it here */
+     while (!cpu_handle_exception(cpu, &ret)) {
+         TranslationBlock *last_tb = NULL;
+diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
+index d861ec5..5cd30f5 100644
+--- a/accel/tcg/internal-common.h
++++ b/accel/tcg/internal-common.h
+@@ -169,6 +169,9 @@ static inline uint64_t idroid_tcg_bd_rdtsc(void)
+ #endif
+ }
+ 
++extern __thread uint64_t idroid_tcg_jmp_hits;
++extern __thread uint64_t idroid_tcg_jmp_misses;
+ void idroid_tcg_breakdown_maybe_emit(bool force);
++void idroid_tcg_sample_maybe_arm(void);
+ 
+ #endif
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index 47e9041..8c78bc8 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -18,6 +18,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include <link.h>
++#include <signal.h>
++#include <ucontext.h>
+ 
+ #include "trace.h"
+ #include "disas/disas.h"
+@@ -70,6 +73,123 @@ __thread uint64_t idroid_tcg_bd_syscall_count;
+ __thread uint64_t idroid_tcg_bd_syscall_tsc;
+ static __thread uint64_t idroid_tcg_bd_last_emit_ns;
+ 
++#define IDROID_TCG_SMP_SLOTS 4096
++struct idroid_tcg_smp_slot {
++    uint32_t off;
++    uint32_t count;
++};
++
++static uintptr_t idroid_tcg_smp_elf_start;
++static uintptr_t idroid_tcg_smp_elf_end;
++static uintptr_t idroid_tcg_smp_elf_bias;
++static uintptr_t idroid_tcg_smp_jit_start;
++static uintptr_t idroid_tcg_smp_jit_end;
++
++static __thread bool idroid_tcg_smp_timer_armed;
++static __thread uint64_t idroid_tcg_smp_total;
++static __thread uint64_t idroid_tcg_smp_jit;
++static __thread uint64_t idroid_tcg_smp_qemu;
++static __thread uint64_t idroid_tcg_smp_other;
++static __thread uint64_t idroid_tcg_smp_overflow;
++__thread uint64_t idroid_tcg_jmp_hits;
++__thread uint64_t idroid_tcg_jmp_misses;
++static __thread struct idroid_tcg_smp_slot idroid_tcg_smp_table[IDROID_TCG_SMP_SLOTS];
++
++static int idroid_tcg_smp_phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
++{
++    if (info->dlpi_name != NULL && info->dlpi_name[0] != '\0') {
++        return 0;
++    }
++    idroid_tcg_smp_elf_bias = (uintptr_t)info->dlpi_addr;
++    for (int i = 0; i < info->dlpi_phnum; i++) {
++        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
++        if (ph->p_type == PT_LOAD && (ph->p_flags & PF_X)) {
++            uintptr_t s = (uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr;
++            uintptr_t e = s + (uintptr_t)ph->p_memsz;
++            if (idroid_tcg_smp_elf_start == 0 || s < idroid_tcg_smp_elf_start) {
++                idroid_tcg_smp_elf_start = s;
++            }
++            if (e > idroid_tcg_smp_elf_end) {
++                idroid_tcg_smp_elf_end = e;
++            }
++        }
++    }
++    return 1;
++}
++
++static void idroid_tcg_smp_handler(int sig, siginfo_t *si, void *uctx)
++{
++#if defined(__x86_64__) && defined(REG_RIP)
++    uintptr_t rip = (uintptr_t)((const ucontext_t *)uctx)->uc_mcontext.gregs[REG_RIP];
++#else
++    uintptr_t rip = 0;
++#endif
++    (void)sig;
++    (void)si;
++
++    idroid_tcg_smp_total++;
++    if (idroid_tcg_smp_jit_start < idroid_tcg_smp_jit_end &&
++        rip >= idroid_tcg_smp_jit_start && rip < idroid_tcg_smp_jit_end) {
++        idroid_tcg_smp_jit++;
++    } else if (idroid_tcg_smp_elf_start < idroid_tcg_smp_elf_end &&
++               rip >= idroid_tcg_smp_elf_start && rip < idroid_tcg_smp_elf_end) {
++        uint32_t off = (uint32_t)((rip - idroid_tcg_smp_elf_bias) & ~63ULL);
++        uint32_t idx = ((off >> 6) * 2654435761u) & (IDROID_TCG_SMP_SLOTS - 1);
++        uint32_t probe;
++
++        idroid_tcg_smp_qemu++;
++        for (probe = 0; probe < IDROID_TCG_SMP_SLOTS; probe++) {
++            struct idroid_tcg_smp_slot *slot = &idroid_tcg_smp_table[idx];
++            if (slot->count == 0) {
++                slot->off = off;
++                slot->count = 1;
++                break;
++            }
++            if (slot->off == off) {
++                slot->count++;
++                break;
++            }
++            idx = (idx + 1) & (IDROID_TCG_SMP_SLOTS - 1);
++        }
++        if (probe == IDROID_TCG_SMP_SLOTS) {
++            idroid_tcg_smp_overflow++;
++        }
++    } else {
++        idroid_tcg_smp_other++;
++    }
++}
++
++void idroid_tcg_sample_maybe_arm(void)
++{
++    struct sigevent sev;
++    struct itimerspec its;
++    timer_t tid;
++
++    if (likely(idroid_tcg_smp_timer_armed)) {
++        return;
++    }
++    idroid_tcg_smp_timer_armed = true;
++
++    if (idroid_tcg_smp_jit_start == 0 && tcg_ctx != NULL &&
++        tcg_ctx->code_gen_buffer != NULL) {
++        idroid_tcg_smp_jit_start =
++            (uintptr_t)tcg_splitwx_to_rx(tcg_ctx->code_gen_buffer);
++        idroid_tcg_smp_jit_end =
++            idroid_tcg_smp_jit_start + (uintptr_t)tcg_ctx->code_gen_buffer_size;
++    }
++
++    memset(&sev, 0, sizeof(sev));
++    sev.sigev_notify = SIGEV_THREAD_ID;
++    sev.sigev_signo = SIGRTMAX;
++    sev._sigev_un._tid = (pid_t)syscall(SYS_gettid);
++    if (timer_create(CLOCK_THREAD_CPUTIME_ID, &sev, &tid) == 0) {
++        memset(&its, 0, sizeof(its));
++        its.it_value.tv_nsec = 5000000;
++        its.it_interval.tv_nsec = 5000000;
++        timer_settime(tid, 0, &its, NULL);
++    }
++}
++
+ void idroid_tcg_diagnostics_after_fork(void)
+ {
+     idroid_tcg_diag_serial_capacity_records = 0;
+@@ -92,6 +212,15 @@ void idroid_tcg_diagnostics_after_fork(void)
+     idroid_tcg_bd_syscall_count = 0;
+     idroid_tcg_bd_syscall_tsc = 0;
+     idroid_tcg_bd_last_emit_ns = 0;
++    idroid_tcg_smp_timer_armed = false;
++    idroid_tcg_smp_total = 0;
++    idroid_tcg_smp_jit = 0;
++    idroid_tcg_smp_qemu = 0;
++    idroid_tcg_smp_other = 0;
++    idroid_tcg_smp_overflow = 0;
++    idroid_tcg_jmp_hits = 0;
++    idroid_tcg_jmp_misses = 0;
++    memset(idroid_tcg_smp_table, 0, sizeof(idroid_tcg_smp_table));
+ }
+ 
+ void idroid_tcg_diagnostics_init(void)
+@@ -115,6 +244,15 @@ void idroid_tcg_diagnostics_init(void)
+             idroid_tcg_bd_last_emit_ns = idroid_tcg_bd_init_monotonic_ns;
+         }
+         idroid_tcg_bd_init_tsc = idroid_tcg_bd_rdtsc();
++        dl_iterate_phdr(idroid_tcg_smp_phdr_cb, NULL);
++        {
++            struct sigaction sa;
++            memset(&sa, 0, sizeof(sa));
++            sa.sa_sigaction = idroid_tcg_smp_handler;
++            sa.sa_flags = SA_SIGINFO | SA_RESTART;
++            sigemptyset(&sa.sa_mask);
++            sigaction(SIGRTMAX, &sa, NULL);
++        }
+     }
+ }
+ 
+@@ -181,6 +319,67 @@ void idroid_tcg_breakdown_maybe_emit(bool force)
+         } while (written < 0 && errno == EINTR);
+         close(fd);
+     }
++
++    if (idroid_tcg_smp_total >= 50) {
++        const char *smp_prefix = idroid_tcg_diag_prefix
++            ? idroid_tcg_diag_prefix
++            : idroid_tcg_breakdown_prefix;
++        int slen = snprintf(path, sizeof(path), "%s.smp.%d", smp_prefix, pid);
++        if (slen > 0 && slen < sizeof(path)) {
++            int sfd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
++            if (sfd >= 0) {
++                char sbuf[4096];
++                int pos = 0;
++                long tid_val = (long)syscall(SYS_gettid);
++                struct idroid_tcg_smp_slot top[32];
++                int ntop = 0;
++
++                pos += snprintf(
++                    sbuf + pos, sizeof(sbuf) - pos,
++                    "smp_summary pid=%d tid=%ld monotonic_ns=%llu "
++                    "total=%llu jit=%llu qemu=%llu other=%llu overflow=%llu "
++                    "elf_bias=0x%llx jmp_hits=%llu jmp_misses=%llu\n",
++                    pid, tid_val, (unsigned long long)now_ns,
++                    (unsigned long long)idroid_tcg_smp_total,
++                    (unsigned long long)idroid_tcg_smp_jit,
++                    (unsigned long long)idroid_tcg_smp_qemu,
++                    (unsigned long long)idroid_tcg_smp_other,
++                    (unsigned long long)idroid_tcg_smp_overflow,
++                    (unsigned long long)idroid_tcg_smp_elf_bias,
++                    (unsigned long long)idroid_tcg_jmp_hits,
++                    (unsigned long long)idroid_tcg_jmp_misses);
++
++                for (int i = 0; i < IDROID_TCG_SMP_SLOTS; i++) {
++                    struct idroid_tcg_smp_slot s = idroid_tcg_smp_table[i];
++                    if (s.count == 0) {
++                        continue;
++                    }
++                    if (ntop < 32 || s.count > top[ntop - 1].count) {
++                        int ins = ntop < 32 ? ntop++ : 31;
++                        while (ins > 0 && top[ins - 1].count < s.count) {
++                            top[ins] = top[ins - 1];
++                            ins--;
++                        }
++                        top[ins] = s;
++                    }
++                }
++                for (int i = 0; i < ntop && pos < (int)sizeof(sbuf) - 128; i++) {
++                    pos += snprintf(
++                        sbuf + pos, sizeof(sbuf) - pos,
++                        "smp_pc pid=%d tid=%ld monotonic_ns=%llu off=0x%x count=%u\n",
++                        pid, tid_val, (unsigned long long)now_ns,
++                        top[i].off, top[i].count);
++                }
++                if (pos > 0) {
++                    ssize_t written;
++                    do {
++                        written = write(sfd, sbuf, pos);
++                    } while (written < 0 && errno == EINTR);
++                }
++                close(sfd);
++            }
++        }
++    }
+ }
+ 
+ static void idroid_tcg_diag_emit(const char *kind, uint64_t count,
+diff --git a/linux-user/signal.c b/linux-user/signal.c
+index 804096b..f574aa9 100644
+--- a/linux-user/signal.c
++++ b/linux-user/signal.c
+@@ -589,7 +589,7 @@ static void signal_table_init(const char *rtsig_map)
+ 
+         hsig = SIGRTMIN + 2;
+         for (tsig = TARGET_SIGRTMIN;
+-             hsig <= SIGRTMAX && tsig <= TARGET_NSIG;
++             hsig < SIGRTMAX && tsig <= TARGET_NSIG;
+              hsig++, tsig++) {
+             host_to_target_signal_table[hsig] = tsig;
+         }
+@@ -606,7 +606,7 @@ static void signal_table_init(const char *rtsig_map)
+      */
+ 
+     host_to_target_signal_table[SIGABRT] = 0;
+-    for (hsig = SIGRTMIN; hsig <= SIGRTMAX; hsig++) {
++    for (hsig = SIGRTMIN; hsig < SIGRTMAX; hsig++) {
+         if (!host_to_target_signal_table[hsig]) {
+             if (host_interrupt_signal) {
+                 host_to_target_signal_table[hsig] = TARGET_SIGABRT;
+@@ -616,7 +616,7 @@ static void signal_table_init(const char *rtsig_map)
+             }
+         }
+     }
+-    if (hsig > SIGRTMAX) {
++    if (hsig >= SIGRTMAX) {
+         fprintf(stderr,
+                 "No rt signals left for interrupt and SIGABRT mapping\n");
+         exit(EXIT_FAILURE);
+@@ -1211,7 +1211,7 @@ int do_sigaction(int sig, const struct target_sigaction *act,
+         /* we update the host linux signal state */
+         host_sig = target_to_host_signal(sig);
+         trace_signal_do_sigaction_host(host_sig, TARGET_NSIG);
+-        if (host_sig > SIGRTMAX) {
++        if (host_sig >= SIGRTMAX) {
+             /* we don't have enough host signals to map all target signals */
+             qemu_log_mask(LOG_UNIMP, "Unsupported target signal #%d, ignored\n",
+                           sig);

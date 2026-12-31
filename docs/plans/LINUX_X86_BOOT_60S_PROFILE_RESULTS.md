@@ -47,6 +47,11 @@ D03 chạy trên binary chẩn đoán riêng (`qemu-tcg-diag-build`, `perf_event
 - Warm (`F→A = 55,19 s`, `runtime = 34,56 s`, `runqueue = 4,61 s`, `residual = 14,85 s`): `exec_s` `23,946 s`, `translate_s` `7,566 s` (`1.249.845` TB), `syscall_s` `24,402 s` (`226.830` syscall), `lookup_s` `0,132 s`, `flush_s` `0,126 s` (`0` serial / `2` queued), `inv_s` `0,006 s`.
 - Kết luận: lookup, capacity flush và invalidation cộng lại `<0,32 s`, không phải nút nghẽn; tăng `--tb-mib` trên 384 không có dư địa đáng kể.
 
+D04 (sampler `CLOCK_THREAD_CPUTIME_ID` 200 Hz trên `SpringBoard` luồng chính trong `F→A` cold, `8.047` mẫu, `4,86%` `other` chưa phân loại):
+- `jit` (mã guest đã dịch): `32,51%`
+- Nhóm tra cứu nhánh gián tiếp (`GOTO_PTR` → `helper_lookup_tb_ptr`): `helper_lookup_tb_ptr` `16,73%`, `interval_tree_iter_first` `5,65%`, `qht_lookup_custom` `4,74%`, `tb_htable_lookup` `0,92%`, `arm_get_tb_cpu_state` `0,73%`, `curr_cflags` `0,64%` (tổng `29,41%` ~11,5 s CPU).
+- `Z1` (`CPUJumpCache` 2-way, `Z1_01` tắt profile): Cold `20,942 / 86,578 / 94,515 / 94,738 s`, Warm `19,339 / 74,737 / 78,322 / 79,100 s` — không cải thiện so với Y, loại bỏ theo S07.
+
 Mốc spawn thực của SpringBoard/backboardd và GPU submit đầu chưa xác định khi không có timestamp nguồn; thời điểm process được sampler thấy không phải thời điểm spawn. Không quy phần dư cho futex hay một dịch vụ cụ thể.
 
 ## Thứ tự điều tra tiếp

@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -34,8 +34,11 @@
+ typedef struct CPUJumpCache {
+     struct rcu_head rcu;
+     struct {
+-        TranslationBlock *tb;
+-        vaddr pc;
++        struct {
++            TranslationBlock *tb;
++            vaddr pc;
++        } ways[2];
++        uint8_t next_victim;
+     } array[TB_JMP_CACHE_SIZE];
+ } CPUJumpCache;
+ 
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -239,22 +239,36 @@
+     hash = tb_jmp_cache_hash_func(s.pc);
+     jc = cpu->tb_jmp_cache;
+ 
+-    tb = qatomic_read(&jc->array[hash].tb);
++    tb = qatomic_read(&jc->array[hash].ways[0].tb);
+     if (likely(tb &&
+-               jc->array[hash].pc == s.pc &&
++               jc->array[hash].ways[0].pc == s.pc &&
+                tb->cs_base == s.cs_base &&
+                tb->flags == s.flags &&
+                tb_cflags(tb) == s.cflags)) {
+         goto hit;
+     }
+ 
++    tb = qatomic_read(&jc->array[hash].ways[1].tb);
++    if (likely(tb &&
++               jc->array[hash].ways[1].pc == s.pc &&
++               tb->cs_base == s.cs_base &&
++               tb->flags == s.flags &&
++               tb_cflags(tb) == s.cflags)) {
++        jc->array[hash].next_victim = 0;
++        goto hit;
++    }
++
+     tb = tb_htable_lookup(cpu, s);
+     if (tb == NULL) {
+         return NULL;
+     }
+ 
+-    jc->array[hash].pc = s.pc;
+-    qatomic_set(&jc->array[hash].tb, tb);
++    {
++        uint8_t victim = jc->array[hash].next_victim & 1;
++        jc->array[hash].ways[victim].pc = s.pc;
++        qatomic_set(&jc->array[hash].ways[victim].tb, tb);
++        jc->array[hash].next_victim = victim ^ 1;
++    }
+ 
+ hit:
+     /*
+@@ -1007,8 +1021,12 @@
+                  */
+                 h = tb_jmp_cache_hash_func(s.pc);
+                 jc = cpu->tb_jmp_cache;
+-                jc->array[h].pc = s.pc;
+-                qatomic_set(&jc->array[h].tb, tb);
++                {
++                    uint8_t victim = jc->array[h].next_victim & 1;
++                    jc->array[h].ways[victim].pc = s.pc;
++                    qatomic_set(&jc->array[h].ways[victim].tb, tb);
++                    jc->array[h].next_victim = victim ^ 1;
++                }
+             }
+ 
+ #ifndef CONFIG_USER_ONLY
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -914,8 +914,11 @@
+         CPU_FOREACH(cpu) {
+             CPUJumpCache *jc = cpu->tb_jmp_cache;
+ 
+-            if (qatomic_read(&jc->array[h].tb) == tb) {
+-                qatomic_set(&jc->array[h].tb, NULL);
++            if (qatomic_read(&jc->array[h].ways[0].tb) == tb) {
++                qatomic_set(&jc->array[h].ways[0].tb, NULL);
++            }
++            if (qatomic_read(&jc->array[h].ways[1].tb) == tb) {
++                qatomic_set(&jc->array[h].ways[1].tb, NULL);
+             }
+         }
+     }
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -783,6 +783,7 @@
+     }
+ 
+     for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+-        qatomic_set(&jc->array[i].tb, NULL);
++        qatomic_set(&jc->array[i].ways[0].tb, NULL);
++        qatomic_set(&jc->array[i].ways[1].tb, NULL);
+     }
+ }
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -157,7 +157,8 @@
+ 
+     i0 = tb_jmp_cache_hash_page(page_addr);
+     for (i = 0; i < TB_JMP_PAGE_SIZE; i++) {
+-        qatomic_set(&jc->array[i0 + i].tb, NULL);
++        qatomic_set(&jc->array[i0 + i].ways[0].tb, NULL);
++        qatomic_set(&jc->array[i0 + i].ways[1].tb, NULL);
+     }
+ }
+ 
