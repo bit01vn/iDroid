@@ -71,10 +71,26 @@ cache này.
   khớp PID này và `gcov-dump` đọc được counter `runs=1`. Dữ liệu huấn luyện
   và provenance nằm trong `build/boot90/pgo-data/t17-gcc13-20261231/`.
   Đây là bằng chứng pipeline ghi dữ liệu hoạt động, chưa phải tăng tốc.
-- Các build gen/use/control được tách khỏi binary mặc định. Chỉ so tốc độ
-  sau khi có hai binary control/use cùng source/toolchain và kiểm tra
-  cảnh báo profile. Hiện chưa có kết quả PGO hoặc thay đổi mới đưa cold A
-  xuống 90 s. Giữ các lượt instrument/plugin ngoài so sánh hiệu năng.
+- Bản dùng thử đầu tiên báo `coverage-mismatch` ở `qemu_opts_print_help` vì
+  configure-use tắt PIE và `-march=native` có tham số cache khác nhau giữa
+  P/E core. Build PIE và cache Alder Lake cố định (L1 32 KiB) khớp phần lớn
+  translation units, nhưng `cpu_loop` có 25 arc trong profile gen và 26 khi
+  use do hook instrument-only chỉ có ở bản gen. Không tắt cảnh báo mismatch:
+  partial PGO loại đúng `cpu_loop.c` khỏi profile-use; 74 file thiếu profile
+  vẫn phát cảnh báo và các mismatch khác vẫn lỗi. O3 control dùng cùng source,
+  GCC 13.3, PIE và tham số cache. Hash hai binary và lệnh build được lưu cùng
+  artifacts T17.
+- Cặp đầu: partial PGO A/B `99,042/107,857 s`; control `99,670/114,822 s`.
+  Cả hai A quá 90 s. PGO có B sớm hơn 6,1% ở cặp này. Cặp đảo thứ tự: control2
+  A/B `96,862/110,191 s`, soak 30 s hoàn tất; PGO2 chỉ phát một frame logo
+  Apple, không xác nhận A hoặc B trong 180 s và không vào soak. Ảnh cuối đã
+  được kiểm tra; observer có 0 lỗi poll, panel sampler ghi 6 lỗi request.
+  Đây là kết quả không lặp lại,
+  không đủ để nhận PGO tăng tốc. Không chạy thêm lượt và không chọn binary PGO.
+  CSV, metrics, ảnh, log, hash `/proc` của SpringBoard và chứng cứ registry
+  pad‑12 nguồn không đổi/pad‑13 overlay nằm trong
+  `build/boot90/pgo-data/t17-gcc13-fixed32/benchmarks/`. Cold A vẫn chưa đạt
+  90 s.
 
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
