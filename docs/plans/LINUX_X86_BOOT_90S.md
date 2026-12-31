@@ -50,6 +50,26 @@ hay GPU-any-core như cải thiện tốc độ vì các phép thử trước kh
 mỗi thread gồm mảng entries và `rcu_head`; việc symbol hóa không đổi cấu hình
 cache này.
 
+## Thử nghiệm tiếp theo sau khi hoàn tất smoke
+
+- Tiếp tục từ b68376de bằng GPT‑6 Luna. Cleanup và smoke Home/Settings đã
+  hoàn tất trong f23cd53f; symbol hóa T14 được ghi ở dacd0ce9.
+- Không lặp tối ưu jump cache cũ. DWARF của binary native hiện dùng xác nhận
+  `sizeof(CPUJumpCache)=262160`, tương ứng 16384 entry, cùng cờ O3/native.
+- Plugin lấy mẫu PC có build riêng, kiểm tra comm, fork đa thread và cap log
+  đã qua fixture. Một lượt guest dừng trước frame đầu do launchd yêu cầu
+  reboot; không thu được profile hữu ích. Không dùng lượt này làm kết quả
+  hiệu năng. Mã có range dẫn xuất từ firmware chỉ nằm trong build bị ignore.
+- PGO trước đây không có dữ liệu do đường thoát `_exit`. Fixture GCC 13.3
+  lần này xác minh `__gcov_dump` ghi đúng hai bộ đếm cha/con vào thư mục
+  `%p` riêng. Các lượt huấn luyện đầu chưa ghi được profile do bộ lọc hook
+  giả định CPU index hoặc host leader. Đã kiểm tra QEMU thực sự chạy
+  SpringBoard đúng SHA instrumented, nên chưa có bằng chứng đổi sang binary
+  stock sau exec. Detector atomic nhận diện trên mọi thread đang được thử.
+- Các build gen/use/control được tách khỏi binary mặc định. Chỉ so tốc độ
+  sau khi có gcda hợp lệ và hai binary control/use cùng source/toolchain.
+  Hiện chưa có kết quả PGO hoặc thay đổi mới đưa cold A xuống 90 s.
+
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
 - T00, T01, T02a, T02b và phần triển khai/kiểm thử giả procfs của T04a đã xong.
