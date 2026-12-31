@@ -179,9 +179,10 @@ static void call(ucontext_t* uc) {
          (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2],
          (unsigned long long)x[3], (unsigned long long)x[4], (unsigned long long)x[5]);
     if (log_on(Log::kTrap) && log_on(Log::kCaller)) log_frames(c.th ? c.th->host_tid : 0, uc);
-    uint64_t t0 = __builtin_expect(profile::g_syscall_profile, 0) ? profile::now_ns() : 0;
+    const bool prof = __builtin_expect(profile::g_syscall_profile, 0);
+    profile::Sample t0 = prof ? profile::sample_now() : profile::Sample{};
     uint64_t kr = mach(c, n, a);
-    if (__builtin_expect(t0 != 0, 0) && profile::record_mach(n, profile::now_ns() - t0))
+    if (__builtin_expect(prof, 0) && profile::record_mach(n, t0, profile::sample_now()))
       profile::dump_syscall_profile(getpid(), g_exe_path);
     ILOG(kTrap, "[%d] mach %s(%#llx, %#llx, %#llx, %#llx) = %#llx", c.th ? c.th->host_tid : 0,
          mach_name(n), (unsigned long long)a[0], (unsigned long long)a[1],
@@ -228,7 +229,8 @@ static void call(ucontext_t* uc) {
     profile::dump_syscall_profile(getpid(), g_exe_path);
   const bool cancelable = c.th != nullptr && is_cancelable_bsd(n, a[0]);
   Sys r;
-  uint64_t t0 = __builtin_expect(profile::g_syscall_profile, 0) ? profile::now_ns() : 0;
+  const bool prof = __builtin_expect(profile::g_syscall_profile, 0);
+  profile::Sample t0 = prof ? profile::sample_now() : profile::Sample{};
   if (__builtin_expect(cancelable, 0)) {
     pthread_cancel::CancelPointGuard cancel_guard(&c.th->cancel_flags);
     // XNU's __pthread_testcancel(1) calls unix_syscall_return(EINTR) directly (carry=1, x0=EINTR)
@@ -238,7 +240,7 @@ static void call(ucontext_t* uc) {
   } else {
     r = bsd(c, n, a);
   }
-  if (__builtin_expect(t0 != 0, 0) && profile::record_bsd(n, profile::now_ns() - t0))
+  if (__builtin_expect(prof, 0) && profile::record_bsd(n, t0, profile::sample_now()))
     profile::dump_syscall_profile(getpid(), g_exe_path);
   ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
        bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],

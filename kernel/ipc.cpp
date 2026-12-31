@@ -4919,9 +4919,10 @@ static __attribute__((noinline)) uint64_t serve_kobject_message(trap::Ctx& c, co
   uint8_t reply[4096 + 512];  // an io_connect_method reply carries up to 4096 bytes inband
   uint32_t rsize = 0;
   uint64_t reply_notifier = 0;
-  uint64_t t0 = __builtin_expect(profile::g_syscall_profile, 0) ? profile::now_ns() : 0;
+  const bool prof = __builtin_expect(profile::g_syscall_profile, 0);
+  profile::Sample t0 = prof ? profile::sample_now() : profile::Sample{};
   mig::serve(c, kind, rq, reply, sizeof reply, &rsize, &reply_notifier);
-  if (__builtin_expect(t0 != 0, 0)) profile::record_mig(a.id, profile::now_ns() - t0);
+  if (__builtin_expect(prof, 0)) profile::record_mig(a.id, t0, profile::sample_now());
   ILOG(kTrap, "  kobject %d id %u -> reply %u", static_cast<int>(kind), a.id, rsize);
   DeallocList deallocs;
   if (reply_id && rsize) {

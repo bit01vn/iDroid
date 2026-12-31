@@ -25,6 +25,7 @@
 #include "mig.h"
 #include "pthread_cancel.h"
 #include "readahead.h"
+#include "syscall_profile.h"
 #include "torch.h"
 #include "wifi.h"
 
@@ -162,6 +163,7 @@ pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
   trap::codesign_after_fork(child == 0);
   if (child == 0) {
     shm::reset_after_fork();
+    idroid::profile::reset_after_fork();
     bluetooth::audio::reset_after_fork();
     trap::reset_fd_slots_after_fork();
     path::fork_child();
