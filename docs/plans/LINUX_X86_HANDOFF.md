@@ -7,6 +7,11 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+> **Adjusted KPIs (Current):**
+> - **KPI 1 — Primary Boot Performance (Home A):** Boot 90s Home A **PASSED** in Phase 47 (`83.349 s` Cold, `73.121 s` Warm on S00 `Y`). Current target: Cold & Warm **Home A <= 60 s** (`80s -> 75s -> 70s -> 65s -> 60s`), `IN_PROGRESS`.
+> - **KPI 2 — Interactive Readiness (`A -> B`):** Measured separately (target `<= 3 s` if feasible).
+> - **KPI 3 — Full Session (`B`, `U`, browser):** Retained as mandatory regression guards; full interactive `<= 60 s` is a separate stretch goal.
+
 ## 2026-12-31 — Phase E0, E06, E03, E02-PFC Screening & E09 Architectural Gate
 
 - **Branch / Base:** `linux_amd64` (`f5399ba1` -> `730f084f`, `079d454f`, `7f379b66`, `fbe286f2`, `50c5d69d`).

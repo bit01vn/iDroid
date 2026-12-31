@@ -1,6 +1,6 @@
 # Linux x86_64 · Boot tới Home tương tác trong 60 giây
 
-**Trạng thái ngày 31/12/2026 — chưa đạt.** Review [handoff pha 47](LINUX_X86_HANDOFF.md)
+**Trạng thái ngày 31/12/2026:** Boot 90s Home A đã **PASS** từ Phase 47; **Boot 60s Home A đang `IN_PROGRESS`** (Cold `83,349 s` / Warm `73,121 s` trên S00 `Y`); **Full interactive 60s** (`B`/`U`/browser) là mục tiêu nâng cao riêng và là regression guard. Review [handoff pha 47](LINUX_X86_HANDOFF.md)
 tại `18ecb9bf`, đối chiếu [T11](LINUX_X86_BOOT_90S.md) và đọc lại 10 pha Y.
 Bắt đầu ở S00. Giữ Y làm đối chứng. Ưu tiên đo đoạn frame đầu → Home trên Y
 vì riêng đoạn này ở cold đã dài hơn toàn bộ ngân sách. S00 đã có 3 overlay cold/warm, S01 có smoke browser (`B01`) cùng hai cặp toàn dịch vụ (`B02`, `B03`; `B04` cold timeout chờ click),

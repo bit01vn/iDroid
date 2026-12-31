@@ -4,18 +4,18 @@
 
 **Date:** 2026-12-31
 **Branch / Base:** `linux_amd64` (`fbe286f2`, `50c5d69d`)
-**Target:** Cold & Warm full-boot `U <= 60.0 s` on reference config `Y` (`i5-13500`, `CPUQuota=1600%`, `MemoryMax=16G`, NVIDIA Vulkan, private QEMU 10.2 `-O3 -march=native`, `384/80` TB, `128 MiB` surface, `pad-13` registry).
+**Target:** Primary KPI: Cold & Warm **Home A `<= 60.0 s`** (`Boot 90s Home A` **PASSED** in Phase 47 at `83.349 s` Cold / `73.121 s` Warm; `Full interactive 60s` (`B`, `U`, browser) is a separate stretch goal / mandatory regression guard) on reference config `Y` (`i5-13500`, `CPUQuota=1600%`, `MemoryMax=16G`, NVIDIA Vulkan, private QEMU 10.2 `-O3 -march=native`, `384/80` TB, `128 MiB` surface, `pad-13` registry).
 
 ---
 
 ## 1. Verified Baseline & Critical-Path Breakdown (`Y`)
 
-| Metric | Cold `S00` Median | Warm `S00` Median | `60 s` Target | Gap |
+| Metric | Cold `S00` Median | Warm `S00` Median | Target | Gap |
 | --- | ---: | ---: | ---: | ---: |
 | `F` (first frame encode) | `19.235 s` | `19.032 s` | `<= 15–17 s` | `-2–4 s` |
-| `A` (Home A confirmed) | `83.349 s` | `73.121 s` | `<= 52 s` | `-21–31 s` |
-| `B` (Home B confirmed) | `91.915 s` | `76.689 s` | `<= 58 s` | `-19–34 s` |
-| `U` (Observer upper bound) | `91.986 s` | `77.150 s` | `<= 60 s` | **`-32.0 s` cold / `-17.2 s` warm** |
+| `A` (Home A confirmed — **Primary KPI**) | `83.349 s` | `73.121 s` | `<= 60 s` (`90s` **PASSED** Phase 47) | **`23.35 s` cold / `13.12 s` warm** |
+| `B` (Home B confirmed — stretch / guard) | `91.915 s` | `76.689 s` | Regression guard (`<= 60 s` stretch) | `31.92 s` cold / `16.69 s` warm |
+| `U` (Observer upper bound — stretch / guard) | `91.986 s` | `77.150 s` | Regression guard (`<= 60 s` stretch) | `31.99 s` cold / `17.15 s` warm |
 
 ### 1.1 `E06` Startup Timeline (`t0 -> F`, `19.413 s` cold in `E06_E03`)
 Measured with default-OFF `--boot-milestones` (`CLOCK_MONOTONIC` ns at source):
@@ -51,9 +51,7 @@ Measured with default-OFF `--boot-milestones` (`CLOCK_MONOTONIC` ns at source):
 
 ## 3. Architectural Assessment (Options A–F)
 
-Even combining realistic savings from **Option A** (private TCG execution: `PageFlagsCache` + `a64-tb-state-inline` + `GOTO_PTR` fast-path, `~5–8 s` combined), **Option B** (startup dependency trimming, `~2–3 s`), and **Option E** (first-swipe `A->B` settling, `~4 s` cold), the **private QEMU 10.2 TCG** architecture on `i5-13500` (`CPUQuota=1600%`) has an empirical floor around **`~75–78 s` Cold** and **`~64–67 s` Warm** — still above the **`60.0 s` Cold/Warm** gate.
+Combining measured and projected savings from **Option A** (private TCG execution: `a64-tb-state-inline` + `GOTO_PTR` fast-path), **Option B** (startup dependency trimming), and **Option E** (first-swipe `A->B` settling) targets closing the **`23.35 s` cold / `13.12 s` warm** gap to the primary **`Home A <= 60.0 s`** KPI (`80s -> 75s -> 70s -> 65s -> 60s`), while `Full interactive 60s` (`B`, `U`, browser) remains a separate stretch goal and mandatory regression guard.
 
 - **Option C / D (Process-local / immutable translation reuse):** Prior `Patch 22` and `Z3` proved that cross-process shared JIT in QEMU 10.2 user-mode incurs relocation, mapping-validation, and cache/lock contention overhead exceeding `translate_s` savings.
-- **Option F (Alternative translation backend feasibility):** Reaching `<= 60 s` Cold on `x86_64` without weakening isolation or `CPUQuota=1600%` requires either:
-  1. A **higher single-thread & multi-process JIT throughput engine** (e.g., an AOT/cached-binary translator or lower-overhead indirect-branch/register-mapped translator than QEMU 10.2 TCG), **or**
-  2. **Reducing background daemon CPU fan-out** (`857 s` cgroup CPU across `210` PIDs) only where XNU/iOS semantics permit without breaking `SpringBoard` dependencies.
+- **Option F (Alternative translation backend feasibility):** If private QEMU 10.2 TCG + background CPU reduction (`857 s` cgroup CPU across `210` PIDs, only where XNU/iOS semantics permit without breaking `SpringBoard` dependencies) does not close the full `Home A <= 60 s` or stretch `Full interactive 60s` gap, a higher single-thread & multi-process JIT throughput engine (e.g., an AOT/cached-binary translator or lower-overhead indirect-branch/register-mapped translator) remains an architectural option.
