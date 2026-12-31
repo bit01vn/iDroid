@@ -12,6 +12,18 @@ giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 > - **KPI 2 — Interactive Readiness (`A -> B`):** Measured separately (target `<= 3 s` if feasible).
 > - **KPI 3 — Full Session (`B`, `U`, browser):** Retained as mandatory regression guards; full interactive `<= 60 s` is a separate stretch goal.
 
+## 2027-01-01 — E_BG_01 & E_WIDGETS_01 Scheduling Screenings (`REJECTED`)
+
+- **Branch / Base:** `linux_amd64` (`aad52d8d`).
+- **E_BG_01 (`IDROID_E_CORES` adding `dasd,geod,mobileassetd,eligibilityd` to E-cores `12-19`, `/tmp/ebg-npbt7uw3`) vs `Y08` — REJECTED:**
+  - `Y08`: Cold `F=19.906 / A=87.006 / B=95.353 / U=96.293 s` (`A->B=8.347 s`, `cpu=1552.78 s`, `thr=115.97 s`, `mem=15.27 GiB`, `shed=102`, `asd=11`); Warm `F=18.725 / A=73.829 / B=77.576 / U=77.582 s` (`A->B=3.748 s`, `cpu=1097.60 s`, `thr=57.18 s`, `mem=15.10 GiB`, `shed=35`, `asd=10`).
+  - `E_BG_01`: Cold `F=19.418 / A=89.204 / B=96.146 / U=96.876 s` (**`+2.198 s` / `+2.53%` Cold `A` regression**, `A->B=6.942 s`, `cpu=1607.23 s`, `thr=122.93 s`, `mem=15.48 GiB`, `shed=104`, `asd=12`); Warm `F=18.658 / A=74.176 / B=80.757 / U=81.563 s` (**`+0.347 s` / `+0.47%` Warm `A` regression**, `A->B=6.581 s`, `cpu=1106.84 s`, `thr=57.47 s`, `mem=15.09 GiB`, `shed=35`, `asd=2`).
+  - **Cause:** E-cores (`12-19`) already host 31 daemons including `SpringBoard` IPC dependencies (`trustd`, `locationd`, `identityservicesd`); adding 4 more active daemons increased E-core contention without reducing total cgroup CPU.
+- **E_WIDGETS_01 (`--e-cores-widgets`, moving `.appex` widget extensions to E-cores `12-19` with `Y` QEMU `fc15fabd...`, `--boots 2`, profile OFF, `--soak-after-b`, `/tmp/ewidgets-eaddwnge`) vs `Y07` — REJECTED:**
+  - `Y07`: Cold `F=20.595 / A=85.604 / B=95.173 / U=95.531 s` (`A->B=9.569 s`, `cpu=1554.44 s`, `thr=108.63 s`, `mem=15.72 GiB`, `shed=94`, `asd=11`); Warm `F=18.442 / A=73.166 / B=76.113 / U=76.929 s` (`A->B=2.947 s`, `cpu=1088.21 s`, `thr=59.28 s`, `mem=15.10 GiB`, `shed=34`, `asd=10`).
+  - `E_WIDGETS_01`: Cold `F=20.158 / A=94.113 / B=97.336 / U=97.898 s` (**`+8.509 s` / `+9.94%` Cold `A` regression**, `A->B=3.223 s`, `cpu=1497.21 s`, `thr=90.01 s`, `mem=15.35 GiB`, `shed=96`, `asd=12`); Warm `F=18.694 / A=73.445 / B=77.907 / U=78.118 s` (**`+0.279 s` / `+0.38%` Warm `A` regression**, `A->B=4.462 s`, `cpu=1096.00 s`, `thr=57.46 s`, `mem=15.05 GiB`, `shed=34`, `asd=7`).
+  - **Cause:** Even though cgroup CPU (`-57.2 s`) and throttling (`-18.6 s`) dropped, `SpringBoard` waits on widget `.appex` extensions before Home A completes; pinning them to E-cores starved critical-path widget rendering. Reverted `--e-cores-widgets` wrapper edits from `scripts/idroid-x86` and `scripts/validate_async_ui.py`.
+
 ## 2027-01-01 — E02-JIT Screening (`REJECTED`) & KPI 1 (`Home A <= 60 s`)
 
 - **Branch / Base:** `linux_amd64` (`39d623cc`).
