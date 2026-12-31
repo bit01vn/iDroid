@@ -2,6 +2,8 @@
 
 #include "proc.h"
 #include "widget_shedding_policy.h"
+#include "platform/domain/policies/exec_priority_policy.hpp"
+#include "platform/domain/policies/jetsam_capacity_policy.hpp"
 
 #include "battery.h"
 #include "bluetooth.h"
@@ -625,10 +627,11 @@ void exec_affinity(const char* path) {
   const auto& topo = cpu_topo::info();
   if (!topo.heterogeneous) return;
   const bool p_matched = g_p_core_programs && program_matches(path, g_p_core_programs);
-  const bool demote_chronod =
-      g_e_core_programs && !p_matched && !spawned_as_app() && path && strstr(path, "/chronod");
+  const std::string_view exec_path = path ? std::string_view(path) : std::string_view{};
   const bool e_matched =
-      (g_e_core_programs && program_matches(path, g_e_core_programs)) || demote_chronod;
+      g_e_core_programs && program_matches(path, g_e_core_programs) &&
+      !idroid::platform::domain::policies::ExecPriorityPolicy::should_override_efficiency_cluster(
+          exec_path, p_matched, spawned_as_app());
   const auto cluster = launch_boost::select_exec_cluster(
       path, spawned_as_app(), p_matched, e_matched, g_p_core_apps, g_e_core_widgets);
   const cpu_set_t* selected =
@@ -636,8 +639,13 @@ void exec_affinity(const char* path) {
       : cluster == launch_boost::ExecCluster::kEfficiency ? &topo.e_mask
       : nullptr;
   if (threads::g_qos_nice &&
-      (cluster == launch_boost::ExecCluster::kEfficiency || demote_chronod ||
-       (!p_matched && !spawned_as_app() && path && strstr(path, ".appex/")))) {
+      idroid::platform::domain::policies::ExecPriorityPolicy::should_apply_background_nice(
+          exec_path,
+          cluster == launch_boost::ExecCluster::kEfficiency,
+          p_matched,
+          spawned_as_app(),
+          is_protected_daemon(path),
+          idroid::kernel::WidgetSheddingPolicy::is_boot_protected_ui_extension_path(exec_path))) {
     const int saved_err = errno;
     (void)setpriority(PRIO_PROCESS, 0, 15);
     errno = saved_err;
@@ -2833,6 +2841,8 @@ void shed_under_pressure() {
     total_kb = static_cast<long>(window.total_bytes / 1024);
     avail_kb = static_cast<long>(window.available_bytes / 1024);
   }
+  const long host_window_total_kb = total_kb;
+  const long host_window_avail_kb = avail_kb;
   const uint64_t guest_phys_bytes = identity::physical_memory_bytes();
   if (total_kb > 0 && avail_kb >= 0 &&
       guest_phys_bytes > 0 && guest_phys_bytes < static_cast<uint64_t>(total_kb) * 1024ull) {
@@ -2867,7 +2877,10 @@ void shed_under_pressure() {
   // swap so MemAvailable stays near 18-25% even while dozens of idle widget/poster .appex
   // extensions, stale suspended apps, and idle daemons accumulate gigabytes of VmSwap and
   // push core processes (gpu-host, backboardd, SpringBoard) into swap.
-  ShedLevels levels = shed_levels(total_kb);
+  const auto policy_window =
+      idroid::platform::domain::policies::JetsamCapacityPolicy::select_host_policy_window(
+          host_window_total_kb, host_window_avail_kb, total_kb, avail_kb);
+  ShedLevels levels = shed_levels(policy_window.total_kb);
   const long low_pct = levels.interactive_pct;  // 12%, for a Mac too
   // A Mac shows its interactive extensions in place: System Settings' panes (the open one's
   // loss reads "Extension process exited") and the desktop's wallpaper providers. macOS has no
@@ -2883,7 +2896,9 @@ void shed_under_pressure() {
       if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1) continue;
       ++live_procs;
       if (allow_early_appex && pct >= levels.ondemand_pct && pct < 35 &&
-          is_early_shed_appex(p.path)) {
+          is_early_shed_appex(p.path) &&
+          !idroid::kernel::WidgetSheddingPolicy::should_defer_victim_during_boot(
+              p.path, uptime_ns, pct, levels.critical_pct)) {
         ++early_appex;
       }
     }
@@ -2899,12 +2914,15 @@ void shed_under_pressure() {
       (swap_used_kb * 100 / swap_basis_kb) >= 15;
   SwapPressurePolicy sp =
       (past_boot_grace || early_cgroup_swap_pressure)
-          ? swap_pressure_policy(total_kb, avail_kb, swap_total_kb, swap_free_kb, hidden_for,
-                                 is_mac, live_procs, swap_basis_kb, window.limited)
+          ? swap_pressure_policy(policy_window.total_kb, policy_window.available_kb, swap_total_kb,
+                                 swap_free_kb, hidden_for, is_mac, live_procs, swap_basis_kb,
+                                 window.limited)
           : SwapPressurePolicy{};
-  const IdleExitPolicy iep = idle_exit_policy(uptime_ns, hidden_for, live_procs, is_mac, total_kb);
+  const IdleExitPolicy iep =
+      idle_exit_policy(uptime_ns, hidden_for, live_procs, is_mac, policy_window.total_kb);
   const int orig_budget =
-      shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex, swap_basis_kb);
+      shed_budget(policy_window.total_kb, policy_window.available_kb, swap_total_kb, swap_free_kb,
+                  early_appex, swap_basis_kb);
   if (log_on(Log::kTimeline)) {
     static std::atomic<unsigned> pressure_samples{0};
     if (pressure_samples.fetch_add(1, std::memory_order_relaxed) < 300) {
@@ -2979,6 +2997,11 @@ void shed_under_pressure() {
         continue;
       }
       int tier = shed_tier(p.path, pct, levels, p.dirty.busy(now));
+      if (tier >= 0 &&
+          idroid::kernel::WidgetSheddingPolicy::should_defer_victim_during_boot(
+              p.path, uptime_ns, pct, levels.critical_pct)) {
+        tier = -1;
+      }
       bool from_swap_policy = false;
       if (tier < 0 && sp.shed_idle_daemons &&
           is_early_shed_idle_daemon(p.path, p.dirty, now, p.memstat)) {

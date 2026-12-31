@@ -52,3 +52,7 @@ add_platform_host_test(platform_seam_container_test
   integration/composition/platform_seam_container_test.cpp)
 add_platform_host_test(widget_shedding_policy_test
   widget_shedding_policy_test.cpp)
+add_platform_host_test(jetsam_capacity_policy_test
+  jetsam_capacity_policy_test.cpp)
+add_platform_host_test(exec_priority_policy_test
+  exec_priority_policy_test.cpp)
