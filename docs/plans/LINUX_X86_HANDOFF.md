@@ -7,6 +7,24 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## 2026-12-31 — Phase E0, E06, E03, E02-PFC Screening & E09 Architectural Gate
+
+- **Branch / Base:** `linux_amd64` (`f5399ba1` -> `730f084f`, `079d454f`, `7f379b66`, `fbe286f2`, `50c5d69d`).
+- **E0 Measurement Integrity (Committed):**
+  - `730f084f` (`scripts/collect_cgroup_process_cpu.py`, `scripts/test_collect_cgroup_process_cpu.py` — **14/14 PASS**): Empty/single samples return `None` (`unknown`), `0->0` returns `0.0`, consecutive sample-pair checks detect mid-window resets (`100->200->10->150`) and intermediate `None`s, plus `coverage` (`covered_ns`, `window_ns`, `coverage_ratio`, `skipped_intervals`, `invalid_intervals`).
+  - `079d454f` (`tests/host/linux_x86/test_qemu_hybrid_shared_jit.py`, `translated_hybrid_jit_test.c` — **5/5 PASS**): Default binary points to `build/host-kernel-tools/qemu-z3-fixed/qemu-aarch64` (no fallback to stale `qemu-z3-hybrid`), `test_fork_loop_stress` uses `memfd_create` file-backed mapping and asserts `shared_translated > 0`.
+  - `7f379b66` (`docs/plans/LINUX_X86_{BOOT_60S_PROFILE_RESULTS,SHARED_TRANSLATION_ARCHITECTURE,HANDOFF}.md`): Synced `E01`, `Z3`, `F02` status.
+- **E06 Startup Timeline (`E06_E03`, `/tmp/e06e03-2keng62b/E06_E03`, `fbe286f2`, default-OFF `--boot-milestones`):**
+  - Cold `F/A/B/U = 19.413 / 84.770 / 93.484 / 93.721 s`.
+  - Source `CLOCK_MONOTONIC` milestones relative to `start_ns`: `full_run_start -0.096 s`, `root_setup_start -0.031 s`, `session_start_cmd 0.061 s`, `exec_launchd 0.700 s`, `fsck_start 1.045 s`, `fsck_end 1.254 s`, `spawn_SpringBoard 7.129 s`, `spawn_backboardd 7.362 s`, `first_connected_s 11.792 s`, `frame_1_encode 19.413 s`. (`qemu_init`, `gpu_host_init`, `vulkan_init`, `first_gpu_client`, `first_surface`, `first_scanout` remain `UNKNOWN` without `gpu-host`/QEMU hooks.)
+- **E03 `SpringBoard` Residual Classification (`E06_E03`, `50c5d69d`):**
+  - `majflt = 1`, `minflt ≈ 45k`, `voluntary_ctxt_switches ≈ 63.8k` (`futex_do_wait` across thousands of short IPC/`ulock_wait2` waits rather than a single stall or swap/fault thrash).
+- **E02-PFC Screening (`Y05` vs `E02_PFC_01`, `/tmp/e02pfc-eu0f2eva`, profile OFF, `qemu-e02-pfc` SHA256 `b3d08c95...`, `pageflags-cache stress: PASS`) — REJECTED:**
+  - `Y05` (`qemu-native-o3-build` `fc15fabd...`): Cold `F/A/B/U = 19.777 / 83.903 / 92.995 / 93.135 s`, Warm `18.793 / 72.911 / 76.305 / 76.893 s`.
+  - `E02_PFC_01` (`-DIDROID_PAGEFLAGS_CACHE`): Cold `18.860 / 83.606 / 91.674 / 92.021 s` (`-1.114 s` / `-1.20%` Cold `U`), Warm `19.564 / 72.993 / 77.233 / 77.257 s` (`+0.364 s` / `+0.47%` Warm `U`). Fails `>= 3%` screening gate.
+- **E09 Architectural Gate (`docs/plans/LINUX_X86_PHASE_E_ARCHITECTURE.md`):**
+  - Private QEMU 10.2 TCG on `i5-13500` (`CPUQuota=1600%`) has an empirical floor above `60 s` Cold (`~75–78 s` even with optimistic combined TCG/startup/swipe savings). Achieving `<= 60 s` Cold/Warm requires either a higher-throughput translation backend (Option F) or reducing `210`-PID background CPU fan-out (`857 s` cgroup CPU) where XNU semantics allow.
+
 ## 2026-12-31 — Phase A P0/P1 fixes & Z3 Hybrid Shared JIT RCA (Z3 REJECTED for throughput, kept default-OFF)
 
 - **Branch / Base:** `linux_amd64` (`12123228` -> `ab4d9189`, `d1c05115`, `a055f805`).
