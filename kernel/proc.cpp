@@ -17,6 +17,7 @@
 #include "hostlink.h"
 #include "identity.h"
 #include "device_memory.h"
+#include "boot_milestones.h"
 #include "cgroup_memory.h"
 #include "launch_boost.h"
 #include "panel_clients.h"
@@ -1917,6 +1918,7 @@ static void clear_assumed_identity();
 
   ILOG(kLoad, "exec %s: dyld %#llx sp %#llx", resolved, (unsigned long long)dyld.entry,
        (unsigned long long)sp);
+  idroid::milestones::on_exec(resolved, self_pid());
   threads::GuestRegs r{};
   r.pc = dyld.entry;
   r.sp = sp;
@@ -1985,6 +1987,7 @@ void on_exit(int status) {
   int none = 0;
   if (!g_ending.compare_exchange_strong(none, gettid(), std::memory_order_acq_rel)) stay_if_ending();
   if (g) {
+    idroid::milestones::on_exit(self().path);
     if (self().pid == 1 || log_on(Log::kLoad))
       logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
     if (Table::TweakDaemon* daemon =

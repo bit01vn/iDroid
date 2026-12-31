@@ -24,6 +24,7 @@
 #include <new>
 #include <string_view>
 
+#include "boot_milestones.h"
 #include "fileport.h"
 #include "gpu_link.h"
 #include "gpu_shm_rpc.h"
@@ -883,7 +884,11 @@ void note_call(uint32_t selector, int32_t result, uint64_t now_us, uint64_t us) 
     ++s.calls;
     s.calls_us += us;
     if (result != 0) ++s.failed;
-    if (selector == 0x105) ++s.submits, s.submits_us += us;  // object creates and destroys
+    if (selector == 0x105) {
+      static std::atomic<bool> first_submit_emitted{false};
+      idroid::milestones::emit_once("first_gpu_submit", first_submit_emitted);
+      ++s.submits, s.submits_us += us;  // object creates and destroys
+    }
     if (s.calls == 1 || us > s.longest_us) {
       s.longest_us = us;
       s.longest_selector = selector;

@@ -396,7 +396,7 @@ def filtered_session_environment(environment):
             if not key.startswith(('IDROID_', 'QEMU_'))}
 
 
-def session_environment(environment, state, enabled, exec_page_cache=False, hybrid_shared_jit=False, syscall_profile=False):
+def session_environment(environment, state, enabled, exec_page_cache=False, hybrid_shared_jit=False, syscall_profile=False, boot_milestones=False):
     """Keep diagnostics, exec page cache, and hybrid shared JIT opt-in and scope QEMU output to this phase."""
     result = dict(environment)
     result.pop(TCG_DIAGNOSTICS_ENV, None)
@@ -404,6 +404,7 @@ def session_environment(environment, state, enabled, exec_page_cache=False, hybr
     result.pop(HYBRID_SHARED_JIT_ENV, None)
     result.pop(ACTIVATION_LOG_ENV, None)
     result.pop('IDROID_IKERNEL_SYSCALL_PROFILE', None)
+    result.pop('IDROID_BOOT_MILESTONES', None)
     if enabled:
         result[TCG_DIAGNOSTICS_ENV] = str(Path(state) / 'tcg-diagnostics')
     if exec_page_cache:
@@ -417,6 +418,8 @@ def session_environment(environment, state, enabled, exec_page_cache=False, hybr
         result.setdefault(ACTIVATION_LOG_ENV, str(Path(state) / 'qemu-activation.log'))
     if syscall_profile:
         result['IDROID_IKERNEL_SYSCALL_PROFILE'] = '1'
+    if boot_milestones:
+        result['IDROID_BOOT_MILESTONES'] = '1'
     return result
 
 
@@ -761,7 +764,8 @@ def observe_boot(args, env, state, name, phase_setup_start_ns=None):
         env, state, result['tcg_diagnostics_enabled'],
         exec_page_cache=exec_page_cache_requested,
         hybrid_shared_jit=hybrid_shared_jit_requested,
-        syscall_profile=bool(getattr(args, 'syscall_profile', False)))
+        syscall_profile=bool(getattr(args, 'syscall_profile', False)),
+        boot_milestones=bool(getattr(args, 'boot_milestones', False)))
     if getattr(args, 'browser_observe', False):
         session_env.update(
             IDROID_SESSION_BOOT60_OBSERVE_DIR=str(artifact),
@@ -1064,6 +1068,8 @@ def main():
                         help='opt-in IDROID_QEMU_HYBRID_SHARED_JIT directory with activation log verification')
     parser.add_argument('--syscall-profile', action='store_true',
                         help='opt-in IDROID_IKERNEL_SYSCALL_PROFILE=1 for bounded ikernel syscall/IPC summary')
+    parser.add_argument('--boot-milestones', action='store_true',
+                        help='opt-in IDROID_BOOT_MILESTONES=1 for bounded monotonic startup milestone timestamps')
     parser.add_argument('--gpu-host-any-core', action='store_true',
                         help='disable linux_session default P-core-only affinity for gpu-host')
     parser.add_argument('--ikernel-diag-args', default=None,

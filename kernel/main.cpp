@@ -19,6 +19,7 @@
 #include "amfi.h"
 #include "avc.h"
 #include "battery.h"
+#include "boot_milestones.h"
 #include "bluetooth.h"
 #include "bluetooth_audio.h"
 #include "cellular.h"
@@ -113,6 +114,8 @@ void host_rejects_syscall(int, siginfo_t* si, void*) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  idroid::milestones::init_from_env();
+  idroid::milestones::emit("ikernel_entry");
   {
     struct sigaction sa{};
     sa.sa_sigaction = host_rejects_syscall;
