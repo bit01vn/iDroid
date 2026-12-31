@@ -7,6 +7,15 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 S00 completed · three cold/warm overlays
+
+- Local runs: `/tmp/b60.s00.ozJrHM/Y01`, `/tmp/b60.s00.RXJXlM/Y02`, `/tmp/b60.s00.0i33F4/Y03`; private Y 384/80, surface 128, 16 GiB and quota 16 CPUs. Separate validator invocation and fresh overlay per run; warm reuses only its own overlay.
+- Cold F/A/B/U medians: 19.235 / 83.349 / 91.915 / 91.986 s; max U 100.973 s. Warm medians: 19.032 / 73.121 / 76.689 / 77.150 s; max U 77.415 s. Historical F/A/U drift stays under 5% in both phases. Cold interaction remains variable, with Y02 A→B 14.002 s.
+- All six phases structurally valid, B-confirmed, 30 s soak, start/stop/collector exits zero, observer poll errors zero. Memory max/oom/oom_kill deltas zero throughout; Y01 cold sock_throttled delta 18 is recorded, not hidden. Whole-session cold shed/asd counts 99/11, 93/9, 89/11; warm 34/10, 34/10, 34/9.
+- All three registry proofs preserve source hashes/pad-12 and produce pad-13 overlay. Binary hashes match recorded Y. Manifest/summary/health live in `build/boot60/s00-{manifest,summary,health}.json`. Y01 predates new host boundary fields; attribution is unknown. Y02/Y03 show zero active-session error-bearing collector samples, with failures confined to prestart/stopping.
+- Y03 cold had a brief browser visual inspection after B; no input was sent and the tab was closed. This confirms rendering only. Later invocations added measurement-only host boundary fields, with service flags unchanged.
+- S00 timing baseline is usable. S01 full-services run F01 is underway. Full-session/browser acceptance and S02 live profiles remain pending.
+
 ## Boot60 S02 analysis tooling checkpoint
 
 - Added `summarize_boot60_baseline.py` for three distinct recorded cold/warm overlays, complete timing groups, historical median drift and recorded registry evidence. Missing or invalid phases are retained and prevent valid group statistics.

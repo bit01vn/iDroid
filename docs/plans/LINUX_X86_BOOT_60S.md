@@ -143,6 +143,11 @@ Không cộng CPU của các tiến trình song song hay `throttled_usec` vào w
 
 ### S00 · Khóa môi trường và dựng lại đối chứng
 
+Đã chạy 3 overlay cold/warm ngày 31/12/2026. Median cold F/A/U là
+19,235/83,349/91,986 s, warm 19,032/73,121/77,150 s. Cả hai pha lệch
+dưới 5% so với Y lịch sử. Xem checkpoint S00 trong handoff để biết giới hạn
+và artifact. S01 và S02 vẫn đang triển khai.
+
 - [ ] Lưu revision, diff, hash binary, bundle, helper, encoder, fwprep,
   driver, topology, giới hạn cgroup thực, profile thiết bị, kích thước ảnh,
   cấu hình observer và ID riêng từng lượt trong `build/boot60/`. Đối chiếu
