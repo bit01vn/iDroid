@@ -42,6 +42,7 @@ Kế hoạch tiếp theo cho GPT‑6 Luna — [Boot đến Home trong ≤90 giâ
       - `B_confirmed`: X median `102.625 s` (`0/5`) vs **Y median `78.561 s`** (`min 76.167 s`, `max 84.488 s`, **`5/5 ≤ 90 s` — PASS, `-24.064 s`**; `B_upper` `5/5`, max `85.469 s`).
       - `memory_events_delta.max`: X `0–3` vs **Y `0–0`** (`oom = 0`, `oom_kill = 0`).
     - **Health (20/20 phases):** `valid = 20/20`, `soak_completed = 20/20`, `poll_errors = 0`, `crash/segfault/fatal/panic = 0`, `watchdog` `0–2` (≤ X `1–2`).
+    - **Live 1-boot visual check (`/tmp/b90.live-demo.20261231/run`, `Y` profile-OFF):** Cold `frame_encode = 20.130 s`, `A_confirmed = 87.722 s` (`≤ 90 s`), `B_confirmed = 97.030 s`, `memory_events_delta = {max: 0, oom: 0, oom_kill: 0}`, `poll_errors = 0`, `watchdog = 0`; all guest processes, scopes, and ports (`19601–19603`) verified stopped cleanly.
 - **Next:**
   - **T11 PASSES** for **Cold A (5/5)**, **Warm A (5/5)**, **Warm B (5/5)**, and all memory/stability invariants; **Cold B (`94.720 s` median)** is the only remaining criterion `+4.720 s` over 90 s (plus manual UI smoke check on Y). Next: return to T04 on Y baseline targeting Cold `A -> B` (`8.3–9.6 s`, 2nd swipe retry) or Cold `frame -> A` to bring Cold B `5/5 ≤ 90 s`, and wire validated `384/80` TB sizing cleanly via SOLID config policy once Cold B passes.
 
