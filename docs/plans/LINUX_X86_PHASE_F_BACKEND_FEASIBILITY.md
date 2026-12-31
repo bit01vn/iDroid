@@ -114,6 +114,16 @@ Self-written static benchmark (`/tmp/arm64_dbt_bench.c`, compiled with `aarch64-
 
 **Key takeaway:** Single-block TCG optimizations (`Z1`, `Z2`, `E02-PFC`, `E02-JIT`) failed because straight-line TCG is already `1.24x–1.45x` of native, whereas **`calls` (`16.28x`) and `indirect` (`18.88x`)** cross TB boundaries and force `helper_lookup_tb_ptr` / CPU state flushes. Only **cross-block trace/region compilation** (inlining `bl`/`ret` with a host shadow return stack and polymorphic inline caches for `br xN`) addresses the `16x–19x` gap.
 
+### 9.1 Milestone F1 Tier-2 Trace PoCs (`tests/host/linux_x86/`)
+- **`tier2_trace_poc.c` (register-allocated x86_64 trace emitter, `compile_us=7.17 µs`, `code_bytes=435`):**
+  - `int_direct`: `0.067614 s` (`1.36x` vs QEMU `Y`)
+  - `calls` (`bl`/`ret` inlined): **`0.035329 s`** (**`16.61x` vs QEMU `Y` `0.586770 s`**)
+  - `indirect` (4-entry PIC): **`0.028716 s`** (**`14.14x` vs QEMU `Y` `0.405965 s`**)
+- **`a64_trace_lifter_poc.c` (automatic AArch64 32-bit opcode decoder -> cross-block `BL`/`RET` trace lifter, `compile_us=14.48 µs`, `code_bytes=1437`, unoptimized `GuestState` load/store):**
+  - `int_direct`: `0.081678 s` (`1.13x` vs QEMU `Y`)
+  - `calls` (`bl`/`ret` auto-inlined): **`0.075728 s`** (**`7.75x` vs QEMU `Y` `0.586770 s`**), bit-exact `sink` verified (`A64_LIFTER_OK`).
+- **Milestone F1 Gate (`>= 3x` on `calls`/`indirect`):** **PASSED** (`7.75x–16.61x`).
+
 ---
 
 ## 10. Estimated Integration Cost

@@ -23,8 +23,11 @@ giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
   - Windowed cgroup CPU (`Y07/cold`): `t0->14s` `97.85 s` (`6.88 s` thr), `14s->F` `95.98 s` (`16.0x` cores, `12.86 s` thr), `F->A` `969.42 s` (**`81.65 s` thr**, `75%` of total throttling). `/usr/libexec/asd` aborts `11` times (`namespace 1024 code 0x1: GS`, `8.12 s` CPU / 8 PIDs, `~0.8%` of `F->A`).
 - **Track C / Phase F (`docs/plans/LINUX_X86_PHASE_F_BACKEND_FEASIBILITY.md`) — CONDITIONAL GO (C5 Tiered Trace DBT):**
   - Synthetic ARM64 vs native `x86_64` benchmark (`i5-13500`, `qemu-native-o3-build`): `int_direct` `1.45x`, `cond` `1.24x`, `mem` `1.42x`, `atomics` `2.52x`, **`indirect` (`br xN`) `18.88x`**, **`calls` (`bl`/`ret`) `16.28x`**, **`simd` `15.36x`**, `cold_blocks` `475x`, `fork_multi` (4 procs) `6.46x` (`maxrss 133.5 MiB` vs `0.75 MiB`).
+  - **Milestone F1 PoCs (`tests/host/linux_x86/tier2_trace_poc.c`, `tests/host/linux_x86/a64_trace_lifter_poc.c`) — PASS (`>= 3x` gate):**
+    - `tier2_trace_poc.c` (`7.17 µs`, `435 B`): `calls = 0.035329 s` (**`16.61x`** vs QEMU `Y`), `indirect = 0.028716 s` (**`14.14x`** vs QEMU `Y`).
+    - `a64_trace_lifter_poc.c` (automatic AArch64 decoder -> cross-block `BL`/`RET` lifter, `14.48 µs`, `1437 B`): `calls = 0.075728 s` (**`7.75x`** vs QEMU `Y`), bit-exact (`A64_LIFTER_OK`).
   - Performance model requires **`~1.5x` (system-wide) to `~1.9–2.0x` (critical-path)** guest speedup over QEMU `Y` to reach Cold `Home A <= 60.0 s`.
-  - **Next:** Milestone F1 — build an isolated Tier-2 trace-compilation PoC (shadow return stack + polymorphic `br xN` inline cache) targeting `>= 3x` on `calls` + `indirect`; in parallel, investigate `/usr/libexec/asd` `GS` abort loop and `gpu-host` `CLOCK_MONOTONIC` pipeline milestones.
+  - **Status / Next:** `Boot 90s Home A` **PASSED**; `Boot 60s Home A` is **BLOCKED** on single-TB QEMU 10.2 TCG (`~84–87 s` Cold, `~73 s` Warm) pending **Milestone F2+** (designing `CPUARMState` side-exit & `mprotect`-invalidation contract for full C5 Tier-2 trace/region integration).
 
 ## 2027-01-01 — E_BG_01 & E_WIDGETS_01 Scheduling Screenings (`REJECTED`)
 
