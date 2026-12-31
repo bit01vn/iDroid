@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #define _GNU_SOURCE
 #include <assert.h>
+#include <errno.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -31,6 +32,36 @@ static uint32_t *map_shared_range_page(uint64_t addr, int prot)
         exit(2);
     }
     (void)prot;
+    return (uint32_t *)p;
+}
+
+static uint32_t *map_file_backed_shared_range_page(uint64_t addr, const uint32_t *code, size_t nwords)
+{
+    int fd = memfd_create("hybrid-jit-test", MFD_CLOEXEC);
+    if (fd < 0) {
+        perror("memfd_create");
+        exit(2);
+    }
+    if (ftruncate(fd, 4096) != 0) {
+        perror("ftruncate");
+        close(fd);
+        exit(2);
+    }
+    size_t nbytes = nwords * sizeof(uint32_t);
+    if (write(fd, code, nbytes) != (ssize_t)nbytes) {
+        perror("write");
+        close(fd);
+        exit(2);
+    }
+    void *p = mmap((void *)addr, 4096, PROT_READ | PROT_EXEC,
+                   MAP_PRIVATE | MAP_FIXED_NOREPLACE, fd, 0);
+    int saved = errno;
+    close(fd);
+    if (p == MAP_FAILED) {
+        errno = saved;
+        perror("mmap(file-backed)");
+        exit(2);
+    }
     return (uint32_t *)p;
 }
 
@@ -143,17 +174,19 @@ static void *worker_loop(void *arg)
 static int test_fork_loop_stress(void)
 {
     const uint64_t addr = UINT64_C(0x180130000);
-    uint32_t *code = map_shared_range_page(addr, PROT_READ | PROT_EXEC);
     /* uint32_t fn(uint32_t n): sum 1..n in a loop */
     /* w1=0, loop: cbz w0, done; add w1, w1, w0; sub w0, w0, #1; b loop; done: mov w0, w1; ret */
-    code[0] = UINT32_C(0x52800001); /* mov w1, #0 */
-    code[1] = UINT32_C(0x34000080); /* cbz w0, +16 (idx 5) */
-    code[2] = UINT32_C(0x0b000021); /* add w1, w1, w0 */
-    code[3] = UINT32_C(0x51000400); /* sub w0, w0, #1 */
-    code[4] = UINT32_C(0x17fffffd); /* b -12 (idx 1) */
-    code[5] = UINT32_C(0x2a0103e0); /* mov w0, w1 */
-    code[6] = UINT32_C(0xd65f03c0); /* ret */
-    assert(mprotect(code, 4096, PROT_READ | PROT_EXEC) == 0);
+    const uint32_t insns[] = {
+        UINT32_C(0x52800001), /* mov w1, #0 */
+        UINT32_C(0x34000080), /* cbz w0, +16 (idx 5) */
+        UINT32_C(0x0b000021), /* add w1, w1, w0 */
+        UINT32_C(0x51000400), /* sub w0, w0, #1 */
+        UINT32_C(0x17fffffd), /* b -12 (idx 1) */
+        UINT32_C(0x2a0103e0), /* mov w0, w1 */
+        UINT32_C(0xd65f03c0), /* ret */
+    };
+    uint32_t *code = map_file_backed_shared_range_page(
+        addr, insns, sizeof(insns) / sizeof(insns[0]));
     g_loop_code = code;
 
     pid_t pids[4];
