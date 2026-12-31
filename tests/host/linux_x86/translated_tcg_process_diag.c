@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <stdint.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -28,13 +29,34 @@ static int exercise(unsigned count) {
   return actual != expected;
 }
 
+typedef struct {
+  unsigned count;
+  int result;
+} Work;
+
+static void *run_exercise(void *argument) {
+  Work *work = argument;
+  work->result = exercise(work->count);
+  return NULL;
+}
+
 int main(int argc, char **argv) {
   unsigned count = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 600000;
+  unsigned child_count = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 12000;
+  unsigned parallel_count = argc > 3 ? (unsigned)strtoul(argv[3], NULL, 10) : 0;
   if (count == 0 || count > 1000000) return 3;
   if (exercise(count)) return 4;
+  if (parallel_count) {
+    pthread_t threads[2];
+    Work work[2] = {{parallel_count, 0}, {parallel_count, 0}};
+    if (pthread_create(&threads[0], NULL, run_exercise, &work[0]) ||
+        pthread_create(&threads[1], NULL, run_exercise, &work[1])) return 7;
+    if (pthread_join(threads[0], NULL) || pthread_join(threads[1], NULL) ||
+        work[0].result || work[1].result) return 8;
+  }
   pid_t child = fork();
   if (child < 0) return 5;
-  if (child == 0) _exit(exercise(12000));
+  if (child == 0) _exit(exercise(child_count));
   int status = 0;
   if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status)) return 6;
   printf("parent=%d child=%d\n", (int)getpid(), (int)child);
