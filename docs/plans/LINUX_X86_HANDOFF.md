@@ -7,6 +7,19 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 Z2 valid rerun (`Z2_02` vs `Y04`), C01 210-PID accounting, and Phase B review
+
+- **D01 (`Z2_02` vs `Y04`, profile OFF, `Z2` SHA256 `f8c4c91b...`) — REJECTED:**
+  - `Z2_02` (`/tmp/b60.d01.u1r0R8/Z2_02`, `--exec-page-cache`): `effective_config.activation_evidence` confirmed `exec_page_cache=1` (`pid=26` cold, `pid=4594` warm). Cold `F/A/B/U = 19.945 / 81.677 / 90.595 / 90.890 s`, Warm `19.296 / 74.347 / 77.285 / 78.185 s`.
+  - Paired control `Y04` (`/tmp/b60.d01.uMVwFo/Y04`): Cold `U = 91.577 s`, Warm `U = 77.114 s`.
+  - Delta (`Z2_02 - Y04`): Cold `U -0.687 s` (`-0.75%`), Warm `U +1.071 s` (`+1.39%`). Fails the S07 `≥3%` cold improvement and warm non-regression gate; rejected.
+- **C01 (`Y_C01`, `/tmp/b60.c01.*/Y_C01`) 210-PID cgroup CPU breakdown in `[F, A]` (`20.737 → 82.863 s`):**
+  - Observed `857.08 CPU-seconds` across `210` PIDs: `SpringBoard 84.68 s` (`nice=0`), `chronod 50.40 s` (`nice=0`), `identityservicesd 47.18 s` (`nice=15`), `trustd 42.43 s` (`nice=0`), `audiomxd 30.18 s` (`nice=0`), `StocksWidget 24.39 s` (`nice=0`), `locationd 19.20 s` (`nice=15`), `geod 17.42 s` (`nice=0`), `launchd 16.61 s` (`nice=0`), `dasd 16.03 s` (`nice=0`), `duetexpertd 15.42 s` (`nice=15`), `runningboardd 15.41 s` (`nice=0`), `WorldClockWidget 15.05 s`, `homed 14.89 s`, `eligibilityd 13.74 s`, `PosterBoard 13.24 s`, `PerfPowerServices 12.44 s`, `CalendarWidgetExtension 12.28 s`, `backboardd 11.96 s`, `WeatherWidget 11.71 s`. Confirms 200+ independent QEMU TCG processes saturate `CPUQuota=1600%`.
+- **Phase B code review findings:**
+  - `[Medium]` `kernel/proc.cpp:630-652` (`ExecPriorityPolicy`) and `[Low]` `kernel/proc.cpp:2891-3004` (`WidgetSheddingPolicy`) apply unconditionally without gating to Linux x86_64 (altering arm64 behavior).
+  - `[Verified Clean]` `sample_host_memory_window` (`fopen "re"`), `map_tsd_run` (`MFD_CLOEXEC | MFD_ALLOW_SEALING`), `is_internal_exec_fd` (`substrate_fds::owns`), `posix_spawn` (`snapshot_open_fds`), `linux_session.py` cleanup.
+- **Test suites:** `scripts` `428 OK (4 skipped)`; `tests/host/linux_x86` `55 OK (32 skipped)`, `unit` `65 OK`, `integration` `93 OK (1 skipped)`.
+
 ## Boot60 Phase A (P0) fixes: A01 Z2 patch recovery, A02 activation, A03 host CPU, A04/A05 tests
 
 - **A01 (`tools/linux_x86/patches/qemu-10.2-user-exec-page-cache.patch`, 87 lines):** Recovered full implementation (prior commit `f785c0e6` only had SPDX header) and rebuilt `build/host-kernel-tools/qemu-z2-pagecache/qemu-aarch64` (SHA256 `f8c4c91b29ac75086dc2e92cf52a94e19f87db2e66856025bc9c6ec7510c6dd7`). Static aarch64 `fork()` + `mmap(RWX)` → `mprotect(R)` (`SIGSEGV`) → `mprotect(RX)` fixture `PASS` both default OFF and `IDROID_QEMU_EXEC_PAGE_CACHE=1` (with `IDROID_QEMU_ACTIVATION_LOG` recording `exec_page_cache=1`).
