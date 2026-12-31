@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
+import io
 import json
 import plistlib
 import socket
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -487,7 +489,8 @@ class UiRunnerTest(unittest.TestCase):
             Image.new('RGB', (8, 8), 'red').save(reference_a)
             Image.new('RGB', (8, 8), 'blue').save(reference_b)
             args = argparse.Namespace(reference_a=reference_a, reference_b=reference_b,
-                                      web_port=12345, output=base)
+                                      web_port=12345, output=base,
+                                      home_retry_fresh_frame=True)
             expected = {'outcome': 'timeout'}
             with patch.object(runner.observe_private_home, 'HttpTransport') as transport, \
                  patch.object(runner.observe_private_home, 'observe', return_value=expected) as observe, \
@@ -498,8 +501,23 @@ class UiRunnerTest(unittest.TestCase):
             self.assertEqual(observe.call_args.kwargs, {
                 'timeout_s': 10.0, 'interval_s': 0.5, 'swipe': True,
                 'retry_swipe_seconds': 3.0, 'stable_scene_seconds': 1.0,
+                'retry_requires_fresh_frame': True,
                 'reference_sha256': runner.observe_private_home.sha256_files((reference_a, reference_b)),
             })
+
+    def test_home_retry_fresh_frame_requires_observe_home(self):
+        argv = ['validate_async_ui.py', '--source', 'source', '--output', 'output',
+                '--qemu', 'qemu', '--ikernel', 'ikernel', '--helper', 'helper',
+                '--gpu-host', 'gpu-host', '--gpu-bundle', 'gpu.bundle',
+                '--panel-encoder', 'encoder', '--writer', 'writer',
+                '--mode', 'private', '--panel-port', '1', '--web-port', '2',
+                '--home-retry-fresh-frame']
+        errors = io.StringIO()
+        with patch.object(sys, 'argv', argv), patch.object(sys, 'stderr', errors):
+            with self.assertRaises(SystemExit) as error:
+                runner.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn('--home-retry-fresh-frame requires --observe-home', errors.getvalue())
 
     def test_home_observer_rejects_missing_reference_image(self):
         with tempfile.TemporaryDirectory() as temp:

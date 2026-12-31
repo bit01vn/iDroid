@@ -89,7 +89,8 @@ def observe(transport, refs, dimensions, output, start_ns, timeout_s, interval_s
             swipe=False, threshold=20.0, margin=6.0, retry_swipe_seconds=0.0,
             stable_scene_seconds=0.0,
             clock=time.monotonic_ns,
-            sleep=time.sleep, reference_sha256=None):
+            sleep=time.sleep, reference_sha256=None,
+            retry_requires_fresh_frame=False):
     result = {'start_ns': start_ns, 'observer_start_ns': clock(), 'outcome': 'timeout',
               'a': None, 'b': None, 'swipe': None, 'swipe_attempts': [],
               'polls': 0, 'duplicate_polls': 0,
@@ -101,6 +102,7 @@ def observe(transport, refs, dimensions, output, start_ns, timeout_s, interval_s
                          'threshold': threshold, 'margin': margin,
                          'interval_s': interval_s, 'timeout_s': timeout_s,
                          'swipe': swipe, 'retry_swipe_seconds': retry_swipe_seconds,
+                         'retry_requires_fresh_frame': retry_requires_fresh_frame,
                          'stable_scene_seconds': stable_scene_seconds},
               'notes': ('Readiness is bounded by the first and confirmed matching server frame publication times; '
                         'polling can miss earlier frames. This is not browser presentation. Swipe HTTP success '
@@ -118,6 +120,10 @@ def observe(transport, refs, dimensions, output, start_ns, timeout_s, interval_s
     def dispatch_swipe():
         attempt = {'dispatch_ns': clock(), 'completed_ns': None, 'success': False,
                    'gesture': GESTURE, 'attempt': len(result['swipe_attempts']) + 1}
+        attempt['frame_baseline'] = ({
+            'stream': epoch[0], 'generation': epoch[1],
+            'revision': last_rev, 'published_ns': last_stamp,
+        } if epoch is not None and last_rev > 0 else None)
         result['swipe_attempts'].append(attempt)
         if result['swipe'] is None:
             result['swipe'] = attempt
@@ -172,9 +178,18 @@ def observe(transport, refs, dimensions, output, start_ns, timeout_s, interval_s
                     continue
                 if target == 1 and scene == 0:
                     attempt = result['swipe_attempts'][-1]
+                    baseline = attempt.get('frame_baseline')
+                    fresh_for_retry = (not retry_requires_fresh_frame or
+                                       (attempt['completed_ns'] is not None and
+                                        isinstance(baseline, dict) and
+                                        baseline.get('stream') == stream and
+                                        baseline.get('generation') == gen and
+                                        rev > baseline.get('revision', 0) and
+                                        stamp > attempt['completed_ns']))
                     retry_ready = (retry_swipe_seconds > 0 and attempt['success'] and
                                    attempt['completed_ns'] is not None and
-                                   now - attempt['completed_ns'] >= int(retry_swipe_seconds * 1e9))
+                                   now - attempt['completed_ns'] >= int(retry_swipe_seconds * 1e9) and
+                                   fresh_for_retry)
                     pending = pending + [(dict(identity, poll_end_ns=now, distances=distances), raw)] if retry_ready else []
                     if (retry_ready and len(pending) >= 2 and
                             (stable_scene_seconds <= 0 or
@@ -235,6 +250,8 @@ def main():
     p.add_argument('--margin', type=float, default=6)
     p.add_argument('--retry-swipe-seconds', type=float, default=0,
                    help='retry after this delay while A remains confirmed; 0 disables retries')
+    p.add_argument('--retry-requires-fresh-frame', action='store_true',
+                   help='only retry after a newer A frame published after the previous swipe completed')
     p.add_argument('--swipe', action='store_true', help='send a 600 ms A-to-B swipe after confirming A')
     p.add_argument('--stable-scene-seconds', type=float, default=0,
                    help='confirm a matching scene held for this interval, allowing a static published frame')
@@ -261,11 +278,13 @@ def main():
         'regions': REGIONS, 'threshold': args.threshold, 'margin': args.margin,
         'interval_s': args.interval_s, 'timeout_s': args.timeout_s, 'swipe': args.swipe,
         'retry_swipe_seconds': args.retry_swipe_seconds,
+        'retry_requires_fresh_frame': args.retry_requires_fresh_frame,
         'stable_scene_seconds': args.stable_scene_seconds}, indent=2) + '\n')
     result = observe(HttpTransport(args.url), refs, dimensions, args.output, args.start_ns,
                      args.timeout_s, args.interval_s, args.swipe, args.threshold, args.margin,
                      args.retry_swipe_seconds, args.stable_scene_seconds,
-                     reference_sha256=hashes)
+                     reference_sha256=hashes,
+                     retry_requires_fresh_frame=args.retry_requires_fresh_frame)
     print(json.dumps(result, indent=2))
     return 0 if result['outcome'] in ('a_confirmed', 'b_confirmed') else 1
 

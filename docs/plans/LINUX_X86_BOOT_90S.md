@@ -146,6 +146,14 @@ không có swap counter trong summary. GPU-host log kết thúc `quiesced (not c
 ikernel/GPU log để so sánh. Sau cleanup không còn QEMU/ikernel, mount run hoặc
 listener 19601/19603; launch lock đã thả.
 
+Observer có opt-in `--home-retry-fresh-frame`, chỉ hợp lệ cùng
+`--observe-home`. Mỗi swipe lưu identity frame làm baseline; retry cần một frame
+A mới hơn baseline, có `published_ns` sau khi swipe trước hoàn tất, rồi giữ A
+ổn định đủ khoảng `stable_scene_seconds`. Frame A cũ/đứng yên và frame không
+phân loại được không kích hoạt retry; B tiếp tục đi qua xác nhận ổn định hiện
+tại. Mặc định legacy giữ nguyên. So sánh lạnh tương lai cần bật flag ở cả hai
+nhánh; không diễn giải lại CSV và kết quả B của lượt trước theo giao thức mới.
+
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
 - T00, T01, T02a, T02b và phần triển khai/kiểm thử giả procfs của T04a đã xong.

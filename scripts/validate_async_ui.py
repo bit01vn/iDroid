@@ -128,6 +128,7 @@ def run_home_observer(args, artifact, name, start_ns, deadline_s):
         transport, refs, dimensions, artifact, start_ns,
         timeout_s=timeout_s, interval_s=0.5, swipe=True,
         retry_swipe_seconds=3.0, stable_scene_seconds=1.0,
+        retry_requires_fresh_frame=getattr(args, 'home_retry_fresh_frame', False),
         reference_sha256=observe_private_home.sha256_files((args.reference_a, args.reference_b)))
     verification = None
     home_appearance_ns = None
@@ -815,6 +816,8 @@ def main():
                         help='wait for phase/home-verified.json before starting soak')
     parser.add_argument('--observe-home', action='store_true',
                         help='run observe_private_home alongside panel polling')
+    parser.add_argument('--home-retry-fresh-frame', action='store_true',
+                        help='retry Home swipes only after a newer A frame published after the last swipe')
     parser.add_argument('--soak-after-b', action='store_true',
                         help='start the soak only after Home B is confirmed by --observe-home')
     parser.add_argument('--boot-metrics', action='store_true',
@@ -850,6 +853,8 @@ def main():
     args = parser.parse_args()
     if args.refresh_registry != (args.fwprep is not None):
         parser.error('--refresh-registry and --fwprep must be supplied together')
+    if args.home_retry_fresh_frame and not args.observe_home:
+        parser.error('--home-retry-fresh-frame requires --observe-home')
     if not (1 <= args.boot_seconds <= 600 and 1 <= args.soak_seconds <= 300 and
             64 <= args.overlay_mib <= 2048 and 1 <= args.log_mib <= 64 and 16 <= args.cache_mib <= 1024 and
             1 <= args.surface_mib <= 1024 and 1 <= args.tb_mib <= 1024):

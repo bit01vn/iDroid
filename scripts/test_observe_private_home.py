@@ -100,6 +100,40 @@ class ObserveTest(unittest.TestCase):
         self.assertTrue(all(attempt['success'] for attempt in result['swipe_attempts']))
         self.assertIs(result['swipe'], first)
 
+    def test_fresh_frame_retry_does_not_retry_on_frozen_a(self):
+        frames = [frame(1, 'red')] * 20
+        clock = Clock()
+        transport = Transport(frames)
+        with tempfile.TemporaryDirectory() as temp:
+            result = observer.observe(transport, self.refs, (100, 100), Path(temp), 900,
+                                      1.0, .1, swipe=True, retry_swipe_seconds=.15,
+                                      stable_scene_seconds=.2, retry_requires_fresh_frame=True,
+                                      clock=clock, sleep=clock.sleep)
+        self.assertEqual(result['outcome'], 'timeout')
+        self.assertEqual(len(transport.swipes), 1)
+        first = result['swipe_attempts'][0]
+        self.assertEqual(first['frame_baseline']['revision'], 1)
+        self.assertTrue(result['config']['retry_requires_fresh_frame'])
+
+    def test_fresh_stable_a_can_retry_and_normal_b_still_confirms(self):
+        frames = ([frame(1, 'red')] * 3 +
+                  [frame(2, 'red', stamp=300_001_000)] * 4 +
+                  [frame(3, 'blue', stamp=700_001_000)] * 4)
+        clock = Clock()
+        transport = Transport(frames)
+        with tempfile.TemporaryDirectory() as temp:
+            result = observer.observe(transport, self.refs, (100, 100), Path(temp), 900,
+                                      1.5, .1, swipe=True, retry_swipe_seconds=.15,
+                                      stable_scene_seconds=.2, retry_requires_fresh_frame=True,
+                                      clock=clock, sleep=clock.sleep)
+        self.assertEqual(result['outcome'], 'b_confirmed')
+        self.assertEqual(len(transport.swipes), 2)
+        first, second = result['swipe_attempts']
+        self.assertEqual(first['frame_baseline']['revision'], 1)
+        self.assertGreater(second['frame_baseline']['revision'], first['frame_baseline']['revision'])
+        self.assertGreater(second['dispatch_ns'], first['completed_ns'])
+        self.assertEqual(result['b']['first']['revision'], 3)
+
     def test_wrong_scene_resets_confirmation_and_timeout(self):
         result, t, _ = self.run_case([frame(1, 'red'), frame(2, 'blue', stamp=1001)] +
                                      [frame(2, 'blue', stamp=1001)] * 30, timeout=.5)
@@ -127,6 +161,7 @@ class ObserveTest(unittest.TestCase):
             self.assertEqual(result['config']['reference_sha256'], ['hash-a', 'hash-b'])
             self.assertEqual(result['config']['interval_s'], .1)
             self.assertEqual(result['config']['retry_swipe_seconds'], 3.0)
+            self.assertFalse(result['config']['retry_requires_fresh_frame'])
             self.assertEqual(result['config']['stable_scene_seconds'], 1.0)
             saved = __import__('json').loads((output / 'observation.json').read_text())
             self.assertEqual(saved['last_unmatched'], diagnostic)
