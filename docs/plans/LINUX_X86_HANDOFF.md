@@ -1,6 +1,20 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
-Kế hoạch tiếp theo cho GPT‑6 Luna — [Boot đến Home trong ≤90 giây](LINUX_X86_BOOT_90S.md). Bắt đầu từ T00.
+**Tiếp theo — [Review pha 47 và kế hoạch boot toàn phiên ≤60 giây](LINUX_X86_BOOT_60S.md).**
+Bắt đầu từ S00 với Y private 384/80. T11 ghi nhận median đến khi observer xác nhận
+trang B là 95,292 s cold và 78,632 s warm. Chưa lượt nào đạt 60 s. T11 tắt
+host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 của kế hoạch
+mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
+giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
+
+## Boot60 implementation checkpoint · reporting and health analysis
+
+- Implemented `scripts/report_boot60.py`, reusing boot90 artifact validation with a separate 60-second evaluation. Requires real B readiness bound, ordered frame/input timestamps, explicit 30-second post-B soak, cold/warm phases and unique resolved run paths. CLI returns nonzero when any phase fails.
+- Implemented `scripts/analyze_boot60_health.py`, a separate read-only JSON analyzer for whole-session shed/asd/watchdog/crash matching lines, GPU shutdown marker and cgroup memory events. Missing evidence stays unknown. Line counts include soak and do not identify independent incidents.
+- Validation: 18 unit tests passed across the two new modules and existing boot90 reporter. Replayed all five T11 Y overlays: 10/10 structurally valid, 0/10 within 60 seconds. Local outputs are `build/boot60/t11-replay.csv` and `build/boot60/t11-health.json`.
+- Limitations: reporter watchdog health remains unknown pending baseline comparison. GPU shutdown classification, per-event timing, browser presentation and full-service instrumentation remain open. These tools validate recorded artifacts and do not establish full-session acceptance or a boot speedup.
+- Model allocation requested by user: GPT-6 Luna implemented reporter, GPT-6.1 Terra implemented health analyzer. Parent reviewed and tested integration. No new live boots in this checkpoint.
+- Next: complete S00 live baseline and remaining S01 full-session instrumentation before S02 profiling. Preserve private 384/80 control. The rest of S00–S08 remains open in [the boot60 plan](LINUX_X86_BOOT_60S.md).
 
 ## Private mode phase 47: T06/T08/T09 closure, HEAD ikernel parity, and SOLID jetsam/priority policies (`cc695920`)
 
