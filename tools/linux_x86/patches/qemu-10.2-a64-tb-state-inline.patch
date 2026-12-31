@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# QEMU 10.2.0 accel/tcg/cpu-exec.c; existing LGPL-2.1-or-later notice retained.
+# Experimental, compile-time opt-in only for AArch64 Linux-user user-mode builds.
+# IDROID_A64_TB_STATE_INLINE_VERIFY calls the original getter and checks fields.
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -50,6 +50,15 @@
+ #include "tb-internal.h"
+ #include "internal-common.h"
+ 
++/* Experimental, compile-time opt-in for the ordinary AArch64 TB-state case. */
++#if defined(IDROID_A64_TB_STATE_INLINE)
++#if defined(CONFIG_USER_ONLY) && defined(TARGET_AARCH64) && \
++    !defined(CONFIG_DEBUG_TCG)
++#include "target/arm/cpu.h"
++#include "target/arm/internals.h"
++#define IDROID_A64_TB_STATE_INLINE_ENABLED
++#endif
++#endif
+ 
+ /* -icount align implementation. */
+ 
+@@ -389,7 +398,34 @@
+      */
+     cpu->neg.can_do_io = true;
+ 
+-    TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
++    TCGTBCPUState s;
++#ifdef IDROID_A64_TB_STATE_INLINE_ENABLED
++    if (cpu->cc->tcg_ops->get_tb_cpu_state == arm_get_tb_cpu_state &&
++        EX_TBFLAG_ANY(env->hflags, AARCH64_STATE) &&
++        !EX_TBFLAG_ANY(env->hflags, SS_ACTIVE)) {
++        CPUARMTBFlags flags = env->hflags;
++
++        if (cpu_isar_feature(aa64_bti, env_archcpu(env))) {
++            DP_TBFLAG_A64(flags, BTYPE, env->btype);
++        }
++        s = (TCGTBCPUState) {
++            .pc = env->pc,
++            .flags = flags.flags,
++            .cs_base = flags.flags2,
++        };
++#ifdef IDROID_A64_TB_STATE_INLINE_VERIFY
++        TCGTBCPUState reference = arm_get_tb_cpu_state(cpu);
++
++        g_assert(s.pc == reference.pc);
++        g_assert(s.flags == reference.flags);
++        g_assert(s.cs_base == reference.cs_base);
++#endif
++    } else {
++        s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
++    }
++#else
++    s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
++#endif
+     s.cflags = curr_cflags(cpu);
+ 
+     if (check_for_breakpoints(cpu, s.pc, &s.cflags)) {
