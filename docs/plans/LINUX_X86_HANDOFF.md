@@ -7,6 +7,20 @@ host audio/network và chưa đo hiển thị trên trình duyệt. Xem mục 2 
 mới về sai số đếm jetsam và abort. [Kế hoạch 90 giây](LINUX_X86_BOOT_90S.md)
 giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 
+## Boot60 Z2 rejection, S05/S06 evidence, and 60 s feasibility limit
+
+- **S07 candidate `Z2` (`tools/linux_x86/patches/qemu-10.2-user-exec-page-cache.patch`, `build/host-kernel-tools/qemu-z2-pagecache/qemu-aarch64` SHA256 `24585a6c7c7389044c9c350be2c5e3db215344c64503f4c3f0a80284c053724f`, `IDROID_QEMU_EXEC_PAGE_CACHE=1`) — REJECTED:**
+  - Correctness verified before boot: static aarch64 `fork()` + `mmap(RWX)` -> exec -> `mprotect(R)` -> `SIGSEGV` -> `mprotect(RX)` -> exec fixture `PASS` (both default OFF and `=1`), and `test_qemu_tcg_diagnostics.py` `3/3` pass.
+  - `Z2_01` (`/tmp/b60.s07.VpV7Ev/Z2_01`, profile OFF): Cold `F/A/B/U` = `20.845 / 85.479 / 94.508 / 94.631 s`, Warm = `19.290 / 74.505 / 78.348 / 78.446 s`. Did not improve over Y baseline (`83.349 / 91.986 s` cold, `73.121 / 77.150 s` warm).
+- **S05 (`t0 → F`) & S06 (`A → B`) artifact verification (`P03`, `Y03`):**
+  - `Start → t0`: `full_run_start_ns` to `start_ns` is `99.8 ms` (`P03/cold`), well inside the `2 s` budget.
+  - `A → B` 2-swipe cause: `retry_swipe_seconds = 3.0 s`. In `P03/warm`, `b.first` (`revision 46`) arrived `2.917 s` after attempt 1 dispatch (1 swipe). In `P03/cold` and `Y03/cold`, frame revision advanced slowly after attempt 1 (`6→9` in `4.77 s` in `P03/cold`; `7→8` in `3.21 s` in `Y03/cold`) with no `B` match before `3.0 s`, triggering attempt 2 (`+4.758 s` / `+4.715 s`).
+- **60 s feasibility conclusion on `i5-13500` (`CPUQuota=1600%`, `MemoryMax=16G`, per-process QEMU private):**
+  - **Not achieved (0/5 ≤ 60 s).** Even if `runqueue` (`6.7–7.9 s` cold) and `residual` (`15.5–16.1 s` cold) were reduced to zero, `SpringBoard` main-thread CPU (`37.9–39.0 s` cold) + `t0→F` (`19.2 s`) + `A→B` (`8.7 s`) = `~65.8 s > 60 s`. Local QEMU micro-optimizations (`Z1`, `Z2`) cannot close the `~32 s` cold / `~17 s` warm gap.
+  - **Architectural directions for future work (with risks/limits):**
+    1. *Fixed-VA shared `dyld_shared_cache` JIT cache* (avoiding Phase 46's `idroid_portable_tb`/`CF_NO_GOTO_TB` penalty by pinning shared cache VA and sharing native `GOTO_TB`/`GOTO_PTR` TBs across processes) — targets both `SpringBoard` `translate_s` (`8.65 s`) and the `790.8 s` unattributed cgroup CPU (`60.5 s` throttling); high complexity/risk around VA pinning and invalidation.
+    2. *Reducing `ikernel` `seccomp` / IPC round-trips* (`229k` syscalls, `15.62 s` syscall wall in `D03` cold `F→A`).
+
 ## Boot60 P0 measurement corrections (D03, D04, D05, S04)
 
 - **D03 windowing fix (`scripts/analyze_boot60_tcg_breakdown.py`, 6/6 unit tests pass):** Fixed `f_to_a` to select only snapshots strictly inside `[frame_1_encode_ns, home_a_published_ns]` (previous `<= F` selection started 11.084 s early in cold and 9.599 s early in warm), added `window_coverage` (`uncovered_head_ns`, `uncovered_tail_ns`), PID/TID & negative-delta/reset guards, and explicit `tsc_wall_note`. Replayed `D03`:

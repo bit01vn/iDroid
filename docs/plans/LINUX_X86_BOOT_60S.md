@@ -4,8 +4,7 @@
 tại `18ecb9bf`, đối chiếu [T11](LINUX_X86_BOOT_90S.md) và đọc lại 10 pha Y.
 Bắt đầu ở S00. Giữ Y làm đối chứng. Ưu tiên đo đoạn frame đầu → Home trên Y
 vì riêng đoạn này ở cold đã dài hơn toàn bộ ngân sách. S00 đã có 3 overlay cold/warm, S01 có smoke browser (`B01`) cùng hai cặp toàn dịch vụ (`B02`, `B03`; `B04` cold timeout chờ click),
-S02 đã có hai cặp profile/control, cặp giảm nhịp `P03`/`C03` và diff cold/warm, và S03 đã có phép đo tách CPU luồng chính `SpringBoard` trên binary chẩn đoán (`D03`). Các ứng viên tối ưu
-60 s chưa được triển khai. Xem [bảng kết quả](LINUX_X86_BOOT_60S_PROFILE_RESULTS.md)
+S02 đã có `P01`–`P03`, diff cold/warm và phân bổ CPU cgroup (`P03` cold `F→A` `882,588 s` cgroup CPU), S03 đã có đo tách `D03`/`D04` đã sửa sai số cửa sổ/cắt ngọn, và S07 đã sàng lọc loại `Z1` (`CPUJumpCache` 2-way) và `Z2` (`exec_page_cache`). Trên cấu hình hiện tại (`i5-13500`, `CPUQuota=1600%`, QEMU private từng tiến trình), các tối ưu cục bộ chưa đủ bù `~32 s` cold / `~17 s` warm; cần hướng kiến trúc mới (xem kết luận trong handoff). Xem [bảng kết quả](LINUX_X86_BOOT_60S_PROFILE_RESULTS.md)
 và checkpoint mới nhất trong handoff.
 
 ## 1. “Boot toàn bộ” được đo thế nào?
