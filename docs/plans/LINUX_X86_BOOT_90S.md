@@ -26,10 +26,29 @@ Lượt cold một boot dùng native GPU, references-current và refresh pad‑1
 A xác nhận 101,971 s, B xác nhận 116,433 s (cận trên B 116,538 s), nên
 mục tiêu 90 s vẫn chưa đạt. Chi tiết và lệnh ở
 `build/boot90/resume-smoke/README.md`. Đây là một lượt smoke, không thay cho
-T11 nghiệm thu độc lập 5 overlay mỗi nhánh. T14 stack analysis còn ở
-`build/boot90/T14-stack-framework-analysis.md`; chưa có symbol hàm để chỉ ra
-một sửa đổi nguồn cụ thể. Không lặp bg‑TB64 hay GPU-any-core như cải thiện
-tốc độ vì các phép thử trước không cho thấy lợi ích.
+T11 nghiệm thu độc lập 5 overlay mỗi nhánh. T14 stack symbolization đã được
+mở lại bằng ipsw v3.1.764. Hai local-only đầu ra là
+`build/boot90/resume-symbols/T14-stack45-symbols.txt` và
+`build/boot90/resume-symbols/T14-stack65-symbols.txt`. Dùng cache no-locals
+tạo từ bản sao header và các phần cache nguồn được giữ nguyên; toàn bộ cache
+phân tích nằm trong ignored `build/boot90/resume-symbols/no-local-symbols/`.
+Archive công cụ ở `/tmp/idroid-ipsw-3.1.764.tar.gz` có SHA256
+`8b34108444db320ac4d715a0b7ece5bd92e9725309a09eb7f1bbd566567c5581`.
+Tài liệu upstream mô tả đọc dyld cache, tra symbol và tùy chọn `--no-locals`
+trong [ipsw dyld guide](https://blacktop.github.io/ipsw/docs/guides/dyld/).
+
+Ở snapshot 45 s, các tên public nhận ra chuỗi BaseBoard settings diff,
+FrontBoardServices diff và SpringBoard scene/window connection. Snapshot 65 s
+đi qua UIKitCore/CoreAutoLayout constraint lowering và ControlCenterUI
+`viewDidLoad`, tiếp tục vào SpringBoard scene connection. Cache no-locals chỉ
+cho các tên public; nhiều địa chỉ vẫn là `func_<address>` và không có locals,
+file hay line. Đây là hai snapshot ở hai thời điểm, không chỉ ra một hàm nguồn
+cụ thể để sửa hay nguyên nhân gốc; chưa đề xuất source fix. Không lặp bg‑TB64
+hay GPU-any-core như cải thiện tốc độ vì các phép thử trước không cho thấy lợi
+ích. Riêng layout của native private QEMU cũng đã được kiểm tra: user-mode
+`CPUJumpCache` dùng `TB_JMP_CACHE_BITS=14` (16.384 entries), tổng 262.160 B
+mỗi thread gồm mảng entries và `rcu_head`; việc symbol hóa không đổi cấu hình
+cache này.
 
 ## Tiến độ và bằng chứng hiện tại · 2026-12-31
 
