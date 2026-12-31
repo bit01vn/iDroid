@@ -195,6 +195,18 @@ nhánh; không diễn giải lại CSV và kết quả B của lượt trước 
   bounded guest-stack diagnostic; chưa có runtime optimization.
 - `perf` không chạy được: `perf_event_paranoid` là 4 và không có event khả dụng
   kể cả khi chạy elevated. Không đổi sysctl. Mục tiêu ≤90 s chưa đạt.
+- T05 capacity follow-up dùng QEMU chẩn đoán với ngưỡng process-wide 448 batch
+  dịch và hai quota 32 record cho flush tuần tự/queued. Fixture pthread ép
+  queued flush sau khi batch quota đầy; test cũng xác nhận quota reset sau fork.
+  Một cold boot tại `build/boot90/process-diag-baseline/` ghi 31.041 batch
+  dịch và 70 flush queued trên 261 PID file; không PID nào chạm quota 32 cho
+  queued flush. Có 9 PID chạm quota 448 batch. Không có flush tuần tự được ghi.
+  Chưa thu host PID → tên guest process nên không gán số liệu cho SpringBoard.
+  Đây là chẩn đoán instrumented, không dùng làm perf acceptance. A/B xác nhận
+  96,760/110,005 s (B upper 110,654 s); soak 30 s sau B hoàn tất. Cgroup 16 GiB
+  chạm giới hạn ở mẫu gần 60 s và ghi 8.726 sự kiện `max` gần A, nhưng không có
+  OOM. `memory.swap.current` và `memory.stat` không còn đọc được sau khi scope
+  kết thúc; telemetry đã lưu trong `process-diag-baseline/evidence.json`.
 - T03, T05 và T07 dùng registry iPad cũ `pad-12`; T08 xác nhận nguồn vẫn giữ
   `pad-12`, còn DeviceTree là SHA256
   `0138a7c96e591a897d7a6e388cef1a69f8aea178a996c4f29578c20b5d7a5d90`.
@@ -428,10 +440,11 @@ A lệch lịch sử >10%, kiểm tra hash, cấu hình, tải máy và log trư
     đó trong patch riêng dưới tools/linux_x86/patches/. Nếu chủ yếu là JIT
     chưa phân loại, dừng sửa mã, thu profile chi tiết hơn. Không suy diễn
     từ tốc độ microbenchmark sang Home.
-  Chẩn đoán T05 hiện dùng `--tcg-diagnostics`, nhưng per-process cap 512 bản
-  ghi làm mất coverage phần lớn cửa sổ frame→A; vì vậy giữ T05a–c pending và
-  ưu tiên lấy một bounded guest-thread stack của SpringBoard leader trước khi
-  chọn tối ưu.
+  `--tcg-diagnostics` nay dành 448 bản ghi cho dịch mã và 64 bản cho capacity
+  flush, gồm tối đa 32 cho từng nhánh tuần tự/queued. Cold run xác nhận flush
+  queued xảy ra trong toàn hệ thống, nhưng chưa có PID→SpringBoard mapping.
+  Giữ T05a–c pending đến khi xác định nhánh này ảnh hưởng SpringBoard; không
+  suy hiệu năng từ cold run instrumented.
 - [ ] **T06 · Nhánh chờ CPU.** Nếu TID chính chờ runnable ≥5 s và trùng
   cửa sổ throttling, thử giới hạn scope T03 bằng thuộc tính AllowedCPUs
   gồm 12 luồng P và 4 lõi E theo topology thực. Xác minh tập CPU hiệu lực
