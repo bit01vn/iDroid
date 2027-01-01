@@ -16,6 +16,7 @@ typedef struct {
     uint64_t x[32]; /* x0..x30, x31 = sp */
     uint64_t pc;
     uint64_t zf;    /* simplified Z flag for CMP + B.NE / CBZ */
+    uint64_t trace_exit; /* actual terminal exit reason; generated entry resets it */
 } GuestState;
 
 typedef enum {
@@ -55,6 +56,9 @@ typedef struct {
  * On TRACE_OK, *out_len_inout is updated to the new buffer length and
  * result.code_len holds the number of bytes emitted for this trace.
  * On error, *out_len_inout is left unchanged.
+ * Terminal RET/BR/BLR publish GuestState.pc and trace_exit. An inlined RET
+ * validates its predicted target; mismatches publish the actual target and exit.
+ * Compile-time exit_reason does not identify which runtime exit was taken.
  */
 TraceCompileResult lift_a64_trace(
     const uint32_t *insns,

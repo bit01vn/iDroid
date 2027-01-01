@@ -146,6 +146,75 @@ static const DiffCase kDiffCases[] = {
         .n_insns = 7,
     },
     {
+        .name = "blr_x30_preserves_old_target",
+        .base_pc = 0x10000,
+        .entry_pc = 0x10000,
+        .init_x = {11, 0x10018},
+        .code = {
+            0xaa1e03e2U, /* save caller LR in x2 */
+            0xaa0103feU, /* mov x30, x1 */
+            0xd63f03c0U, /* blr x30: target is old x30, LR becomes 0x1000c */
+            0x91000800U, /* add x0, x0, #2 */
+            0xaa0203feU, /* restore caller LR */
+            0xd65f03c0U, /* ret */
+            0x91001400U, /* 0x10018: add x0, x0, #5 */
+            0xd65f03c0U, /* ret */
+        },
+        .n_insns = 8,
+    },
+    {
+        .name = "xzr_and_sp_operand_roles",
+        .base_pc = 0x10000,
+        .entry_pc = 0x10000,
+        .init_x = {[3] = 0x12345678},
+        .code = {
+            0xaa1f03e0U, /* mov x0, xzr */
+            0x910003e2U, /* add x2, sp, #0 */
+            0xaa1f03e4U, /* mov x4, xzr */
+            0xd65f03c0U, /* ret */
+        },
+        .n_insns = 4,
+    },
+    {
+        .name = "modified_lr_controls_runtime_ret",
+        .base_pc = 0x10000,
+        .entry_pc = 0x10000,
+        .init_x = {0, 0x10018},
+        .code = {
+            0xaa1e03e2U, /* save caller LR in x2 */
+            0x94000003U, /* bl 0x10010 */
+            0xd2800020U, /* 0x10008: mov x0, #1; should be skipped by changed LR */
+            0xd65f03c0U, /* 0x1000c: ret */
+            0xaa0103feU, /* 0x10010: mov x30, x1 */
+            0xd65f03c0U, /* ret via changed x30 to 0x10018 */
+            0xaa0203feU, /* 0x10018: restore caller LR from x2 */
+            0x91002400U, /* add x0, x0, #9 */
+            0xd65f03c0U, /* return to caller sentinel */
+        },
+        .n_insns = 9,
+    },
+    {
+        .name = "nested_direct_calls_x29_lr_stack",
+        .base_pc = 0x10000,
+        .entry_pc = 0x10000,
+        .init_x = {7, 3},
+        .code = {
+            0xa9bf7bfdU, /* stp x29, x30, [sp, #-16]! */
+            0x94000004U, /* bl 0x10014 */
+            0xa8c17bfdU, /* ldp x29, x30, [sp], #16 */
+            0xd65f03c0U, /* ret */
+            0x91000400U, /* 0x10010: unreachable padding */
+            0xa9bf7bfdU, /* 0x10014: save nested caller LR */
+            0x94000004U, /* bl 0x10028 */
+            0xa8c17bfdU, /* restore nested caller LR */
+            0x8b010000U, /* add x0, x0, x1 */
+            0xd65f03c0U, /* ret */
+            0x91001400U, /* 0x10028: add x0, x0, #5 */
+            0xd65f03c0U, /* ret */
+        },
+        .n_insns = 12,
+    },
+    {
         .name = "indirect_blr_bimorphic_loop",
         .base_pc = 0x10000,
         .entry_pc = 0x10000,

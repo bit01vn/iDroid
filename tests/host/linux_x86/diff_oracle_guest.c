@@ -79,9 +79,19 @@ __asm__(
         "mov x17, x1\n"
         "adr x30, 1f\n"
         "ldp x0, x1, [x0, #0]\n"
+        "mov x16, #1\n"
+        "cmp xzr, x16\n"            /* deterministic initial Z=0, matching GuestState */
         "br x17\n"
 
         "1:\n"
+        "adr  x16, 1b\n"
+        "adrp x17, g_return_pc\n"
+        "add  x17, x17, :lo12:g_return_pc\n"
+        "str  x16, [x17]\n"
+        "mrs  x16, nzcv\n"
+        "adrp x17, g_ret_nzcv\n"
+        "add  x17, x17, :lo12:g_ret_nzcv\n"
+        "str  x16, [x17]\n"
         /* Temporarily stash guest x16, x17 in globals or swap sp back after saving sp? */
         "adrp x16, g_ret_x16\n"
         "add  x16, x16, :lo12:g_ret_x16\n"
@@ -133,6 +143,8 @@ __asm__(
 
 uint64_t g_host_sp = 0;
 uint64_t g_ret_x16[2] = {0, 0};
+uint64_t g_return_pc = 0;
+uint64_t g_ret_nzcv = 0;
 
 int main(void) {
     size_t n_cases = sizeof(kDiffCases) / sizeof(kDiffCases[0]);
@@ -172,18 +184,49 @@ int main(void) {
 
         /* Normalize SP delta and any code-pointer values relative to base */
         int64_t sp_delta = (int64_t)(regs.sp - stack_top);
+        for (size_t off = 0; off + sizeof(uint64_t) <= 4096; off += sizeof(uint64_t)) {
+            uint64_t word;
+            memcpy(&word, gstack + off, sizeof(word));
+            if (word == g_return_pc) {
+                word = 0x99990000ULL;
+            } else if (word >= real_base && word < real_base + tc->n_insns * 4ULL) {
+                word = tc->base_pc + (word - real_base);
+            } else if (word >= (uint64_t)(uintptr_t)gstack &&
+                       word < (uint64_t)(uintptr_t)(gstack + 4096)) {
+                word = 0x8887ff80ULL + (word - (uint64_t)(uintptr_t)gstack);
+            }
+            memcpy(gstack + off, &word, sizeof(word));
+        }
         uint64_t sh = fnv1a_hash(gstack, 4096);
+        uint64_t x30 = regs.x[30] == g_return_pc ? 0x99990000ULL : regs.x[30];
 
-        printf("CASE %s sp_delta=%lld stack_hash=%016llx",
-               tc->name, (long long)sp_delta, (unsigned long long)sh);
+        printf("CASE %s pc=%016llx sp_delta=%lld zf=%016llx stack_hash=%016llx",
+               tc->name, (unsigned long long)0x99990000ULL, (long long)sp_delta,
+               (unsigned long long)((g_ret_nzcv >> 30) & 1), (unsigned long long)sh);
         for (int r = 0; r < 29; ++r) {
             uint64_t v = regs.x[r];
-            if (v >= real_base && v < real_base + (uint64_t)tc->n_insns * 4ULL) {
+            if (v == g_return_pc) {
+                v = 0x99990000ULL;
+            } else if (v >= real_base && v < real_base + (uint64_t)tc->n_insns * 4ULL) {
                 v = tc->base_pc + (v - real_base);
+            } else if (v >= (uint64_t)(uintptr_t)gstack &&
+                       v < (uint64_t)(uintptr_t)(gstack + 4096)) {
+                v = 0x8887ff80ULL + (v - (uint64_t)(uintptr_t)gstack);
             }
             printf(" x%d=%016llx", r, (unsigned long long)v);
         }
-        printf("\n");
+        uint64_t x29 = regs.x[29];
+        if (x29 == g_return_pc) {
+            x29 = 0x99990000ULL;
+        } else if (x29 >= real_base && x29 < real_base + tc->n_insns * 4ULL) {
+            x29 = tc->base_pc + (x29 - real_base);
+        } else if (x29 >= (uint64_t)(uintptr_t)gstack &&
+                   x29 < (uint64_t)(uintptr_t)(gstack + 4096)) {
+            x29 = 0x8887ff80ULL + (x29 - (uint64_t)(uintptr_t)gstack);
+        }
+        printf(" x29=%016llx x30=%016llx runtime_exit=0 runtime_exits=0\n",
+               (unsigned long long)x29, (unsigned long long)x30);
+        fflush(stdout);
     }
     return 0;
 }

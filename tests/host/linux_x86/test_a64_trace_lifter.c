@@ -212,6 +212,7 @@ static void test_indirect_branch_blr_br_and_mem(void) {
     assert(gs.x[1] == 98);
     assert(gs.x[30] == 0x6010ULL);
     assert(gs.pc == 0xdeadbeefULL);
+    assert(gs.trace_exit == TRACE_EXIT_INDIRECT_BRANCH);
 
     /* BR X3 */
     const uint32_t br_code[] = {0xd61f0060U};
@@ -225,7 +226,145 @@ static void test_indirect_branch_blr_br_and_mem(void) {
     gs.x[30] = 0x1234ULL;
     exec_jit(jit, 4096, 0, &gs);
     assert(gs.pc == 0xcafebabeULL);
+    assert(gs.trace_exit == TRACE_EXIT_INDIRECT_BRANCH);
     assert(gs.x[30] == 0x1234ULL); /* BR does not clobber x30 */
+}
+
+static void test_blr_x30_reads_target_before_link_write(void) {
+    const uint32_t code[] = {0xd63f03c0U}; /* BLR X30 */
+    uint8_t *jit = alloc_jit(4096);
+    size_t len = 0;
+    TraceCompileResult r = lift_a64_trace(code, 0x1000, 1, 0x1000, jit, 4096, &len, 8);
+    assert(r.status == TRACE_OK && r.exit_reason == TRACE_EXIT_INDIRECT_BRANCH);
+    GuestState gs = {0};
+    gs.x[30] = 0x3000;
+    exec_jit(jit, 4096, 0, &gs);
+    assert(gs.pc == 0x3000);
+    assert(gs.x[30] == 0x1004);
+    assert(gs.trace_exit == TRACE_EXIT_INDIRECT_BRANCH);
+}
+
+static void test_xzr_and_sp_operand_roles(void) {
+    /* MOV X0,XZR; ADD X1,SP,#8; ADD SP,SP,#16; CMP XZR,X0; CBZ XZR,+12 */
+    const uint32_t code[] = {
+        0xaa1f03e0U, 0x910023e1U, 0x910043ffU, 0xeb0003ffU,
+        0xb400007fU, 0xd28000a2U, 0xd65f03c0U, 0xd28000c2U, 0xd65f03c0U,
+    };
+    uint8_t *jit = alloc_jit(4096);
+    size_t len = 0;
+    TraceCompileResult r = lift_a64_trace(code, 0x2000, 9, 0x2000, jit, 4096, &len, 32);
+    assert(r.status == TRACE_OK);
+    GuestState gs = {0};
+    gs.x[31] = 0x4000;
+    exec_jit(jit, 4096, 0, &gs);
+    assert(gs.x[0] == 0);
+    assert(gs.x[1] == 0x4008);
+    assert(gs.x[31] == 0x4010);
+    assert(gs.x[2] == 6); /* CBZ XZR takes the +12 edge. */
+    assert(gs.zf == 1);
+}
+
+static void test_runtime_ret_guard(void) {
+    /* BL +12; predicted return is 0x3004, but callee replaces LR with x0+4. */
+    const uint32_t code[] = {
+        0x94000003U, 0xd2800020U, 0xd65f03c0U, /* caller continuation */
+        0x9100101eU, 0xd65f03c0U,              /* ADD X30,X0,#4; RET */
+    };
+    uint8_t *jit = alloc_jit(4096);
+    size_t len = 0;
+    TraceCompileResult r = lift_a64_trace(code, 0x3000, 5, 0x3000, jit, 4096, &len, 16);
+    assert(r.status == TRACE_OK && r.exit_reason == TRACE_EXIT_RETURN);
+    GuestState gs = {0};
+    gs.x[0] = 0x2000;
+    exec_jit(jit, 4096, 0, &gs);
+    assert(gs.pc == 0x2004);
+    assert(gs.x[0] == 0x2000);
+    assert(gs.x[30] == 0x2004);
+    assert(gs.trace_exit == TRACE_EXIT_RETURN);
+}
+
+static void test_xzr_sp_across_supported_data_ops(void) {
+    /* ADD/SUB/EOR/MADD/CMP use XZR; STR/LDR use SP as base and XZR as data. */
+    const uint32_t code[] = {
+        0x8b0103e0U, /* add x0, xzr, x1 */
+        0xcb0103e2U, /* sub x2, xzr, x1 */
+        0xca0103e3U, /* eor x3, xzr, x1 */
+        0x9b017fe4U, /* madd x4, xzr, x1, xzr */
+        0xeb1f03ffU, /* cmp xzr, xzr */
+        0xf90003ffU, /* str xzr, [sp] */
+        0xf94003e5U, /* ldr x5, [sp] */
+        0xd65f03c0U,
+    };
+    uint8_t *jit = alloc_jit(4096);
+    size_t len = 0;
+    TraceCompileResult r = lift_a64_trace(code, 0x4000, 8, 0x4000, jit, 4096, &len, 16);
+    assert(r.status == TRACE_OK);
+    uint64_t stack[2] = {UINT64_MAX, UINT64_MAX};
+    GuestState gs = {0};
+    gs.x[1] = 7;
+    gs.x[31] = (uint64_t)(uintptr_t)stack;
+    exec_jit(jit, 4096, 0, &gs);
+    assert(gs.x[0] == 7);
+    assert(gs.x[2] == (uint64_t)-7LL);
+    assert(gs.x[3] == 7);
+    assert(gs.x[4] == 0);
+    assert(gs.zf == 1);
+    assert(stack[0] == 0 && gs.x[5] == 0);
+}
+
+static void test_xzr_discard_and_pair_memory(void) {
+    const uint32_t code[] = {
+        0xd280003fU, /* movz xzr, #1 */
+        0xf280005fU, /* movk xzr, #2 */
+        0x8b01001fU, /* add xzr, x0, x1 */
+        0xcb01001fU, /* sub xzr, x0, x1 */
+        0xca01001fU, /* eor xzr, x0, x1 */
+        0xa9bf07ffU, /* stp xzr, x1, [sp, #-16]! */
+        0xa8c10fe2U, /* ldp x2, x3, [sp], #16 */
+        0xd65f03c0U,
+    };
+    uint8_t *jit = alloc_jit(4096);
+    size_t len = 0;
+    TraceCompileResult r = lift_a64_trace(code, 0x4800, 8, 0x4800, jit, 4096, &len, 16);
+    assert(r.status == TRACE_OK);
+    uint64_t stack[4] = {11, 22, 33, 44};
+    GuestState gs = {0};
+    gs.x[0] = 100;
+    gs.x[1] = 7;
+    gs.x[31] = (uint64_t)(uintptr_t)(stack + 2);
+    exec_jit(jit, 4096, 0, &gs);
+    assert(gs.x[31] == (uint64_t)(uintptr_t)(stack + 2));
+    assert(gs.x[0] == 100 && gs.x[1] == 7);
+    assert(gs.x[2] == 0 && gs.x[3] == 7);
+    assert(stack[0] == 0 && stack[1] == 7);
+}
+
+static void test_constrained_pair_overlaps_rejected(void) {
+    const uint32_t stp_sp[] = {0xa9bf07e0U, 0xd65f03c0U}; /* stp x0,x1,[sp,#-16]! */
+    const uint32_t stp_zr_sp[] = {0xa9bf07ffU, 0xd65f03c0U}; /* stp xzr,x1,[sp,#-16]! */
+    const uint32_t ldp_same[] = {0xa8c107e0U, 0xd65f03c0U}; /* ldp x0,x1,[sp],#16 expected supported */
+    uint8_t buf[512];
+    size_t len = 0;
+    TraceCompileResult r = lift_a64_trace(stp_sp, 0x5000, 2, 0x5000, buf, sizeof(buf), &len, 8);
+    assert(r.status == TRACE_OK);
+    len = 0;
+    r = lift_a64_trace(stp_zr_sp, 0x5000, 2, 0x5000, buf, sizeof(buf), &len, 8);
+    assert(r.status == TRACE_OK);
+    len = 0;
+    r = lift_a64_trace(ldp_same, 0x5000, 2, 0x5000, buf, sizeof(buf), &len, 8);
+    assert(r.status == TRACE_OK);
+
+    const uint32_t stp_overlap[] = {0xa9bf0400U, 0xd65f03c0U}; /* stp x0,x1,[x0,#-16]! */
+    len = 0;
+    r = lift_a64_trace(stp_overlap, 0x5000, 2, 0x5000, buf, sizeof(buf), &len, 8);
+    assert(r.status == TRACE_ERR_UNSUPPORTED_INSN);
+    assert(len == 0);
+
+    const uint32_t ldp_overlap[] = {0xa8c10060U, 0xd65f03c0U}; /* ldp x0,x0,[x3],#16 */
+    len = 0;
+    r = lift_a64_trace(ldp_overlap, 0x5000, 2, 0x5000, buf, sizeof(buf), &len, 8);
+    assert(r.status == TRACE_ERR_UNSUPPORTED_INSN);
+    assert(len == 0);
 }
 
 int main(void) {
@@ -235,6 +374,12 @@ int main(void) {
     test_budget_self_loop_and_invalid_inputs();
     test_buffer_and_fixup_bounds();
     test_indirect_branch_blr_br_and_mem();
+    test_blr_x30_reads_target_before_link_write();
+    test_xzr_and_sp_operand_roles();
+    test_runtime_ret_guard();
+    test_xzr_sp_across_supported_data_ops();
+    test_constrained_pair_overlaps_rejected();
+    test_xzr_discard_and_pair_memory();
     printf("TEST_A64_TRACE_LIFTER_ALL_PASS\n");
     return 0;
 }

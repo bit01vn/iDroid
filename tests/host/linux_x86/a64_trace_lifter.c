@@ -85,8 +85,37 @@ static void store_guest_x(X64Buf *e, int gidx, int xreg) {
     store_guest_field(e, (uint32_t)(gidx * 8), xreg);
 }
 
+enum { REG31_ZR, REG31_SP };
+
+static void mov_r64_imm64(X64Buf *e, int r, uint64_t imm);
+
+static void load_a64_reg(X64Buf *e, int host, int guest, int role31) {
+    if (guest == 31 && role31 == REG31_ZR) mov_r64_imm64(e, host, 0);
+    else load_guest_x(e, host, guest);
+}
+
+static void store_a64_reg(X64Buf *e, int guest, int host, int role31) {
+    if (guest != 31 || role31 == REG31_SP) store_guest_x(e, guest, host);
+}
+
+static void cmp_r64_r64(X64Buf *e, int a, int b);
+static void store_guest_pc(X64Buf *e, int xreg);
+static void store_guest_field(X64Buf *e, uint32_t offset, int xreg);
+
 static void store_guest_pc(X64Buf *e, int xreg) {
     store_guest_field(e, (uint32_t)offsetof(GuestState, pc), xreg);
+}
+
+static void emit_trace_exit(X64Buf *e, TraceExitReason reason) {
+    mov_r64_imm64(e, 1, (uint64_t)reason);
+    store_guest_field(e, (uint32_t)offsetof(GuestState, trace_exit), 1);
+}
+
+static void emit_return_exit(X64Buf *e) {
+    load_guest_x(e, 0, 30);
+    store_guest_pc(e, 0);
+    emit_trace_exit(e, TRACE_EXIT_RETURN);
+    emit_u8(e, 0xc3);
 }
 
 static void load_zf(X64Buf *e, int xreg) {
@@ -254,7 +283,7 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
         if (!is_movk) {
             mov_r64_imm64(e, 0, imm16 << (hw * 16));
         } else {
-            load_guest_x(e, 0, rd);
+            load_a64_reg(e, 0, rd, REG31_ZR);
             uint64_t mask = ~(0xffffULL << (hw * 16));
             mov_r64_imm64(e, 1, mask);
             emit_rex(e, 1, 1, 0, 0);
@@ -265,7 +294,7 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
             emit_u8(e, 0x09);
             emit_u8(e, 0xc8); /* or rax, rcx */
         }
-        store_guest_x(e, rd, 0);
+        store_a64_reg(e, rd, 0, REG31_ZR);
         return 1;
     }
 
@@ -275,9 +304,9 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
         int rn = (int)((insn >> 5) & 31);
         uint32_t imm12 = (insn >> 10) & 0xfffU;
         if ((insn >> 22) & 1) imm12 <<= 12;
-        load_guest_x(e, 0, rn);
+        load_a64_reg(e, 0, rn, REG31_SP);
         if (imm12) add_r64_imm32(e, 0, (int32_t)imm12);
-        store_guest_x(e, rd, 0);
+        store_a64_reg(e, rd, 0, REG31_SP);
         return 1;
     }
 
@@ -287,9 +316,9 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
         int rn = (int)((insn >> 5) & 31);
         uint32_t imm12 = (insn >> 10) & 0xfffU;
         if ((insn >> 22) & 1) imm12 <<= 12;
-        load_guest_x(e, 0, rn);
+        load_a64_reg(e, 0, rn, REG31_SP);
         if (imm12) sub_r64_imm32(e, 0, (int32_t)imm12);
-        store_guest_x(e, rd, 0);
+        store_a64_reg(e, rd, 0, REG31_SP);
         return 1;
     }
 
@@ -297,8 +326,8 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
     if ((insn & 0xffe0ffe0U) == 0xaa0003e0U) {
         int rd = (int)(insn & 31);
         int rm = (int)((insn >> 16) & 31);
-        load_guest_x(e, 0, rm);
-        store_guest_x(e, rd, 0);
+        load_a64_reg(e, 0, rm, REG31_ZR);
+        store_a64_reg(e, rd, 0, REG31_ZR);
         return 1;
     }
 
@@ -306,11 +335,11 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
     if ((insn & 0xff200000U) == 0x8b000000U) {
         int rd = (int)(insn & 31), rn = (int)((insn >> 5) & 31), rm = (int)((insn >> 16) & 31);
         int shift = (int)((insn >> 22) & 3), imm6 = (int)((insn >> 10) & 63);
-        load_guest_x(e, 0, rn);
-        load_guest_x(e, 1, rm);
+        load_a64_reg(e, 0, rn, REG31_ZR);
+        load_a64_reg(e, 1, rm, REG31_ZR);
         if (!apply_shift(e, 1, shift, imm6)) return 0;
         add_r64_r64(e, 0, 1);
-        store_guest_x(e, rd, 0);
+        store_a64_reg(e, rd, 0, REG31_ZR);
         return 1;
     }
 
@@ -318,11 +347,11 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
     if ((insn & 0xff200000U) == 0xcb000000U) {
         int rd = (int)(insn & 31), rn = (int)((insn >> 5) & 31), rm = (int)((insn >> 16) & 31);
         int shift = (int)((insn >> 22) & 3), imm6 = (int)((insn >> 10) & 63);
-        load_guest_x(e, 0, rn);
-        load_guest_x(e, 1, rm);
+        load_a64_reg(e, 0, rn, REG31_ZR);
+        load_a64_reg(e, 1, rm, REG31_ZR);
         if (!apply_shift(e, 1, shift, imm6)) return 0;
         sub_r64_r64(e, 0, 1);
-        store_guest_x(e, rd, 0);
+        store_a64_reg(e, rd, 0, REG31_ZR);
         return 1;
     }
 
@@ -330,11 +359,11 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
     if ((insn & 0xff200000U) == 0xca000000U) {
         int rd = (int)(insn & 31), rn = (int)((insn >> 5) & 31), rm = (int)((insn >> 16) & 31);
         int shift = (int)((insn >> 22) & 3), imm6 = (int)((insn >> 10) & 63);
-        load_guest_x(e, 0, rn);
-        load_guest_x(e, 1, rm);
+        load_a64_reg(e, 0, rn, REG31_ZR);
+        load_a64_reg(e, 1, rm, REG31_ZR);
         if (!apply_shift(e, 1, shift, imm6)) return 0;
         xor_r64_r64(e, 0, 1);
-        store_guest_x(e, rd, 0);
+        store_a64_reg(e, rd, 0, REG31_ZR);
         return 1;
     }
 
@@ -342,22 +371,22 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
     if ((insn & 0xffe08000U) == 0x9b000000U) {
         int rd = (int)(insn & 31), rn = (int)((insn >> 5) & 31);
         int rm = (int)((insn >> 16) & 31), ra = (int)((insn >> 10) & 31);
-        load_guest_x(e, 0, rn);
-        load_guest_x(e, 1, rm);
+        load_a64_reg(e, 0, rn, REG31_ZR);
+        load_a64_reg(e, 1, rm, REG31_ZR);
         imul_r64_r64(e, 0, 1);
         if (ra != 31) {
-            load_guest_x(e, 2, ra);
+            load_a64_reg(e, 2, ra, REG31_ZR);
             add_r64_r64(e, 0, 2);
         }
-        store_guest_x(e, rd, 0);
+        store_a64_reg(e, rd, 0, REG31_ZR);
         return 1;
     }
 
     /* SUBS Xzr, Xn, Xm (CMP Xn, Xm: 0xeb00001f) */
     if ((insn & 0xffe0fc1fU) == 0xeb00001fU) {
         int rn = (int)((insn >> 5) & 31), rm = (int)((insn >> 16) & 31);
-        load_guest_x(e, 0, rn);
-        load_guest_x(e, 1, rm);
+        load_a64_reg(e, 0, rn, REG31_ZR);
+        load_a64_reg(e, 1, rm, REG31_ZR);
         cmp_r64_r64(e, 0, 1);
         sete_al(e);
         store_zf(e, 0);
@@ -367,14 +396,15 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
     /* STP pre-index [Xn, #imm7]! (0xa9800000..0xa9bf...) */
     if ((insn & 0xffc00000U) == 0xa9800000U) {
         int rt1 = (int)(insn & 31), rt2 = (int)((insn >> 10) & 31), rn = (int)((insn >> 5) & 31);
+        if (rn != 31 && (rn == rt1 || rn == rt2)) return 0; /* writeback overlap is constrained-unpredictable */
         int32_t imm7 = (int32_t)sign_extend((insn >> 15) & 0x7fU, 7);
         int32_t off = imm7 * 8;
-        load_guest_x(e, 2, rn);
+        load_a64_reg(e, 2, rn, REG31_SP);
         if (off < 0) sub_r64_imm32(e, 2, -off); else add_r64_imm32(e, 2, off);
-        store_guest_x(e, rn, 2);
-        load_guest_x(e, 0, rt1);
+        store_a64_reg(e, rn, 2, REG31_SP);
+        load_a64_reg(e, 0, rt1, REG31_ZR);
         store_mem_r64(e, 2, 0, 0);
-        load_guest_x(e, 0, rt2);
+        load_a64_reg(e, 0, rt2, REG31_ZR);
         store_mem_r64(e, 2, 8, 0);
         return 1;
     }
@@ -382,15 +412,16 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
     /* LDP post-index [Xn], #imm7 (0xa8c00000..0xa8ff...) */
     if ((insn & 0xffc00000U) == 0xa8c00000U) {
         int rt1 = (int)(insn & 31), rt2 = (int)((insn >> 10) & 31), rn = (int)((insn >> 5) & 31);
+        if (rt1 == rt2 || (rn != 31 && (rn == rt1 || rn == rt2))) return 0; /* constrained-unpredictable overlap */
         int32_t imm7 = (int32_t)sign_extend((insn >> 15) & 0x7fU, 7);
         int32_t off = imm7 * 8;
-        load_guest_x(e, 2, rn);
+        load_a64_reg(e, 2, rn, REG31_SP);
         load_mem_r64(e, 0, 2, 0);
-        store_guest_x(e, rt1, 0);
+        store_a64_reg(e, rt1, 0, REG31_ZR);
         load_mem_r64(e, 0, 2, 8);
-        store_guest_x(e, rt2, 0);
+        store_a64_reg(e, rt2, 0, REG31_ZR);
         if (off < 0) sub_r64_imm32(e, 2, -off); else add_r64_imm32(e, 2, off);
-        store_guest_x(e, rn, 2);
+        store_a64_reg(e, rn, 2, REG31_SP);
         return 1;
     }
 
@@ -398,8 +429,8 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
     if ((insn & 0xffc00000U) == 0xf9000000U) {
         int rt = (int)(insn & 31), rn = (int)((insn >> 5) & 31);
         int32_t off = (int32_t)(((insn >> 10) & 0xfffU) * 8U);
-        load_guest_x(e, 2, rn);
-        load_guest_x(e, 0, rt);
+        load_a64_reg(e, 2, rn, REG31_SP);
+        load_a64_reg(e, 0, rt, REG31_ZR);
         store_mem_r64(e, 2, off, 0);
         return 1;
     }
@@ -408,9 +439,9 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
     if ((insn & 0xffc00000U) == 0xf9400000U) {
         int rt = (int)(insn & 31), rn = (int)((insn >> 5) & 31);
         int32_t off = (int32_t)(((insn >> 10) & 0xfffU) * 8U);
-        load_guest_x(e, 2, rn);
+        load_a64_reg(e, 2, rn, REG31_SP);
         load_mem_r64(e, 0, 2, off);
-        store_guest_x(e, rt, 0);
+        store_a64_reg(e, rt, 0, REG31_ZR);
         return 1;
     }
 
@@ -418,12 +449,13 @@ static int lift_nonbranch_insn(X64Buf *e, uint32_t insn) {
 }
 
 static void emit_indirect_branch_exit(X64Buf *e, int rn, int is_blr, uint64_t pc) {
+    load_a64_reg(e, 2, rn, REG31_ZR);
     if (is_blr) {
         mov_r64_imm64(e, 0, pc + 4);
         store_guest_x(e, 30, 0);
     }
-    load_guest_x(e, 0, rn);
-    store_guest_pc(e, 0);
+    store_guest_pc(e, 2);
+    emit_trace_exit(e, TRACE_EXIT_INDIRECT_BRANCH);
     emit_u8(e, 0xc3);
 }
 
@@ -432,6 +464,24 @@ static int pc_in_bounds(uint64_t pc, uint64_t base_pc, size_t n_insns) {
     uint64_t rel = pc - base_pc;
     if ((rel & 3ULL) != 0) return 0;
     return (rel >> 2) < (uint64_t)n_insns;
+}
+
+static void emit_guarded_inlined_ret(X64Buf *e, uint64_t predicted_pc) {
+    load_guest_x(e, 0, 30);
+    mov_r64_imm64(e, 1, predicted_pc);
+    cmp_r64_r64(e, 0, 1);
+    emit_u8(e, 0x0f);
+    emit_u8(e, 0x84); /* je predicted path */
+    size_t equal_fixup = e->len;
+    emit_u32(e, 0);
+    store_guest_pc(e, 0);
+    mov_r64_imm64(e, 1, TRACE_EXIT_RETURN);
+    store_guest_field(e, (uint32_t)offsetof(GuestState, trace_exit), 1);
+    emit_u8(e, 0xc3);
+    if (!e->overflow) {
+        int32_t rel = (int32_t)e->len - (int32_t)(equal_fixup + 4);
+        memcpy(e->buf + equal_fixup, &rel, sizeof(rel));
+    }
 }
 
 static TraceCompileStatus lift_cold_exit_block(
@@ -453,7 +503,7 @@ static TraceCompileStatus lift_cold_exit_block(
         uint32_t insn = insns[(epc - base_pc) / 4];
 
         if (insn == 0xd65f03c0U) { /* RET */
-            emit_u8(e, 0xc3);
+            emit_return_exit(e);
             return e->overflow ? TRACE_ERR_OUTPUT_FULL : TRACE_OK;
         }
         if ((insn & 0xfffffc1fU) == 0xd63f0000U) { /* BLR Xn */
@@ -520,6 +570,13 @@ TraceCompileResult lift_a64_trace(
     size_t start_len = *out_len_inout;
     X64Buf e = {.buf = out_buf, .len = start_len, .cap = out_cap, .overflow = 0};
 
+    mov_r64_imm64(&e, 0, 0);
+    store_guest_field(&e, (uint32_t)offsetof(GuestState, trace_exit), 0);
+    if (e.overflow) {
+        res.status = TRACE_ERR_OUTPUT_FULL;
+        return res;
+    }
+
     LabelMap labels[MAX_LABELS];
     int n_labels = 0;
     BranchFixup fixups[MAX_FIXUPS];
@@ -559,10 +616,15 @@ TraceCompileResult lift_a64_trace(
         /* RET (d65f03c0) */
         if (insn == 0xd65f03c0U) {
             if (sp_depth > 0) {
+                emit_guarded_inlined_ret(&e, ret_stack[sp_depth - 1]);
+                if (e.overflow) {
+                    res.status = TRACE_ERR_OUTPUT_FULL;
+                    return res;
+                }
                 pc = ret_stack[--sp_depth];
                 continue;
             }
-            emit_u8(&e, 0xc3);
+            emit_return_exit(&e);
             if (e.overflow) {
                 res.status = TRACE_ERR_OUTPUT_FULL;
                 return res;
@@ -632,7 +694,7 @@ TraceCompileResult lift_a64_trace(
                 res.fail_pc = pc;
                 return res;
             }
-            load_guest_x(&e, 0, rt);
+            load_a64_reg(&e, 0, rt, REG31_ZR);
             test_r64_r64(&e, 0, 0);
             emit_u8(&e, 0x0f);
             emit_u8(&e, 0x84);

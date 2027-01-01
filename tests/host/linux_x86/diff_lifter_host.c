@@ -51,12 +51,14 @@ int main(void) {
         gs.x[30] = sentinel_ret;
         gs.x[31] = stack_top;
         gs.pc = tc->entry_pc;
+        gs.trace_exit = 0;
 
         TraceCacheEntry cache[32];
         size_t n_cache = 0;
         size_t jit_used = 0;
         int rejected = 0;
         int dispatch_steps = 0;
+        int runtime_exits = 0;
 
         while (gs.pc != sentinel_ret && dispatch_steps < 1000) {
             dispatch_steps++;
@@ -83,7 +85,10 @@ int main(void) {
             /* Execute trace; for top-level RET (when trace doesn't overwrite gs.pc), assume return to x[30] */
             uint64_t prev_pc = gs.pc;
             ((trace_fn)(jit + hit->jit_off))(&gs);
-            if (hit->res.exit_reason == TRACE_EXIT_RETURN && gs.pc == prev_pc) {
+            if (gs.trace_exit != 0) {
+                /* Runtime side exit (for example, an inlined RET whose LR changed). */
+                runtime_exits++;
+            } else if (hit->res.exit_reason == TRACE_EXIT_RETURN && gs.pc == prev_pc) {
                 gs.pc = gs.x[30];
             } else if (hit->res.exit_reason == TRACE_EXIT_INDIRECT_BRANCH) {
                 /* BLR/BR wrote target to gs.pc */
@@ -95,18 +100,41 @@ int main(void) {
             continue;
         }
         if (rejected != 0 || dispatch_steps >= 1000) {
-            printf("CASE %s INVALID_TRACE\n", tc->name);
+            printf("CASE %s HARNESS_FAILURE reason=%s steps=%d\n", tc->name,
+                   rejected == 2 ? "cache_capacity" : "dispatch_limit", dispatch_steps);
             continue;
         }
 
         int64_t sp_delta = (int64_t)(gs.x[31] - stack_top);
-        uint64_t sh = fnv1a_hash(gstack, 4096);
-        printf("CASE %s sp_delta=%lld stack_hash=%016llx",
-               tc->name, (long long)sp_delta, (unsigned long long)sh);
-        for (int r = 0; r < 29; ++r) {
-            printf(" x%d=%016llx", r, (unsigned long long)gs.x[r]);
+        for (size_t off = 0; off + sizeof(uint64_t) <= 4096; off += sizeof(uint64_t)) {
+            uint64_t word;
+            memcpy(&word, gstack + off, sizeof(word));
+            if (word >= (uint64_t)(uintptr_t)gstack &&
+                word < (uint64_t)(uintptr_t)(gstack + 4096)) {
+                word = 0x8887ff80ULL + (word - (uint64_t)(uintptr_t)gstack);
+                memcpy(gstack + off, &word, sizeof(word));
+            }
         }
-        printf("\n");
+        uint64_t sh = fnv1a_hash(gstack, 4096);
+        printf("CASE %s pc=%016llx sp_delta=%lld zf=%016llx stack_hash=%016llx",
+               tc->name, (unsigned long long)gs.pc, (long long)sp_delta,
+               (unsigned long long)gs.zf, (unsigned long long)sh);
+        for (int r = 0; r < 29; ++r) {
+            uint64_t v = gs.x[r];
+            if (v >= (uint64_t)(uintptr_t)gstack &&
+                v < (uint64_t)(uintptr_t)(gstack + 4096)) {
+                v = 0x8887ff80ULL + (v - (uint64_t)(uintptr_t)gstack);
+            }
+            printf(" x%d=%016llx", r, (unsigned long long)v);
+        }
+        uint64_t x29 = gs.x[29];
+        if (x29 >= (uint64_t)(uintptr_t)gstack &&
+            x29 < (uint64_t)(uintptr_t)(gstack + 4096)) {
+            x29 = 0x8887ff80ULL + (x29 - (uint64_t)(uintptr_t)gstack);
+        }
+        printf(" x29=%016llx x30=%016llx runtime_exit=%llu runtime_exits=%d\n",
+               (unsigned long long)x29, (unsigned long long)gs.x[30],
+               (unsigned long long)gs.trace_exit, runtime_exits);
     }
     return 0;
 }
