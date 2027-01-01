@@ -12,6 +12,23 @@ giữ bằng chứng lịch sử, gồm Cold B và smoke UI trên Y còn mở.
 > - **KPI 2 — Interactive Readiness (`A -> B`):** Measured separately (target `<= 3 s` if feasible).
 > - **KPI 3 — Full Session (`B`, `U`, browser):** Retained as mandatory regression guards; full interactive `<= 60 s` is a separate stretch goal.
 
+## 2027-01-01 — F1.1–F1.6 Correctness, Differential Testing, Reproducible Benchmark & C01 Coverage Fix
+
+- **Branch / Base:** `linux_amd64` (`a0be8139`).
+- **F1.1 & F1.2 (`tests/host/linux_x86/a64_trace_lifter.{h,c}`, `test_a64_trace_lifter.c`, `a64_trace_lifter_poc.c`) — PASS:**
+  - Fixed architectural `BL` `x30 = pc + 4`, `ADD`/`EOR`/`SUB` `LSL`/`LSR`/`ASR` (`ROR` explicitly rejected), complete cold exit block lifting, `B .` budget exhaustion (`TRACE_ERR_BUDGET_EXHAUSTED`), UBSan signed left shifts, W^X & buffer/fixup bounds, and `BLR`/`BR` side-exits.
+  - Verified with `gcc -Wall -Wextra -Werror -fsanitize=undefined,address` (`TEST_A64_TRACE_LIFTER_ALL_PASS`, `A64_LIFTER_OK`) and `clang -Wall -Wextra -Werror -fsanitize=undefined,address -fno-sanitize=function` (`TEST_A64_TRACE_LIFTER_ALL_PASS`).
+- **F1.3 Reproducible Benchmark (`scripts/bench_tier2_f1.py --iters 5`, `tests/host/linux_x86/arm64_dbt_bench.c`, `-O2`, no sanitizers):**
+  - `qemu_y` (`fc15fabd...`): `int_direct = 0.087397 s`, `indirect = 0.396837 s`, `calls = 0.582389 s`.
+  - `tier2_poc` (handwritten ceiling): `int_direct = 0.064589 s` (`1.35x`), `calls = 0.035527 s` (`16.39x`), `indirect = 0.028334 s` (`14.01x`).
+  - `a64_lifter_poc` (automatic A64 lifter): `int_direct = 0.080851 s` (`1.08x`), `calls = 0.078232 s` (**`7.44x`**), `compile_us = 16.06 µs`, `code_bytes = 1488 B`.
+- **F1.4 & F1.5 Differential Testing (`tests/host/linux_x86/test_a64_diff_qemu.py` vs `QEMU Y`) — PASS (`11/11`):**
+  - `10` `SUPPORTED_AND_MATCHED` (including `BL` `x30`, `LSL`/`LSR`/`ASR`, `CBZ`/`B.NE`, `STP`/`LDP`, `BLR` monomorphic, `BLR` bimorphic loop, `BR` 6-target dispatch) + `1` `UNSUPPORTED_AND_REJECTED` (`ADD` `ROR`).
+- **C01 Independent Metric Coverage (`scripts/collect_cgroup_process_cpu.py`, `scripts/test_collect_cgroup_process_cpu.py`) — PASS (`18/18`):**
+  - Decoupled `usage` and `throttled` interval validity/coverage (`usage_coverage`, `throttled_coverage`, `conflicting_duplicate_timestamps`) so missing `throttled` no longer drops valid `usage` intervals.
+- **Current Phase F Gate Status:**
+  - Handwritten performance ceiling: **PASS** | Automatic `calls` throughput fixture: **PASS** (`7.44x`) | Automatic indirect dispatch correctness: **PASS**, inline-PIC throughput: **NOT IMPLEMENTED** | Architectural correctness & Sanitizers: **PASS** | Guest coverage representativeness (F1.6): **`INSUFFICIENT_EVIDENCE`** | Production integration (F2): **DESIGN ONLY / BLOCKED** until F1.6 guest coverage is measured.
+
 ## 2027-01-01 — Phase F Backend Feasibility, Track A/B Verification & C01 Fixes
 
 - **Branch / Base:** `linux_amd64` (`ffb3fee7` -> `6b1cae34`).

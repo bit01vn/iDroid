@@ -65,19 +65,23 @@ Windowed cgroup breakdown (`Y07/cold/metrics.jsonl` + `c01-procs.jsonl`):
 
 ---
 
-## 6. Performance Model (`new_time = unaffected_time + accelerated_time / speedup`)
+## 6. Performance Model (`new_time = baseline_time - eligible + eligible / speedup + overhead`)
 
-Starting from Cold `Home A = 85.0 s` (target `60.0 s`, gap `25.0 s`):
-- **Conservative model** (only `SpringBoard` main thread TCG `36.0 s` + `t0 -> F` guest TCG `18.5 s` = `54.5 s` accelerated; `30.5 s` unaffected waits/host/syscalls):
-  - `1.25x`: `30.5 + 54.5 / 1.25 = 74.1 s`
-  - `1.50x`: `30.5 + 54.5 / 1.50 = 66.8 s`
-  - `2.00x`: `30.5 + 54.5 / 2.00 = 57.75 s` (**`<= 60 s`**)
-  - `3.00x`: `30.5 + 54.5 / 3.00 = 48.7 s`
-- **System-wide guest scaling model** (worker/IPC waits `~15.4 s` + runqueue `~6.7 s` also scale because all 210 guest PIDs run faster under `CPUQuota=1600%`; `accelerated_time ≈ 78.0 s`, `unaffected_time ≈ 7.0 s`):
-  - `1.25x`: `7.0 + 78.0 / 1.25 = 69.4 s`
-  - `1.50x`: `7.0 + 78.0 / 1.50 = 59.0 s` (**`<= 60 s`**)
-  - `2.00x`: `7.0 + 78.0 / 2.00 = 46.0 s`
-  - `3.00x`: `7.0 + 78.0 / 3.00 = 33.0 s`
+Starting from Cold `Home A = 85.0 s` (target `60.0 s`, gap `25.0 s`), using:
+`new_time = 85.0 - eligible_critical_path_time + eligible_critical_path_time / speedup + overhead`:
+
+| `eligible` | `speedup=1.5x` (`ov=0/3s`) | `speedup=2.0x` (`ov=0/3s`) | `speedup=3.0x` (`ov=0/3s`) | `speedup=5.0x` (`ov=0/3s`) | `speedup=7.0x` (`ov=0/3s`) |
+| ---: | --- | --- | --- | --- | --- |
+| `5 s` | `83.3 / 86.3 s` | `82.5 / 85.5 s` | `81.7 / 84.7 s` | `81.0 / 84.0 s` | `80.7 / 83.7 s` |
+| `10 s` | `81.7 / 84.7 s` | `80.0 / 83.0 s` | `78.3 / 81.3 s` | `77.0 / 80.0 s` | `76.4 / 79.4 s` |
+| `15 s` | `80.0 / 83.0 s` | `77.5 / 80.5 s` | `75.0 / 78.0 s` | `73.0 / 76.0 s` | `72.1 / 75.1 s` |
+| `20 s` | `78.3 / 81.3 s` | `75.0 / 78.0 s` | `71.7 / 74.7 s` | `69.0 / 72.0 s` | `67.9 / 70.9 s` |
+| `25 s` | `76.7 / 79.7 s` | `72.5 / 75.5 s` | `68.3 / 71.3 s` | `65.0 / 68.0 s` | `63.6 / 66.6 s` |
+| `30 s` | `75.0 / 78.0 s` | `70.0 / 73.0 s` | `65.0 / 68.0 s` | `61.0 / 64.0 s` | **`59.3 / 62.3 s`** |
+| `35 s` | `73.3 / 76.3 s` | `67.5 / 70.5 s` | `61.7 / 64.7 s` | **`57.0 / 60.0 s`** | **`55.0 / 58.0 s`** |
+
+- **Milestone thresholds (`overhead = 1 s`, `speedup = 7.0x`):** `80 s` requires `eligible >= 7.0 s`; `75 s` requires `>= 12.8 s`; `70 s` requires `>= 18.7 s`; `65 s` requires `>= 24.5 s`; **`60 s` requires `>= 30.3 s`** (or `>= 29.17 s` at `0 s` overhead).
+- **Guest coverage representativeness (F1.6):** Currently **`INSUFFICIENT_EVIDENCE`** — dynamic guest opcode mix, indirect-branch target diversity, hot-trace reuse, and unsupported instruction ratio on live iOS have not been profiled yet. We do **not** assume all `38 s` `SpringBoard` runtime or `18.5 s` startup is eligible for Tier-2.
 
 ---
 
@@ -114,15 +118,19 @@ Self-written static benchmark (`/tmp/arm64_dbt_bench.c`, compiled with `aarch64-
 
 **Key takeaway:** Single-block TCG optimizations (`Z1`, `Z2`, `E02-PFC`, `E02-JIT`) failed because straight-line TCG is already `1.24x–1.45x` of native, whereas **`calls` (`16.28x`) and `indirect` (`18.88x`)** cross TB boundaries and force `helper_lookup_tb_ptr` / CPU state flushes. Only **cross-block trace/region compilation** (inlining `bl`/`ret` with a host shadow return stack and polymorphic inline caches for `br xN`) addresses the `16x–19x` gap.
 
-### 9.1 Milestone F1 Tier-2 Trace PoCs (`tests/host/linux_x86/`)
-- **`tier2_trace_poc.c` (register-allocated x86_64 trace emitter, `compile_us=7.17 µs`, `code_bytes=435`):**
-  - `int_direct`: `0.067614 s` (`1.36x` vs QEMU `Y`)
-  - `calls` (`bl`/`ret` inlined): **`0.035329 s`** (**`16.61x` vs QEMU `Y` `0.586770 s`**)
-  - `indirect` (4-entry PIC): **`0.028716 s`** (**`14.14x` vs QEMU `Y` `0.405965 s`**)
-- **`a64_trace_lifter_poc.c` (automatic AArch64 32-bit opcode decoder -> cross-block `BL`/`RET` trace lifter, `compile_us=14.48 µs`, `code_bytes=1437`, unoptimized `GuestState` load/store):**
-  - `int_direct`: `0.081678 s` (`1.13x` vs QEMU `Y`)
-  - `calls` (`bl`/`ret` auto-inlined): **`0.075728 s`** (**`7.75x` vs QEMU `Y` `0.586770 s`**), bit-exact `sink` verified (`A64_LIFTER_OK`).
-- **Milestone F1 Gate (`>= 3x` on `calls`/`indirect`):** **PASSED** (`7.75x–16.61x`).
+### 9.1 Milestone F1 Reproducible Benchmark & Correctness Gates (`scripts/bench_tier2_f1.py --iters 5`, `-O2`)
+- **QEMU `Y` (`fc15fabd...`, 5-iter median):** `int_direct = 0.087397 s`, `indirect = 0.396837 s`, `calls = 0.582389 s`.
+- **`tier2_trace_poc.c` (handwritten ceiling, `compile_us = 7.52 µs`, `code_bytes = 435 B`):**
+  - `int_direct = 0.064589 s` (`1.35x`), `calls = 0.035527 s` (**`16.39x`**), `indirect = 0.028334 s` (**`14.01x`**).
+- **`a64_trace_lifter_poc.c` (automatic AArch64 lifter via `a64_trace_lifter.c`, `compile_us = 16.06 µs`, `code_bytes = 1488 B`):**
+  - `int_direct = 0.080851 s` (`1.08x`), `calls = 0.078232 s` (**`7.44x`**).
+- **F1.1–F1.5 Verification:**
+  - Handwritten performance ceiling: **PASS**.
+  - Automatic `calls` throughput fixture: **PASS** (`7.44x`).
+  - Automatic indirect dispatch: **PASS** for correctness (`BLR` monomorphic/bimorphic, `BR` 6-target differential vs `QEMU Y`); **NOT IMPLEMENTED** for inline-PIC throughput.
+  - Architectural correctness & Sanitizers (`test_a64_trace_lifter.c`, `test_a64_diff_qemu.py` — 10 `SUPPORTED_AND_MATCHED` + 1 `UNSUPPORTED_AND_REJECTED`): **PASS** (`-Wall -Wextra -Werror -fsanitize=undefined,address`).
+  - Guest coverage representativeness (F1.6): **`INSUFFICIENT_EVIDENCE`**.
+  - Production integration (F2): **DESIGN ONLY / BLOCKED** until F1.6 guest coverage is measured.
 
 ---
 
