@@ -237,6 +237,34 @@ interactive web viewer. See [Dockerfile](Dockerfile) and
 [docker-compose.yml](docker-compose.yml) to build locally or mount optional guest
 components.
 
+### Running on Linux x86_64 (experimental, `linux_amd64` branch)
+
+This fork's `linux_amd64` branch runs iPadOS user space on an ordinary x86_64 Linux desktop
+(Ubuntu 24.04 tested, WSL 2 partially) without an ARM64 VM. QEMU linux-user translates the
+arm64 `ikernel` and the guest's code to x86_64; guest `svc #0x80` calls are routed to
+`ikernel`, which answers them as on Android. Metal still goes through `reims-vgpu` and
+`metal2vulkan` to the host's Vulkan driver, and a web or native viewer shows the screen.
+
+Requirements: an x86_64 CPU, a Vulkan 1.3 GPU driver (NVIDIA tested), ~16 GB RAM, the
+cross toolchain listed in [UBUNTU_MIGRATION_GUIDE.md](docs/plans/UBUNTU_MIGRATION_GUIDE.md)
+and an iPad IPSW that you provide yourself.
+
+```sh
+scripts/build-linux-x86.sh                 # host tests, fwprep, arm64 ikernel
+scripts/idroid-x86 install-runtime
+scripts/idroid-x86 init --ipsw /path/to/Restore.ipsw --root ~/idroid-ipad/root --device iPad14,1
+scripts/idroid-x86 smoke
+scripts/idroid-x86 session start --root ~/idroid-ipad/root
+scripts/idroid-x86 show-full-ui --web      # or --native
+scripts/idroid-x86 session stop
+```
+
+Status: the Home Screen appears and accepts input, but this is a research port. On an
+i5-13500 with an NVIDIA GPU the Home Screen is confirmed after about 83 s from a cold boot
+and 73 s warm (the first frame is encoded after ~19 s). The branch is merged with upstream
+`main` regularly; see [LINUX_X86_HANDOFF.md](docs/plans/LINUX_X86_HANDOFF.md) for the current
+state and [LINUX_X86_BRANCH.md](docs/plans/LINUX_X86_BRANCH.md) for the sync procedure.
+
 ### Troubleshooting & bug reports
 
 Read [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before opening an issue. Right after the problem,
@@ -254,6 +282,7 @@ Want to build iDroid from source, inspect how it works, or contribute?
 | [docs/development.md](docs/development.md) | Running tests, `ikernel` options, remote panel/audio tools, and debugging |
 | [docs/tvos.md](docs/tvos.md), [docs/homeview.md](docs/homeview.md) | Using the Apple TV and HomeView systems, and how their firmware is prepared |
 | [docs/visionos.md](docs/visionos.md) | Running visionOS on one display, requirements, and controls |
+| [docs/plans/LINUX_X86_HANDOFF.md](docs/plans/LINUX_X86_HANDOFF.md), [linux-x86-host-kernel.md](docs/plans/linux-x86-host-kernel.md) | Linux x86_64 port: current state, host-kernel design, boot measurements |
 | [docs/layers.md](docs/layers.md) | Layered architecture and the contracts in `docs/contracts/` |
 | [docs/pacga.md](docs/pacga.md) | Rewriting trapping `pacga` instructions to stubs on cores without PAuth |
 | [docs/settings-and-translations.md](docs/settings-and-translations.md) | Android Settings layout and translation guidelines |
