@@ -109,6 +109,7 @@
 #include "display_out.hpp"
 #include "frame_hint.hpp"
 #include "frame_trace.hpp"
+#include "startup_trace.hpp"
 #include "gpu_perf.hpp"
 #include "peer_watch.hpp"
 #include "surface_writes.hpp"
@@ -332,6 +333,8 @@ static uint64_t record_now_ns() {
   return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
 }
 
+StartupTrace g_startup_trace(say, record_now_ns);
+
 constexpr uint64_t kProducer = offsetof(RgfxRingHeader, producer);
 constexpr uint64_t kCompletedSeqno = offsetof(RgfxRingHeader, completed_seqno);
 constexpr uint64_t kConsumer = offsetof(RgfxRingHeader, consumer);
@@ -534,11 +537,13 @@ class Host {
       config.memory_map = &ram_map;
       config.memory_map_is_partial = 1;
     }
+    g_startup_trace.mark(StartupTrace::DeviceCreateStart);
     RvgStatus status = rvg_graphics_device_create(&config, &device_);
     if (status != RVG_OK || !device_) {
       say("no graphics device (status %u)", status);
       return false;
     }
+    g_startup_trace.mark(StartupTrace::DeviceReady);
     pool_base_ = rvg_graphics_device_pool_range(device_, &pool_len_);
     if (pool_len_ > 0) pool_worker_ = std::thread([this] { pool_worker_loop(); });
     region_ = static_cast<volatile uint8_t*>(rvg_graphics_device_region(device_, &size_));
@@ -729,6 +734,7 @@ class Host {
             break;
           }
           client = new_client(fd);
+          if (client) g_startup_trace.mark(StartupTrace::FirstClientOpen);
           if (peer && client) {
             std::lock_guard<std::mutex> hold(lock_);
             conn_clients_[peer->id] = client;
@@ -824,6 +830,7 @@ class Host {
                 if (!ok)
                   unwaited = display_wait(fd, peer.get(), rq.in[3], rq.in[4], rq.in[5], &now) != kIOReturnSuccess;
                 if (frame) frame->mark(FrameTrace::Returned);
+                if (ok) g_startup_trace.mark(StartupTrace::FirstScanoutOk, "swap");
                 return ok;
               },
               [&] {
@@ -862,6 +869,7 @@ class Host {
                               rq.scalars_in > 3 ? static_cast<uint32_t>(rq.in[3]) : 0,
                               rq.scalars_in > 4 ? rq.in[4] : 0, frame ? &*frame : nullptr, 0, nullptr,
                               rq.scalars_in > 5 && rq.in[5] != 0);
+          if (rp.result == kIOReturnSuccess) g_startup_trace.mark(StartupTrace::FirstScanoutOk, "present");
           if (frame) {
             frame->mark(FrameTrace::Returned);
             frame->finish(static_cast<uint32_t>(rp.result));
@@ -1392,6 +1400,7 @@ class Host {
                 if (shared_pipelines_)
                   shared_pipelines_->answered(msg.bytes.data(), static_cast<uint32_t>(msg.bytes.size()),
                                               refused ? refused_key : nullptr);
+                if (!refused) g_startup_trace.mark(StartupTrace::FirstPipelineReady, "deferred");
                 deferred_answered = true;
               }
             }
@@ -2618,6 +2627,7 @@ class Host {
         RgfxRegionSpan spans[kRgfxMaxRegionSpans];
         const int span_count = rgfxRegionSpans(type, struct_in, size, spans);
         if (span_count < 0) return kIOReturnBadArgument;
+        if (pipeline) g_startup_trace.mark(StartupTrace::FirstPipelineRequest, c.name.c_str());
         {
           std::lock_guard<std::mutex> hold(lock_);
           for (int i = 0; i < span_count; i++)
@@ -2770,7 +2780,9 @@ class Host {
           RgfxPipelineReflection reflection = {};
           if (reply.size() >= sizeof reflection) {
             memcpy(&reflection, reply.data(), sizeof reflection);
-            if (reflection.status != RGFX_PIPELINE_OK) {
+            if (reflection.status == RGFX_PIPELINE_OK) {
+              g_startup_trace.mark(StartupTrace::FirstPipelineReady, c.name.c_str());
+            } else {
               pipeline_refused(c.name, type, struct_in, size, reflection.status);
               if (refusal_key) {
                 std::lock_guard<std::mutex> hold(lock_);
@@ -2786,6 +2798,7 @@ class Host {
           }
         }
         if (r != kIOReturnSuccess) return r;
+        if (!pipeline) g_startup_trace.mark(StartupTrace::FirstSubmitAccepted, c.name.c_str());
         if (type == RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN && size == sizeof(RgfxHeapTextureSizeAndAlign) &&
             reply.size() >= sizeof(RgfxSizeAndAlign)) {
           RgfxSizeAndAlign ans = {};
@@ -2936,6 +2949,7 @@ class Host {
         if (in[0] == RGFX_CONTROL_RING_ID) return kIOReturnBadArgument;
         if (g_trace) say("bell %s: %llu at %.2f", c.name.c_str(), (unsigned long long)in[0], trace_now_ms());
         write_reg(RGFX_REG_DOORBELL, static_cast<uint32_t>(in[0]));
+        g_startup_trace.mark(StartupTrace::FirstSubmitAccepted, c.name.c_str());
         return kIOReturnSuccess;
       }
       case kRgfxAccelMethodWaitCompletions: {
@@ -3373,7 +3387,10 @@ class Host {
         if (words[1] >= sizeof(RgfxCbComplete))
           memcpy(&status, const_cast<uint8_t*>(complete + RGFX_RING_HEADER_SIZE + at % data) +
                               offsetof(RgfxCbComplete, status), sizeof status);
-        if (finished(q, status == RGFX_CB_OK ? h.seqno : 0, h.seqno)) moved = std::max(moved, h.seqno);
+        if (finished(q, status == RGFX_CB_OK ? h.seqno : 0, h.seqno)) {
+          moved = std::max(moved, h.seqno);
+          if (status == RGFX_CB_OK) g_startup_trace.mark(StartupTrace::FirstCompletion, c.name.c_str());
+        }
         RgfxCbComplete done;
         if (g_verbose && words[1] >= sizeof done) {
           memcpy(&done, const_cast<uint8_t*>(complete + RGFX_RING_HEADER_SIZE + at % data), sizeof done);
@@ -5943,6 +5960,9 @@ static bool parse_wait_ms(const char* text, int* out) {
 
 int main(int argc, char** argv) {
   exit_on_sigterm();
+  if (const char* env = getenv("IDROID_GPU_STARTUP_TRACE")) {
+    if (!strcmp(env, "1")) g_startup_trace.enable();
+  }
   int arg = 1;
   const char* relay = nullptr;
   const char* driver = nullptr;
@@ -5968,6 +5988,8 @@ int main(int argc, char** argv) {
       g_trace_frames = true;
     } else if (!strcmp(argv[arg], "--trace-pipelines")) {
       g_trace_pipelines = true;
+    } else if (!strcmp(argv[arg], "--trace-startup")) {
+      g_startup_trace.enable();
     } else if (!strcmp(argv[arg], "--env") && arg + 1 < argc) {
       // NAME=VALUE, set before the library is loaded: its own switches, for a boot's own run.
       char* pair = strdup(argv[++arg]);
@@ -6000,6 +6022,7 @@ int main(int argc, char** argv) {
       break;
     }
   }
+  g_startup_trace.mark(StartupTrace::ProcessEntry);
   if (argc - arg != 1) {
     fprintf(stderr,
             "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"
