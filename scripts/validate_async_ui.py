@@ -343,6 +343,8 @@ def refresh_registry_overlay(args, merged):
             raise RuntimeError(f'fwprep registry refresh failed with exit {completed.returncode}')
         if not merged_after.get('registry.version') or not merged_after.get('registry.bin'):
             raise RuntimeError('fwprep did not leave a stamped registry in the overlay root')
+        if record['unserved_display_pipe']['merged_after']:
+            raise RuntimeError('fwprep registry refresh left unserved display pipe in overlay root')
         record['verified'] = True
         return record
     except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:

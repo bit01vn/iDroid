@@ -385,6 +385,26 @@ class UiRunnerTest(unittest.TestCase):
             self.assertFalse(saved['verified'])
             self.assertNotEqual(saved['source_before'], saved['source_after'])
 
+    def test_registry_refresh_rejects_unserved_display_pipe_remaining(self):
+        import subprocess
+        with tempfile.TemporaryDirectory(prefix='idroid-ui-registry-unserved-') as temp:
+            base = Path(temp)
+            source, merged, output = base / 'source', base / 'merged', base / 'output'
+            for root in (source, merged):
+                registry = root / runner.REGISTRY_RELATIVE
+                registry.mkdir(parents=True)
+                (registry / 'registry.version').write_text('pad-12\n')
+                (registry / 'registry.bin').write_bytes(b'prefix ' + runner.UNSERVED_DISPLAY_PIPE + b' suffix')
+            args = argparse.Namespace(source=source, output=output, fwprep=base / 'fwprep')
+            def stale_fwprep(command, **_kwargs):
+                return subprocess.CompletedProcess(command, 0, b'', b'')
+            with patch.object(runner.subprocess, 'run', side_effect=stale_fwprep):
+                with self.assertRaisesRegex(RuntimeError, 'unserved display pipe'):
+                    runner.refresh_registry_overlay(args, merged)
+            saved = json.loads((output / 'registry-refresh.json').read_text())
+            self.assertFalse(saved['verified'])
+            self.assertTrue(saved['unserved_display_pipe']['merged_after'])
+
     def test_refresh_registry_and_fwprep_must_be_paired(self):
         import sys
         required = ['--source', '/source', '--output', '/output', '--qemu', '/qemu',
