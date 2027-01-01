@@ -1,5 +1,21 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## URGENT PERFORMANCE REGRESSION — RESOLVED (2027-01-01)
+
+- **Regression:** Cold first frame jumped `+29.58 s` (`20.595 s -> 50.171 s`), Home A jumped `+34.35 s` (`85.604 s -> 119.956 s`), `memory.events.max` jumped `0 -> 1449..2532` (16.000 GiB), and visual flicker/blur appeared from logo to Home.
+- **Root Causes (verified by controlled bisection):**
+  1. **+30s first frame & flicker/blur:** `S6` ran with stale `~/.local/share/idroid-x86/runtime/bin/fwprep` (Dec 28, `4f7ad767...`), which returned `exit 0, output_bytes=0` and left `registry.version=pad-12` with `unserved_display_pipe=true` in the overlay, whereas `Y07` used `build/linux-x86_64/fwprep` (Dec 31, `pad-13`, `unserved_display_pipe=false`). Additionally, `scripts/validate_async_ui.py:refresh_registry_overlay` did not fail when `unserved_display_pipe.merged_after` remained `True` (fixed in `0eb7dd79`, RED->GREEN `41 tests OK, 4 skipped`).
+  2. **16 GiB memory ceiling (`memory.events.max=1449..2532`):** `S6` ran with older `~/.local/share/idroid-x86/runtime/bin/ikernel` (Dec 28, `d4933236...`, jetsam shed at level 20) instead of `build/linux-arm64/ikernel` (Dec 31, `b13fda4b...`, jetsam shed at levels 11/5). Swapping to `build/linux-arm64/ikernel` restored `memory.events.max=0` (`15.29–15.44 GiB`).
+  3. **Side finding (`gpu-host`):** `build/gpu-fresh-locked-20261229/host/bin/gpu-host` (`8eded485...`) produced black wallpaper and glyph noise in `idroid-bisect-pad13`; `~/.local/share/idroid-x86/runtime/bin/gpu-host` (`c1a117b0...`) renders cleanly.
+- **Recovered Baseline (2 independent cold/warm pairs, QEMU Y `fc15fabd`, `build/linux-arm64/ikernel`, `runtime/bin/gpu-host`, `build/linux-x86_64/fwprep` `pad-13`, `--gpu-host-any-core`, `CPUQuota=1600%`, `MemoryMax=16G`, TB 384/80, Surface 128):**
+  - **Run 1 (`/tmp/idroid-recover-1`):**
+    - Cold: `F_encode=20.892 s`, `F_poll=21.824 s`, `Home A=87.690 s`, `F->A=66.798 s`, `Home B=96.036 s`, `U=96.482 s`, `peak=15.312 GiB`, `memory.events.max=0`, `oom=0`, `oom_kill=0`, `exits=(0,0,0)`.
+    - Warm: `F_encode=19.874 s`, `F_poll=20.853 s`, `Home A=75.806 s`, `F->A=55.932 s`, `Home B=80.127 s`, `U=80.189 s`, `peak=15.438 GiB`, `memory.events.max=0`, `oom=0`, `oom_kill=0`, `exits=(0,0,0)`.
+  - **Run 2 (`/tmp/idroid-recover-2`):**
+    - Cold: `F_encode=20.396 s`, `F_poll=20.839 s`, `Home A=86.285 s`, `F->A=65.889 s`, `Home B=94.350 s`, `U=94.760 s`, `peak=15.286 GiB`, `memory.events.max=0`, `oom=0`, `oom_kill=0`, `exits=(0,0,0)`.
+    - Warm: `F_encode=19.597 s`, `F_poll=19.832 s`, `Home A=74.460 s`, `F->A=54.863 s`, `Home B=78.131 s`, `U=78.732 s`, `peak=15.286 GiB`, `memory.events.max=0`, `oom=0`, `oom_kill=0`, `exits=(0,0,0)`.
+- **Decision:** Baseline recovered within all recovery gates (Cold F 19–22 s, Warm F 18–21 s, Cold A <=90 s, Warm A <=80 s, `memory.events.max=0`). Safe to resume Boot 60s work after syncing `~/.local/share/idroid-x86/runtime/bin/{ikernel,fwprep}` if scripts invoke them directly.
+
 ## Current Status (2027-01-01)
 
 - **Base / Session Commits:** `51286e7b` (Group 1 A64 lifter & diff tests), `d5b22e50` (Group 3 PIC fixtures), `6e7d8ee5` (Group 5 F1.6 profiler & overhead screen), `8810236a` (Group 4 QEMU postfork reset patch & fixtures), `9b9c98b0` (Group 2 Boot60/Boot90/browser identity validation fix), `947517f0` (GPU startup monotonic milestones, default OFF).
