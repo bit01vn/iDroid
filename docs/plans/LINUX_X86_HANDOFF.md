@@ -1,5 +1,35 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## RUNTIME DEPLOYMENT & USER-PATH RECOVERY VERIFIED (2027-01-01)
+
+- **Base HEAD:** `39eb4ab6` (plus SOLID runtime preflight/sync/registry protection commit).
+- **Actual Deployed Runtime (`~/.local/share/idroid-x86/runtime/`):**
+  - `bin/ikernel`: `b13fda4b3f96a921406288346681b4e149e4a95d70bf1578271a125a1497059f` (synced from `build/linux-arm64/ikernel`)
+  - `bin/fwprep`: `a38ed9efee86a021c4caf833b0bd0b494d40657a8f04ff20edcbfc4c2d5cd044` (synced from `build/linux-x86_64/fwprep`)
+  - `bin/qemu-aarch64`: `fc15fabd587d2c9a62f6048c7683cc5187a2c05fdb089add73a8d9238477f080` (synced from QEMU Y `build/host-kernel-tools/qemu-native-o3-build/qemu-aarch64`)
+  - `bin/gpu-host` (PRESERVED): `c1a117b0460c0f7166992889192328a0ccdf8aa4d68f4098365e6a9ae12d0372`
+  - `lib/libreims_vgpu.so` (PRESERVED): `62f091a7cb38fbe441044d4d1732cb6ba2a9941785489f39eda21049cf5179c4`
+- **Registry (`~/idroid-ipad/root/System/Library/Caches/idroid/`):**
+  - Source & effective version: `pad-13` (`unserved_display_pipe=false`, `ext-display-subsystem` absent).
+  - Rollback backups:
+    - Runtime binaries: `~/.local/share/idroid-x86/runtime/backups/sync-20270101-125500/`
+    - Registry (`pad-12`): `~/.local/share/idroid-x86/runtime/backups/registry-pad12-20270101/`
+- **Permanent Regression Prevention:**
+  - Added SOLID preflight & transactional sync under `tools/linux_x86/{domain,application,infrastructure}/` and `tools/linux_x86/runtime_preflight_cli.py`, integrated into `scripts/idroid-x86`, `scripts/idroid-x86-ikernel`, and `tools/linux_x86/linux_session.py` (emits `runtime-manifest.json` per boot, refuses stale binaries/registries, preserves `gpu-host` by default on `install-runtime`).
+- **Normal User Launch Path Verification (`./scripts/idroid-x86 session start --root ~/idroid-ipad/root --gpu --translation-cache-mib 384 --surface-ram 128`, `IDROID_QEMU_BG_TB_MIB=80`):**
+  - `runtime-manifest.json` confirmed `overall_valid=true`, `gpu_host_preserved=true`, `pad-13`, `NVIDIA Vulkan ICD`, `host-network` + `host-audio` alive.
+  - `F_encode=17.549 s`, `Home A=77.060 s`, `Home B=86.077 s` (`b_confirmed`, distance `0.47`), `ChronodWidgetExtensionWatchdog=0`, `shed=0`, `gpu_device_lost=0`.
+- **2 Independent Cold/Warm Acceptance Pairs (Installed Runtime, `--full-host-services`, `--refresh-registry`, `--observe-home`, `--soak-after-b`, `CPUQuota=1600%`, `MemoryMax=16G`):**
+  - Pair 1 (`/tmp/idroid-user-accept-1`): Cold `F_poll=18.974 s`, `A=73.507 s`, `B=77.958 s`, `U=78.207 s`; Warm `F_poll=18.942 s`, `A=71.803 s`, `B=76.184 s`, `U=76.763 s`.
+  - Pair 2 (`/tmp/idroid-user-accept-2`): Cold `F_poll=18.952 s`, `A=71.991 s`, `B=76.630 s`, `U=77.013 s`; Warm `F_poll=19.981 s`, `A=72.079 s`, `B=76.062 s`, `U=76.782 s`.
+- **Verdict Breakdown:**
+  - `TIMING_RECOVERED`: **PASS** (Cold F ~19s <=22s, Warm F ~19-20s <=21s, Cold A ~72-73.5s <=90s, Warm A ~71.8-72.1s <=80s).
+  - `MEMORY_RECOVERED`: **PASS** (jetsam shed 34–51, `oom=0`, `oom_kill=0`).
+  - `DEPLOYMENT_VERIFIED`: **PASS** (`runtime-manifest.json` + SHA256s + `pad-13`).
+  - `WATCHDOG_NON_REGRESSION`: **PASS** (`ChronodWidgetExtensionWatchdog=1` per run in accept-1/2, `0` in normal boot; `healthy=unknown` preserved in `report_boot60.py`).
+  - `FULL_SERVICE_VERIFIED`: **PARTIAL** (`host-network` and `host-audio` alive before stop; functional audio/network/Settings not exercised by automated script).
+  - `VISUAL_ACCEPTANCE`: **PASS** (`a/b-confirmed` distance ~0.47, `gpu_device_lost=0`).
+
 ## URGENT PERFORMANCE REGRESSION — RESOLVED (2027-01-01)
 
 - **Regression:** Cold first frame jumped `+29.58 s` (`20.595 s -> 50.171 s`), Home A jumped `+34.35 s` (`85.604 s -> 119.956 s`), `memory.events.max` jumped `0 -> 1449..2532` (16.000 GiB), and visual flicker/blur appeared from logo to Home.
@@ -16,7 +46,9 @@
     - Warm: `F_encode=19.597 s`, `F_poll=19.832 s`, `Home A=74.460 s`, `F->A=54.863 s`, `Home B=78.131 s`, `U=78.732 s`, `peak=15.286 GiB`, `memory.events.max=0`, `oom=0`, `oom_kill=0`, `exits=(0,0,0)`.
 - **Decision:** Baseline recovered within all recovery gates (Cold F 19–22 s, Warm F 18–21 s, Cold A <=90 s, Warm A <=80 s, `memory.events.max=0`). Safe to resume Boot 60s work after syncing `~/.local/share/idroid-x86/runtime/bin/{ikernel,fwprep}` if scripts invoke them directly.
 
-## Current Status (2027-01-01)
+## Current Status (2027-01-01 — SUPERSEDED by Root Cause & Recovery sections above)
+
+> **SUPERSEDED:** The attribution below blaming the entire delay on `16 GiB` memory pressure was superseded by controlled bisection: registry `pad-12` / unserved display pipe (`ext-display-subsystem`) caused the `+30 s` first-frame regression and flicker/blur, while old `ikernel` (`d4933236...`) caused the `16 GiB` memory ceiling (`memory.events.max > 0`). Benchmark recovery did not automatically mean persistent user runtime deployment was complete; see the top section for verified user-path deployment.
 
 - **Base / Session Commits:** `51286e7b` (Group 1 A64 lifter & diff tests), `d5b22e50` (Group 3 PIC fixtures), `6e7d8ee5` (Group 5 F1.6 profiler & overhead screen), `8810236a` (Group 4 QEMU postfork reset patch & fixtures), `9b9c98b0` (Group 2 Boot60/Boot90/browser identity validation fix), `947517f0` (GPU startup monotonic milestones, default OFF).
 - **Working Tree:** `docs/plans/LINUX_X86_REVIEW_VI.md` left untracked (pre-existing doc, ownership unverified).
