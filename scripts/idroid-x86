@@ -13,9 +13,16 @@
 set -eu
 
 ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
-TRANSLATOR="${IDROID_QEMU_AARCH64:-$ROOT/build/host-kernel-tools/qemu-user-build/qemu-aarch64}"
-if [ -z "${IDROID_QEMU_AARCH64:-}" ] && [ "${IDROID_SESSION_SHARED_TB:-0}" = "1" ] && [ -x "$ROOT/build/host-kernel-tools/qemu-shared-build/qemu-aarch64" ]; then
+DEFAULT_QEMU_Y="$ROOT/build/host-kernel-tools/qemu-native-o3-build/qemu-aarch64"
+DEFAULT_QEMU_USER="$ROOT/build/host-kernel-tools/qemu-user-build/qemu-aarch64"
+if [ -n "${IDROID_QEMU_AARCH64:-}" ]; then
+  TRANSLATOR="$IDROID_QEMU_AARCH64"
+elif [ "${IDROID_SESSION_SHARED_TB:-0}" = "1" ] && [ -x "$ROOT/build/host-kernel-tools/qemu-shared-build/qemu-aarch64" ]; then
   TRANSLATOR="$ROOT/build/host-kernel-tools/qemu-shared-build/qemu-aarch64"
+elif [ -x "$DEFAULT_QEMU_Y" ]; then
+  TRANSLATOR="$DEFAULT_QEMU_Y"
+else
+  TRANSLATOR="$DEFAULT_QEMU_USER"
 fi
 IKERNEL="${IDROID_IKERNEL:-$ROOT/build/linux-arm64/ikernel}"
 HELPER="${IDROID_EXEC_HELPER:-$ROOT/build/native-exec-validation/exec-validation-helper}"
@@ -64,14 +71,33 @@ stage_native_runtime() {
 }
 
 cmd_install_runtime() {
+  INCLUDE_GPU=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --dir) RUNTIME_DIR="$2"; shift 2 ;;
+      --include-gpu) INCLUDE_GPU=1; shift ;;
       *) echo "idroid-x86 install-runtime: unknown arg $1" >&2; exit 2 ;;
     esac
   done
-  stage_native_runtime 1
-  require_bins
+  if [ "$INCLUDE_GPU" = "1" ]; then
+    PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m tools.linux_x86.runtime_preflight_cli sync \
+      --repo-root "$ROOT" \
+      --runtime-dir "$RUNTIME_DIR" \
+      --qemu-source "$TRANSLATOR" \
+      --ikernel-source "$IKERNEL" \
+      --fwprep-source "$FWPREP" \
+      --helper-source "$HELPER" \
+      --include-gpu
+  else
+    PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m tools.linux_x86.runtime_preflight_cli sync \
+      --repo-root "$ROOT" \
+      --runtime-dir "$RUNTIME_DIR" \
+      --qemu-source "$TRANSLATOR" \
+      --ikernel-source "$IKERNEL" \
+      --fwprep-source "$FWPREP" \
+      --helper-source "$HELPER"
+  fi
+  python3 "$ROOT/tools/linux_x86/panel_runtime.py" "$ROOT" "$RUNTIME_DIR"
   echo "Staged native Linux runtime into: $RUNTIME_DIR/bin"
   ls -lh "$RUNTIME_DIR/bin"
 }
@@ -173,6 +199,8 @@ cmd_session_lifecycle() {
   fi
   export IDROID_SESSION_REPOSITORY="$ROOT"
   export IDROID_X86_STATE="$STATE_DIR"
+  export IDROID_X86_RUNTIME_DIR="$RUNTIME_DIR"
+  export IDROID_FWPREP="$FWPREP"
   PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m tools.linux_x86.linux_session "$@"
 }
 

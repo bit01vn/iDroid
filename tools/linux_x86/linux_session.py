@@ -379,6 +379,32 @@ class LinuxSession:
                 state["shared_tb_dir"] = str(shared_tb_dir)
             children = []
             optional_children = []
+            # Run preflight validation before launching any guest or host-service children.
+            if environment.get("IDROID_SKIP_RUNTIME_PREFLIGHT") != "1" and (root / "System/Library/Caches/idroid").is_dir():
+                from tools.linux_x86.application.use_cases.validate_runtime_preflight_use_case import (
+                    ValidateRuntimePreflightUseCase,
+                )
+                from tools.linux_x86.infrastructure.adapters.filesystem_runtime_adapter import (
+                    FilesystemRuntimeAdapter,
+                )
+                adapter = FilesystemRuntimeAdapter()
+                repo_root = Path(environment.get("IDROID_SESSION_REPOSITORY", str(Path(__file__).resolve().parents[2])))
+                runtime_dir = Path(environment.get("IDROID_X86_RUNTIME_DIR", str(Path.home() / ".local/share/idroid-x86/runtime")))
+                manifest = ValidateRuntimePreflightUseCase(adapter, adapter, adapter).build_manifest(
+                    repo_root=repo_root,
+                    runtime_dir=runtime_dir,
+                    guest_root=root,
+                    env=environment,
+                    auto_refresh_registry=(
+                        getattr(arguments, "refresh_registry", False)
+                        or environment.get("IDROID_AUTO_REFRESH_REGISTRY") == "1"
+                    ),
+                )
+                (self.directory / "runtime-manifest.json").write_text(
+                    json.dumps(manifest.to_dict(), indent=2) + "\n", encoding="utf-8"
+                )
+                if not manifest.overall_valid:
+                    raise RuntimeError("runtime preflight failed: " + "; ".join(manifest.failures))
             try:
                 panel = Path(os.environ.get("IDROID_SESSION_PANEL", str(
                     Path(os.environ["IDROID_SESSION_REPOSITORY"]) / "docker/web-panel.py")))
@@ -626,6 +652,8 @@ def main():
                         help="start Linux gpu-host and pass --gpu SOCKET to ikernel")
     parser.add_argument("--surface-ram", type=int, default=256,
                         help="surface RAM size in MiB for gpu-host (default 256)")
+    parser.add_argument("--refresh-registry", action="store_true",
+                        help="refresh stale guest registry via fwprep before boot")
     arguments = parser.parse_args()
     if arguments.host_location and not arguments.web_port:
         parser.error("--host-location requires a nonzero --web-port")
