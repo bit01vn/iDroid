@@ -1,5 +1,194 @@
 # iDroid Linux `x86_64` Port — Progress & Handoff
 
+## Current Status (2027-01-01)
+
+- **Base / Session Commits:** `51286e7b` (Group 1 A64 lifter & diff tests), `d5b22e50` (Group 3 PIC fixtures), `6e7d8ee5` (Group 5 F1.6 profiler & overhead screen), `8810236a` (Group 4 QEMU postfork reset patch & fixtures), `9b9c98b0` (Group 2 Boot60/Boot90/browser identity validation fix), `947517f0` (GPU startup monotonic milestones, default OFF).
+- **Working Tree:** `docs/plans/LINUX_X86_REVIEW_VI.md` left untracked (pre-existing doc, ownership unverified).
+- **Current Baseline (QEMU Y `fc15fabd`, `CPUQuota=1600%`, `MemoryMax=16G`, TB 384/80, Surface 128, pad-13):**
+  - Historical S00: Cold F/A/B/U `19.235 / 83.349 / 91.915 / 91.986 s`; Warm `19.032 / 73.121 / 76.689 / 77.150 s`. Historical Y07 Cold: `F_encode=20.595 s`, `Home A=85.604 s`, peak `15.72 GiB`, `memory.events.max=0`.
+  - Fresh live Y control (`/tmp/idroid-s6-y-control`, `--full-host-services`): Cold `F=50.922 s`, `Home A=119.811 s`, `Home B=123.419 s`, `U=124.090 s`, `A->B=3.608 s`, `peak=16.000 GiB`, `memory.events.max=2532`, `exits=(0,0,0)`; Warm `F=50.897 s`, `Home A=116.323 s`, `Home B=120.511 s`, `U=121.193 s`, `A->B=4.188 s`, `peak=16.000 GiB`, `memory.events.max=1893`, `exits=(0,0,0)`.
+  - Fresh Y07-matched cold (`/tmp/idroid-s6-y-match`, no `--full-host-services`): `F=50.909 s`, `Home A=119.956 s`, `Home B=125.614 s`, `U=126.348 s`, `A->B=5.658 s`, `peak=16.000 GiB`, `memory.events.max=1449`, `exits=(0,0,0)`.
+  - **Deviation RCA:** Both fresh runs hit the `16 GiB` cgroup ceiling (`memory.events.max > 0`), causing kernel memory reclaim/swap thrashing that delays first frame (`50.9 s` vs `20.6 s`) and Home A (`120.0 s` vs `85.6 s`). No S7 candidate was run against this >5%-deviated baseline.
+- **Gates:** `G0 PARTIAL`, `G1 PASS` (tested subset), `G2 PARTIAL / research-only`, `G3 INSUFFICIENT_EVIDENCE`, `G4 INSUFFICIENT_EVIDENCE`, `G5 DESIGN_ONLY`. **F2 IMPLEMENTATION NO-GO.**
+- **Verified Results:**
+  - Boot60/Boot90/browser/audit: `42 tests OK` (`test_report_boot60.py`, `test_report_boot90.py`, `test_report_boot60_browser.py`, `test_audit_boot60_windows.py`); fixed `first`/`confirmed` `stream`/`generation`/`revision`/same-revision timestamp contradiction false positives and added `--mode home-a`.
+  - Full scripts suite: `497 tests OK, 5 skipped` (`PYTHONPATH=.:scripts python3 -m unittest discover -s scripts -p 'test_*.py'`).
+  - A64 lifter & differential: `TEST_A64_TRACE_LIFTER_ALL_PASS` (GCC ASan/UBSan, `detect_leaks=0`), `test_a64_diff_qemu.py` (`1 test OK`), `test_indirect_pic_auto.py` + `test_indirect_pic_fused.py` (`2 tests OK`).
+  - F1.6 profiler overhead verdict: **STOP** current QEMU plugin sampling (`+6.92%..+14.26%` process-wall overhead, dominated by per-TB inline decrement + conditional check in `f1_6_sampled_profile.c`).
+  - Translation substrate: 3 pre-existing baseline QEMU `linux-user` failures (`translated_shared_clone_test.c` with/without `--sigchld`, `translated_private_files_test.c`) identical on Y and repaired QEMU.
+- **Blockers:**
+  1. Live boot hits `MemoryMax=16G` (`memory.events.max=1449..2532`), inflating `F` and `Home A` by ~30–34 s vs historical Y07.
+  2. `build/linux-gpu/host/lib/libreims_vgpu.so` ABI (`RvgGraphicsDeviceConfig`) mismatches `build/gpu-patches/reims-vgpu` headers (`status 1` on `rvg_graphics_device_create`), blocking `IDROID_GPU_STARTUP_TRACE=1` live boot until `libreims_vgpu_c.so` is rebuilt from `build/gpu-patches/reims-vgpu`.
+- **Next Action:** Rebuild `libreims_vgpu_c.so` from `build/gpu-patches/reims-vgpu` so `gpu-host --trace-startup` runs cleanly, and diagnose why current guest/host working set crosses `16 GiB` (vs Y07's `15.72 GiB`) before screening an S7 startup optimization.
+
+## 2027-01-01 — Continuation: fork repair, fused PIC and sampler screen
+
+Experimental results only; **F2 remains NO-GO**, G3/G4 remain
+INSUFFICIENT_EVIDENCE. No live guest boot, Home A improvement, commit or push.
+QEMU Y is unchanged. Earlier checkpoints below retain their historical scope.
+
+- The isolated QEMU patch repairs the child vCPU registry and adds an API 6
+  postfork callback. API 5 modules still load (minimum API remains 2), but the
+  original exact profiler does not reset inherited counters. Six fork scenarios
+  pass, including nested/sibling forks, worker fork and child pthread creation;
+  the chained-entry counters remain exactly 9,999 each. Fresh patched-source
+  plugins-on build and fixture pass. Plugins-off verification is a header/stub
+  compilation, not a complete plugins-off rebuild.
+- The new renewal sampler resets child state: seven process profiles and nine
+  parallel thread epochs pass validation. Tests cover countdown reconstruction,
+  discontinuities, bounds, slot reuse and fork reset with GCC/Clang ASan/UBSan.
+  It samples TB entries and observed next-TB transitions, not retired instructions,
+  architectural target operands or return-predictor accuracy. `tb_id` is an
+  opaque shape key. Output is written at process exit; terminated processes can
+  lose capture. No live streaming or representative boot coverage is established.
+- Three paired/interleaved overhead runs on the same repaired QEMU **fail 3%**:
+  exact counter +8.94–13.24%; sampling period 8192 +11.24–14.26%; period 32768
+  +6.92–9.99% process wall time. Lower callback frequency does not remove the
+  per-TB instrumentation cost. Hardware perf access was denied; no sysctl changed.
+- Fused PIC, capacity four: 1/2/4/6/16 targets yield 3.11/3.38/4.06/3.80/2.48x
+  versus Y in the synthetic C-driven workload. Four targets are all-hit; six and
+  sixteen retain 31.25% and 75% fallback. One target regresses against the unfused
+  control (6.490 vs 5.216 ms). These are not full lifted-loop or boot speedups.
+- Validation: scripts suite **494 tests OK, 5 skipped**. Translation substrate
+  suite returns 1 on both Y and repaired QEMU for the same three clone/descriptor
+  checks; routing, process_vm, DCZ, mremap, lookup, dispatch and JIT cacheline
+  checks pass. This suite is not reported as wholly green.
+
+Evidence (local, ignored): `build/phase-f-followup/manifest.json`,
+`build/phase-f1.6-fork/fresh-validation/`,
+`build/phase-f1.6-fork/patch-check/plugins-off-check.json`,
+`build/phase-f-followup/pic/report.json`,
+`build/phase-f-followup/sampler-bench/run-h86hv0u3/report.json`,
+`build/phase-f-followup/sampler-fork/run.json`, and
+`build/phase-f-followup/sampler-parallel/summary.json`.
+Build/check commands: `scripts/build_qemu_f1_6_fork_fix.sh`,
+`scripts/build_f1_6_sampler.sh`, `python3 scripts/test_f1_6_sampler_state.py`,
+`python3 scripts/test_qemu_f1_6_sampler.py`,
+`python3 scripts/bench_f1_6_sampler.py --repeats 3`.
+See [PIC follow-up](LINUX_X86_PHASE_F_PIC_FOLLOWUP.md) and
+[profiler review](LINUX_X86_PHASE_F_PROFILER_REVIEW.md).
+
+
+## 2027-01-01 — Phase F review checkpoint (current working tree)
+
+**Quyết định hiện tại:** C5 tiếp tục ở mức nghiên cứu; chưa cho phép tích hợp F2.
+Không có phép đo boot live mới hoặc bằng chứng đạt Home A ≤60 s trong phiên này.
+Các checkpoint bên dưới giữ nguyên làm lịch sử; nhãn PASS cũ chỉ áp dụng cho
+bộ fixture và cấu hình của chính checkpoint đó.
+
+1. **Identity:** `linux_amd64`, base HEAD `d28139a038beb6af4ef1da5168daa2f85506596e`,
+   cộng working tree chưa commit. `docs/plans/LINUX_X86_REVIEW_VI.md` đã có sẵn,
+   chưa được theo dõi lúc bắt đầu và được giữ nguyên. Harness: Codex; exact lead
+   model unknown; bảy tác nhân phụ thực tế dùng `gpt-6-luna`, tối đa ba chạy đồng
+   thời. Không commit/push/publish, không đổi runtime sản phẩm.
+2. **Baseline:** hash QEMU Y được kiểm tra lại:
+   `fc15fabd587d2c9a62f6048c7683cc5187a2c05fdb089add73a8d9238477f080`.
+   CPU i5-13500 khớp; metadata source xác nhận `iPad14,1`, `27.2.1` /
+   `24B156`; phiên runtime STOPPED. S00 vẫn là bằng chứng lịch sử:
+   cold F/A/B/U `19.235/83.349/91.915/91.986 s`; warm
+   `19.032/73.121/76.689/77.150 s`. Không coi quota/RAM/GPU của S00 là cấu hình
+   đang hiệu lực cho benchmark host tổng hợp.
+3. **Hoàn tất:** sửa BLR X30, vai trò XZR/SP theo toán hạng, guard RET theo LR
+   thực và runtime PC/exit tag, từ chối pair overlap không an toàn; mở rộng
+   differential, prototype indirect guard/PIC cô lập, báo cáo KPI riêng, replay
+   mẫu số CPU và thiết kế F2. Xem [correctness](LINUX_X86_PHASE_F_CORRECTNESS.md),
+   [coverage](LINUX_X86_PHASE_F_GUEST_COVERAGE.md),
+   [performance model](LINUX_X86_PHASE_F_PERFORMANCE_MODEL.md),
+   [F2](LINUX_X86_PHASE_F2_INTEGRATION.md) và
+   [GPU/stability](LINUX_X86_PHASE_F_GPU_STABILITY.md).
+4. **Còn thiếu / BLOCKED:** GPU ban đầu bị sandbox che khuất; preflight
+   ngoài sandbox xác nhận GTX 1660 Ti, driver `595.112.13`, `nvidia-smi` trả 0.
+   Không thay GPU hoặc dùng software Vulkan. QEMU plugin đã tái hiện
+   `plugins/core.c:292` với fork + parent thread + child pthread; Y qua cùng fixture.
+   Profiler inline +15.48%, lấy mẫu target/100 +18.41%, đều trượt ngưỡng 3%. F1.6 chưa có dữ liệu live, cửa sổ F/A/B,
+   mapping host TID, coverage critical path, trace reuse hoặc invalidation đầy đủ.
+5. **Giới hạn correctness:** PoC chỉ có Z, không phải NZCV/FP/SIMD và cơ chế
+   phục hồi signal/fault đầy đủ của QEMU. Oracle giữ x16/x17 làm scratch;
+   so terminal state với pointer normalization có mô tả. ASan/UBSan không chứng
+   minh leak sạch; LeakSanitizer tắt do giới hạn môi trường. Các lỗi đã sửa
+   không phải nguyên nhân boot Y vì lifter chưa được dùng trong runtime.
+6. **Benchmark đã xác minh:** năm lượt xen kẽ, single-process, GCC `-O2`,
+   ngoài scope boot: QEMU calls median `0.575576 s`; auto trước sửa
+   `0.084917 s`, sau sửa `0.080963 s` (`7.11x` so Y). Code `1488 → 1799 B`;
+   compile+RX median sau sửa `17.76 us`. Lượt đầu sau sửa chậm hơn 3.34%,
+   lượt cuối nhanh hơn 4.66%; không quy biến động đó cho guard hoặc kết luận
+   latency compile cải thiện. Cả hai raw report được giữ lại.
+   Số liệu này không phải tăng tốc boot. Chi tiết indirect/profiler và gate G2
+   được chốt trong phần kết quả cuối của checkpoint bên dưới.
+7. **Measurement:** Home A, A→B, B, U, browser receipt, service liveness và health
+   được báo riêng; `pass` server vẫn giữ U≤60 s và kiểm tra toàn phiên cũ.
+   Browser CLI yêu cầu cả health và dịch vụ. Không biến unknown thành PASS.
+   Y07 cold raw F→A `65.008393270 s`, phủ `64.018711994 s` (98.478%),
+   CPU `969.423154 s`; t0→14 s phủ `13.002650297 s` và CPU `97.851728 s`.
+   `64.02 s` là phần có mẫu; `65.009 s` là hiệu hai số F/A đã làm tròn.
+   `7.5255` CPU trên giây có mẫu khác `6.9894` CPU trên giây toàn cửa sổ 14 s.
+8. **Gates:** G0 PARTIAL (hash/artifact được kiểm tra, live control chưa lặp lại);
+   G1 chỉ PASS trong tập hỗ trợ được thử; G2 chưa được coi PASS tổng quát từ calls;
+   G3/G4 INSUFFICIENT_EVIDENCE; G5 DESIGN_ONLY. Không có Boot60 acceptance.
+9. **Reproduction / artifacts:** lệnh chính ở dưới và trong các tài liệu liên kết.
+   Manifest, source/binary hashes, raw benchmark output, red regressions và replay
+   nằm trong ignored `build/phase-f-session/`; profiler trong `build/phase-f1.6/`.
+10. **Bước tiếp theo:** hoàn tất đường đo động có overhead và độ phủ được xác minh,
+    giải quyết fork/thread và overhead profiler trước live, giữ Y làm đối chứng; chỉ
+    dùng E trên đường găng và chi phí thực để chọn mốc 80/75/70/65/60 s.
+
+```sh
+python3 -m unittest discover -s scripts -p 'test_*boot60*.py'
+python3 scripts/test_collect_cgroup_process_cpu.py
+ASAN_OPTIONS=detect_leaks=0 python3 tests/host/linux_x86/test_a64_diff_qemu.py
+python3 scripts/bench_tier2_f1.py --iters 5 \
+  --out-dir build/phase-f-session/after --json-out build/phase-f-session/f1-benchmark.json
+python3 scripts/audit_boot60_windows.py /tmp/ewidgets-eaddwnge/Y07/cold \
+  --output build/phase-f-session/y07-windows.json
+python3 -m unittest discover -s scripts -p 'test_analyze_f1_6_tb_profile.py'
+```
+
+### Kết quả chốt và trạng thái nghiệm thu
+
+- **Verification PASS:** GCC/Clang strict unit binaries; GCC và Clang ASan+UBSan
+  (LeakSanitizer tắt; Clang function metadata check không áp dụng tại biên JIT);
+  15 fixture differential (14 supported matched, 1 unsupported rejected); PIC
+  Clang sanitizer smoke; 75 test Boot60, 18 collector, 10 analyzer profiler.
+  Toàn bộ `scripts/test_*.py`: 478 test, OK với 5 skip khi chạy ngoài sandbox.
+  Lượt restricted trước đó có 25 socket PermissionError, không được tính PASS;
+  log cả hai lượt được giữ lại. `git diff --check` sạch.
+- **G2 FAIL cho screen PIC tổng quát hiện tại:** final interleaved 1M iterations ×
+  5 repeats, capacity cố định 4: 1/2/4/6/16 đích đạt
+  `3.95x / 3.26x / 2.13x / 2.69x / 4.09x` so QEMU Y. Bốn đích gần như all-hit
+  vẫn trượt 3x; 16 đích có khoảng 75% fallback decoder. Không dùng kết quả đó
+  thay thế throughput trace tổng quát. Lượt grouped và provisional được giữ
+  trong `build/phase-f-session/indirect/`, không chọn theo tốc độ.
+- **F1.6 diagnostic:** inline counters đếm đúng hai TB được nối trực tiếp,
+  mỗi TB 9.999 lần trong fixture sạch. Cùng fixture fork/thread qua trên Y,
+  nhưng binary bật plugin tái hiện assertion `plugins/core.c:292` và child status
+  `0x86`. Runner trả 2 để báo gate failure. Kết quả root chạy lại trên module
+  cuối ở `build/phase-f-session/final-profiler-fixture/`.
+- **Overhead FAIL:** ba cặp synthetic, không plugin `1.4570 s`, inline counters
+  `1.6826 s` (+15.48%), lấy mẫu target/100 `1.7253 s` (+18.41%); ngưỡng 3%.
+  Bản callback đầu +108.5% chỉ là lịch sử. Không có số liệu guest live.
+- **KPI không thay đổi:** S00 Home A cold/warm vẫn là `83.349/73.121 s` lịch sử,
+  chưa đạt 60 s. Không có đo live mới cho B/U/browser/audio/network/Settings/Files
+  hoặc health/soak; không coi các synthetic test là nghiệm thu các phần đó.
+- **Quyết định:** **NO-GO tích hợp F2 với implementation hiện tại.** C5 chỉ tiếp
+  tục nghiên cứu có điều kiện, với giả thuyết mới về dispatch/side-exit và đường
+  profiler không lỗi, overhead đủ thấp. G3/G4 INSUFFICIENT_EVIDENCE; G5 DESIGN_ONLY.
+  GPU thật khả dụng ngoài sandbox; không lấy giới hạn sandbox làm lỗi driver.
+
+Lệnh bổ sung (fixture trả 2 khi tái hiện lỗi plugin là kết quả dự kiến):
+
+```sh
+python3 -m unittest discover -s scripts -p 'test_*.py'
+python3 tests/host/linux_x86/test_indirect_pic_auto.py
+python3 tests/host/linux_x86/bench_indirect_pic_auto.py \
+  --iters 1000000 --repeats 5 --targets 1,2,4,6,16 --capacities 1,2,4,6 \
+  --json-out build/phase-f-session/indirect/report.json
+scripts/build_f1_6_profiler.sh
+python3 scripts/test_qemu_f1_6_plugin_fixture.py \
+  --out build/phase-f-session/final-profiler-fixture
+```
+
+### Historical checkpoint evidence (superseded where noted above)
+
 **Tiếp theo — [Review pha 47 và kế hoạch boot toàn phiên ≤60 giây](LINUX_X86_BOOT_60S.md).**
 Bắt đầu từ S00 với Y private 384/80. T11 ghi nhận median đến khi observer xác nhận
 trang B là 95,292 s cold và 78,632 s warm. Chưa lượt nào đạt 60 s. T11 tắt

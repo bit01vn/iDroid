@@ -2,6 +2,54 @@
 
 # Linux x86_64 Phase F — Alternative Translation Backend Feasibility & Performance Model
 
+## 2027-01-01 — Continuation: fork repair, fused PIC and sampler screen
+
+Experimental results only; **F2 remains NO-GO**, G3/G4 remain
+INSUFFICIENT_EVIDENCE. No live guest boot, Home A improvement, commit or push.
+QEMU Y is unchanged. Earlier checkpoints below retain their historical scope.
+
+- The isolated QEMU patch repairs the child vCPU registry and adds an API 6
+  postfork callback. API 5 modules still load (minimum API remains 2), but the
+  original exact profiler does not reset inherited counters. Six fork scenarios
+  pass, including nested/sibling forks, worker fork and child pthread creation;
+  the chained-entry counters remain exactly 9,999 each. Fresh patched-source
+  plugins-on build and fixture pass. Plugins-off verification is a header/stub
+  compilation, not a complete plugins-off rebuild.
+- The new renewal sampler resets child state: seven process profiles and nine
+  parallel thread epochs pass validation. Tests cover countdown reconstruction,
+  discontinuities, bounds, slot reuse and fork reset with GCC/Clang ASan/UBSan.
+  It samples TB entries and observed next-TB transitions, not retired instructions,
+  architectural target operands or return-predictor accuracy. `tb_id` is an
+  opaque shape key. Output is written at process exit; terminated processes can
+  lose capture. No live streaming or representative boot coverage is established.
+- Three paired/interleaved overhead runs on the same repaired QEMU **fail 3%**:
+  exact counter +8.94–13.24%; sampling period 8192 +11.24–14.26%; period 32768
+  +6.92–9.99% process wall time. Lower callback frequency does not remove the
+  per-TB instrumentation cost. Hardware perf access was denied; no sysctl changed.
+- Fused PIC, capacity four: 1/2/4/6/16 targets yield 3.11/3.38/4.06/3.80/2.48x
+  versus Y in the synthetic C-driven workload. Four targets are all-hit; six and
+  sixteen retain 31.25% and 75% fallback. One target regresses against the unfused
+  control (6.490 vs 5.216 ms). These are not full lifted-loop or boot speedups.
+- Validation: scripts suite **494 tests OK, 5 skipped**. Translation substrate
+  suite returns 1 on both Y and repaired QEMU for the same three clone/descriptor
+  checks; routing, process_vm, DCZ, mremap, lookup, dispatch and JIT cacheline
+  checks pass. This suite is not reported as wholly green.
+
+Evidence (local, ignored): `build/phase-f-followup/manifest.json`,
+`build/phase-f1.6-fork/fresh-validation/`,
+`build/phase-f1.6-fork/patch-check/plugins-off-check.json`,
+`build/phase-f-followup/pic/report.json`,
+`build/phase-f-followup/sampler-bench/run-h86hv0u3/report.json`,
+`build/phase-f-followup/sampler-fork/run.json`, and
+`build/phase-f-followup/sampler-parallel/summary.json`.
+Build/check commands: `scripts/build_qemu_f1_6_fork_fix.sh`,
+`scripts/build_f1_6_sampler.sh`, `python3 scripts/test_f1_6_sampler_state.py`,
+`python3 scripts/test_qemu_f1_6_sampler.py`,
+`python3 scripts/bench_f1_6_sampler.py --repeats 3`.
+See [PIC follow-up](LINUX_X86_PHASE_F_PIC_FOLLOWUP.md) and
+[profiler review](LINUX_X86_PHASE_F_PROFILER_REVIEW.md).
+
+
 **Date:** 2027-01-01
 **Branch / Base:** `linux_amd64` (`6b1cae34`)
 **Primary KPI:** Cold & Warm **Home A `<= 60.0 s`** (`Boot 90s Home A` **PASSED** in Phase 47; `B`, `U`, and browser end-to-end are mandatory regression guards; `Full interactive <= 60 s` is a separate stretch goal).
@@ -12,7 +60,7 @@
 
 - **Guest execution:** Unmodified iOS/iPadOS (`iOS 27.2.1` / `24B156`) arm64e user-space processes + static arm64 `ikernel` (`kernel/`, C++20) running under **private QEMU 10.2 `linux-user` TCG** (`-O3 -march=native`, `384 MiB` foreground TB / `80 MiB` background TB, `--syscall-user-dispatch` / `SIGSYS`, `fork()` + COW, shared memory arena).
 - **Host graphics & I/O:** `gpu-host` (`reims-vgpu` + `metal2vulkan` -> NVIDIA Vulkan, `128 MiB` surface RAM), `web-panel`, `exec-validation-helper`, `shared-tb-writer`.
-- **Resource envelope (`Y`):** Ubuntu native, Intel Core i5-13500 (12 P-cores `0-11`, 8 E-cores `12-19`), NVIDIA Vulkan, `MemoryMax=16G`, `CPUQuota=1600%`, `pad-13` registry, no snapshot/resume.
+- **Resource envelope (`Y`):** Ubuntu native, Intel Core i5-13500 (12 logical CPUs on 6 P-cores `0-11`, 8 E-cores `12-19`), NVIDIA Vulkan, `MemoryMax=16G`, `CPUQuota=1600%`, `pad-13` registry, no snapshot/resume.
 
 ---
 
@@ -42,9 +90,9 @@ Verified on `Y07/cold` (`/tmp/ewidgets-eaddwnge/Y07/cold/`):
 ## 4. CPU Fan-out Evidence
 
 Windowed cgroup breakdown (`Y07/cold/metrics.jsonl` + `c01-procs.jsonl`):
-- `t0 -> 14 s`: `97.85 s` cgroup CPU (`7.5x` cores), `6.88 s` throttled.
+- `t0 -> 14 s`: `97.85 s` cgroup CPU, `6.88 s` throttled. Replay at base `d28139a0` covers `13.002650297 s` of the `14 s` window (92.876%): `7.5255` CPU per covered wall second; `6.9894` CPU per full-window second. Neither rate extrapolates the missing interval.
 - `14 s -> F`: `95.98 s` cgroup CPU (`16.0x` cores), `12.86 s` throttled (`ikernel` `1.97 s`, `gpu-host` `0.31 s`).
-- `F -> A` (`64.02 s`): `969.42 s` cgroup CPU (`15.1x` cores), **`81.65 s` throttled** (`75%` of total run throttling; `ikernel` `17.60 s`, `gpu-host` `4.46 s`, remaining `~97.7%` is guest daemon + widget execution under QEMU).
+- `F -> A` (`65.008393270 s` full window; `64.018711994 s` covered, 98.478%): `969.42 s` cgroup CPU (`15.1428` CPU per covered wall second; `14.9123` per full-window second), **`81.65 s` throttled** (`75%` of total run throttling; `ikernel` `17.60 s`, `gpu-host` `4.46 s`, remaining `~97.7%` is guest daemon + widget execution under QEMU).
 - Top `F -> A` consumers (`c01-procs.jsonl`): `SpringBoard` (`87.98 s`), `chronod` (`52.79 s`), `identityservicesd` (`49.79 s`), `trustd` (`42.44 s`), `audiomxd` (`30.29 s`), `StocksWidget` (`27.04 s`), `duetexpertd` (`21.43 s`), `locationd` (`19.60 s`), `WorldClockWidget` (`17.90 s`), `geod` (`17.47 s`).
 - **Respawn loop:** `/usr/libexec/asd` aborts `11` times in `Y07/cold/ikernel.log` (`namespace 1024 code 0x1: GS`, `8.12 s` CPU across 8 PIDs in `c01-procs.jsonl`, `~0.8%` of `F -> A` CPU). Fixing it is clean-up, not a `25 s` lever.
 
@@ -98,6 +146,31 @@ Starting from Cold `Home A = 85.0 s` (target `60.0 s`, gap `25.0 s`), using:
 - Preserves 100% of QEMU's verified `fork`/COW, `SUD`, `SIGSYS`, `mprotect`, and PAC/ARM64e semantics in Tier-1 while targeting hot cross-block traces (`bl`/`ret` + `br xN` indirect dispatch).
 
 ---
+
+## Current review qualification
+
+The current integration decision is **NO-GO for F2 with this implementation**.
+Final calls is `7.11x` in five interleaved fixture runs; automatic PIC at fixed
+capacity four reaches `3.95x/3.26x/2.13x/2.69x/4.09x` for 1/2/4/6/16 targets.
+The all-hit four-target screen misses 3x; the last row includes 75% decoder
+fallback. A firmware-free test reproduces the plugin fork/thread assertion;
+inline profiler overhead is +15.48%, above the 3% requirement. GPU availability
+was confirmed outside the restricted sandbox. G3/G4 remain insufficient; no live
+boot improvement or Boot60 success is claimed. See the current handoff and
+linked focused reports before interpreting the historical decisions below.
+
+The historical PASS labels below describe the fixtures tested at those checkpoints.
+The later review reproduced BLR X30, XZR/SP and modified-LR RET defects outside
+that corpus. The current working tree fixes them and expands verification; see
+[correctness checkpoint](LINUX_X86_PHASE_F_CORRECTNESS.md). They did not affect
+QEMU Y because the lifter has no production call sites. F1.6 remains
+INSUFFICIENT_EVIDENCE, with live collection blocked and profiler overhead not
+accepted. F2 remains DESIGN_ONLY; no standalone speedup proves Boot60.
+The raw Y07 replay uses collector sample-start timestamps. The often quoted
+`65.009 s` subtracts rounded F/A values; raw nanoseconds give `65.008393270 s`.
+Run `python3 scripts/audit_boot60_windows.py /tmp/ewidgets-eaddwnge/Y07/cold`
+to reproduce the separate window and covered denominators. Historical CPU
+figures are preserved, with their denominators clarified rather than rescaled.
 
 ## 9. Synthetic PoC Results (QEMU `Y` vs Native `x86_64` Ceiling)
 

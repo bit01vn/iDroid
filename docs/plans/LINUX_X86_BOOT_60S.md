@@ -13,8 +13,20 @@ và checkpoint mới nhất trong handoff.
 
 | Phép đo | Bắt đầu | Kết thúc | Điều kiện |
 |---|---|---|---|
+| **KPI chính Home A** | `result.start_ns` | `observation.a.confirmed.published_ns` | ≤60.000.000.000 ns, riêng từng lượt cold/warm; timing không thay thế health/toàn phiên |
 | Hồi quy Y | `result.start_ns` trước collector và lệnh start | `observation.b.readiness_upper_bound_ns` sau vuốt A → B | ≤60.000.000.000 ns mỗi lượt cold và warm |
 | Toàn phiên người dùng | Thao tác Start trước mọi chuẩn bị mỗi lần chạy | Trang B đã được trình duyệt hiển thị và xác nhận ổn định sau input thật qua viewer | ≤60.000.000.000 ns mỗi lượt cold và warm, bật đủ dịch vụ của cấu hình sử dụng |
+
+Checkpoint Phase F: `report_boot60.py` bổ sung `home_a_within_budget`,
+`a_to_b_within_3s`, thời gian B và U, delay observer/input và service liveness.
+Cột `within_budget`/`pass` lịch sử vẫn chấm U và các guard toàn phiên;
+Home A=59 s, U=65 s được chấm A PASS và toàn phiên FAIL. Thiếu B/soak không
+xóa timing A đã xác minh; health được đánh giá riêng và unknown không thành PASS.
+Browser reporter dùng thời gian receipt toàn phiên, kiểm tra health summary cùng
+t0 và dịch vụ; CLI thất bại khi `overall_pass` không đạt. Receipt không phải
+compositor presentation. Các artifact cũ vẫn đọc được, nhưng thiếu bằng chứng
+health không thể chứng minh nghiệm thu. Chưa có timestamp first-changed-frame
+trong observer này; báo unknown, không dùng B-first thay thế.
 
 A là trang Home đầu, B là trang kế sau vuốt ngang. Yêu cầu A ổn định,
 B đúng trang, cùng stream/generation, revision B tăng, B mới sau input.
