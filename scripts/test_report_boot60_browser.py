@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Browser receipt reporting validates identity and full-start timing."""
 import json
+import contextlib
+import io
 from pathlib import Path
 import tempfile
 import unittest
 
+import report_boot60_browser as browser_report
 from report_boot60_browser import phase_row
 from validate_async_ui import read_browser_observation
 
@@ -49,6 +52,33 @@ class BrowserReportTest(unittest.TestCase):
         self.write()
         self.assertEqual(phase_row(self.run, 'cold')['within_60s'], 'no')
 
+    def test_health_summary_must_match_this_boot_start(self):
+        for start, expected in ((200, 'yes'), (201, 'unknown'), (True, 'unknown'), (None, 'unknown')):
+            with self.subTest(start=start):
+                summary = {'window_monotonic_ns': {'start': start},
+                           'whole_run_cgroup_window': {'memory_events_delta': {'max': 0, 'oom': 0, 'oom_kill': 0}}}
+                (self.phase / 'metrics.jsonl.summary.json').write_text(json.dumps(summary))
+                for name in ('ikernel.log', 'gpu-host.log'):
+                    (self.phase / name).write_text('normal session')
+                row = phase_row(self.run, 'cold')
+                self.assertEqual(row['health'], expected)
+                self.assertEqual(row['overall_pass'], 'yes' if expected == 'yes' else 'no')
+
+    def test_primary_is_independent_of_full_interactive_and_health(self):
+        self.events[-1]['host_received_monotonic_ns'] += 1
+        self.write()
+        row = phase_row(self.run, 'cold')
+        self.assertEqual((row['home_a_within_60s'], row['within_60s'],
+                          row['health'], row['overall_pass']),
+                         ('yes', 'no', 'unknown', 'no'))
+
+    def test_missing_services_preserves_timing(self):
+        self.result['host_services_enabled'] = False
+        self.write()
+        row = phase_row(self.run, 'cold')
+        self.assertEqual((row['valid'], row['services_alive'], row['home_a_within_60s']),
+                         ('no', 'no', 'yes'))
+
     def test_missing_stale_future_and_wrong_identity(self):
         for mutation in ('missing', 'stale', 'future', 'identity'):
             with self.subTest(mutation=mutation):
@@ -63,6 +93,22 @@ class BrowserReportTest(unittest.TestCase):
                     self.events[1]['stream_id'] = 'different'
                 self.write()
                 self.assertEqual(phase_row(self.run, 'cold')['valid'], 'no')
+
+    def test_boolean_reference_and_cli_requires_overall_pass(self):
+        self.result['readiness_start_reference']['monotonic_ns'] = True
+        self.write()
+        self.assertEqual(phase_row(self.run, 'cold')['valid'], 'no')
+        self.result['readiness_start_reference']['monotonic_ns'] = 100
+        self.write()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(browser_report.main([str(self.run), '--phase', 'cold']), 1)
+
+    def test_mismatched_run_id_is_rejected(self):
+        self.result['run_id'] = 'other-run'
+        self.write()
+        row = phase_row(self.run, 'cold')
+        self.assertEqual((row['valid'], row['overall_pass']), ('no', 'no'))
+        self.assertIn('run_id', row['reason'])
 
 
 if __name__ == '__main__':

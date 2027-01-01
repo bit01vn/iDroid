@@ -31,6 +31,41 @@ def _stamp(value, label: str) -> int:
     return value
 
 
+def validate_snapshot_pair(first, confirmed, label: str) -> tuple[int | None, int]:
+    """Validate first/confirmed snapshot identity, revision monotonicity, and timestamps."""
+    if not isinstance(confirmed, dict):
+        raise ValueError(f"{label} confirmation missing")
+    c_stream = confirmed.get("stream")
+    c_gen = confirmed.get("generation")
+    c_rev = confirmed.get("revision")
+    if (not isinstance(c_stream, str) or not c_stream or
+            isinstance(c_gen, bool) or not isinstance(c_gen, int) or c_gen < 0 or
+            isinstance(c_rev, bool) or not isinstance(c_rev, int) or c_rev < 0):
+        raise ValueError(f"{label} confirmed stream/generation/revision invalid")
+    c_ns = _stamp(confirmed.get("published_ns"), f"{label} confirmed timestamp")
+    if first is None:
+        return None, c_ns
+    if not isinstance(first, dict):
+        raise ValueError(f"{label} first snapshot invalid")
+    f_ns = _stamp(first.get("published_ns"), f"{label} first timestamp")
+    if f_ns > c_ns:
+        raise ValueError(f"{label} first timestamp exceeds confirmed timestamp")
+    if "stream" in first and first["stream"] is not None:
+        if not isinstance(first["stream"], str) or not first["stream"] or first["stream"] != c_stream:
+            raise ValueError(f"{label} first/confirmed stream mismatch")
+    if "generation" in first and first["generation"] is not None:
+        f_gen = first["generation"]
+        if isinstance(f_gen, bool) or not isinstance(f_gen, int) or f_gen < 0 or f_gen != c_gen:
+            raise ValueError(f"{label} first/confirmed generation mismatch")
+    if "revision" in first and first["revision"] is not None:
+        f_rev = first["revision"]
+        if isinstance(f_rev, bool) or not isinstance(f_rev, int) or f_rev < 0 or f_rev > c_rev:
+            raise ValueError(f"{label} first/confirmed revision regression")
+        if f_rev == c_rev and f_ns != c_ns:
+            raise ValueError(f"{label} duplicate revision has conflicting timestamp")
+    return f_ns, c_ns
+
+
 def phase_row(run: Path, phase: str) -> dict:
     row = dict.fromkeys(FIELDS, "")
     row.update(run=run.name, phase=phase, valid="no")
@@ -65,9 +100,10 @@ def phase_row(run: Path, phase: str) -> dict:
         ac, bc = a.get("confirmed"), b.get("confirmed")
         if not isinstance(ac, dict) or not isinstance(bc, dict):
             raise ValueError("A or B confirmation missing")
-        a_first = _stamp(a.get("first", {}).get("published_ns") if isinstance(a.get("first"), dict) else None, "A first timestamp")
-        a_ns = _stamp(ac.get("published_ns"), "A confirmed timestamp")
-        b_ns = _stamp(bc.get("published_ns"), "B confirmed timestamp")
+        if not isinstance(a.get("first"), dict):
+            raise ValueError("A first snapshot missing")
+        a_first, a_ns = validate_snapshot_pair(a.get("first"), ac, "A")
+        _, b_ns = validate_snapshot_pair(b.get("first"), bc, "B")
         b_upper = _stamp(b.get("readiness_upper_bound_ns", b_ns), "B upper timestamp")
         identity = (ac.get("stream"), ac.get("generation"))
         if (not identity[0] or not isinstance(identity[1], int) or isinstance(identity[1], bool) or
