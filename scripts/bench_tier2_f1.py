@@ -10,6 +10,8 @@ import re
 import statistics
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -31,7 +33,7 @@ def sha256_file(path: Path) -> str:
 
 
 def run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, check=check)
+    return subprocess.run(cmd, capture_output=True, text=True, check=check, timeout=180)
 
 
 def compiler_version(cc: str) -> str:
@@ -91,6 +93,7 @@ def compile_targets(out_dir: Path) -> dict[str, dict]:
                 f"Failed to compile {name}: {' '.join(cmd)}\n{res.stderr}"
             )
         info[name] = {
+            "command": cmd,
             "compiler": cc,
             "compiler_version": compiler_version(cc),
             "flags": flags,
@@ -134,6 +137,7 @@ def summarize_samples(values: list[float]) -> dict[str, float]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline-lifter", type=Path, help="Optional standalone pre-fix lifter binary")
     parser.add_argument(
         "--iters",
         type=int,
@@ -166,6 +170,9 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.procs != 1:
+        print("--procs must be 1: standalone JIT fixtures are single-process", file=sys.stderr)
+        return 1
     if args.iters < 1:
         print("--iters must be >= 1", file=sys.stderr)
         return 1
@@ -173,6 +180,8 @@ def main() -> int:
         print(f"QEMU binary not found: {args.qemu}", file=sys.stderr)
         return 1
 
+    started_monotonic_ns = time.monotonic_ns()
+    started_utc = datetime.now(timezone.utc).isoformat()
     print(f"Compiling targets into {args.out_dir} (no sanitizers, -O2)...")
     build_info = compile_targets(args.out_dir)
     qemu_info = {
@@ -191,6 +200,9 @@ def main() -> int:
         ("a64_lifter_poc", [build_info["a64_lifter_poc"]["binary"]]),
     ]
 
+    if args.baseline_lifter:
+        runners.append(("a64_lifter_before", [str(args.baseline_lifter.resolve())]))
+    raw_outputs = []
     samples: dict[str, dict[str, list[float]]] = {name: {} for name, _ in runners}
     extra_meta: dict[str, dict[str, list[float]]] = {name: {} for name, _ in runners}
 
@@ -206,7 +218,14 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 1
+            raw_outputs.append(dict(iteration=it+1, runner=name, command=cmd,
+                                    stdout=res.stdout, stderr=res.stderr, returncode=res.returncode))
             walls, meta = parse_metrics(res.stdout)
+            expected = {"int_direct", "calls"} if name.startswith("a64_lifter") else {"int_direct", "calls", "indirect"}
+            if not expected.issubset(walls) or any(not v > 0 for v in walls.values()):
+                raise RuntimeError(f"Missing or invalid timing measurements from {name}: {res.stdout}")
+            if name.startswith("a64_lifter") and "A64_LIFTER_OK" not in res.stdout:
+                raise RuntimeError(f"Missing correctness marker from {name}")
             for k, v in walls.items():
                 samples[name].setdefault(k, []).append(v)
             for k, v in meta.items():
@@ -221,6 +240,19 @@ def main() -> int:
 
     report = {
         "git_head": git_head(),
+        "started_monotonic_ns": started_monotonic_ns,
+        "finished_monotonic_ns": time.monotonic_ns(),
+        "started_utc": started_utc,
+        "finished_utc": datetime.now(timezone.utc).isoformat(),
+        "source_sha256": {str(p.relative_to(REPO_ROOT)): sha256_file(p) for p in
+            (TEST_DIR / name for name in ("a64_trace_lifter.c", "a64_trace_lifter.h",
+                                         "a64_trace_lifter_poc.c", "tier2_trace_poc.c",
+                                         "arm64_dbt_bench.c"))},
+        "tracked_diff_sha256": hashlib.sha256(run_cmd(["git", "-C", str(REPO_ROOT), "diff", "--binary"]).stdout.encode()).hexdigest(),
+        "baseline_lifter": ({"path": str(args.baseline_lifter.resolve()),
+                              "sha256": sha256_file(args.baseline_lifter)} if args.baseline_lifter else None),
+        "raw_outputs": raw_outputs,
+        "environment_note": "Synthetic host test; no reference boot cgroup or live guest. Preserve this distinction.",
         "iters": args.iters,
         "procs": args.procs,
         "cold_blocks_note": (
