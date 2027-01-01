@@ -250,6 +250,13 @@ def summarize_cgroup_processes(
                 "covered_ns": 0,
                 "window_ns": window_ns,
                 "coverage_ratio": None,
+                "usage_covered_ns": 0,
+                "usage_coverage": None,
+                "usage_invalid_intervals": 0,
+                "throttled_covered_ns": 0,
+                "throttled_coverage": None,
+                "throttled_invalid_intervals": 0,
+                "conflicting_duplicate_timestamps": 0,
                 "skipped_intervals": 0,
                 "invalid_intervals": 0,
                 "max_gap_ns": 0,
@@ -274,6 +281,11 @@ def summarize_cgroup_processes(
 
     invalid_intervals = 0
     skipped_intervals = 0
+    conflicting_duplicate_timestamps = 0
+    usage_covered_ns = 0
+    usage_invalid_intervals = 0
+    throttled_covered_ns = 0
+    throttled_invalid_intervals = 0
     cgroup_usage_reset = False
     cgroup_usage_s_delta: float | None = None
     cgroup_throttled_s_delta: float | None = None
@@ -283,14 +295,12 @@ def summarize_cgroup_processes(
         throttled_valid = True
         usage_delta_usec = 0
         throttled_delta_usec = 0
-        valid_interval_count = 0
+        usage_valid_interval_count = 0
+        throttled_valid_interval_count = 0
         for i in range(1, len(samples)):
             prev_ts = int(samples[i - 1]["ts_ns"])
             curr_ts = int(samples[i]["ts_ns"])
             dt_ns = curr_ts - prev_ts
-            if dt_ns <= 0:
-                skipped_intervals += 1
-                continue
 
             prev_cpu = samples[i - 1].get("cpu_stat", {})
             curr_cpu = samples[i].get("cpu_stat", {})
@@ -299,35 +309,50 @@ def summarize_cgroup_processes(
             prev_throttled = prev_cpu.get("throttled_usec")
             curr_throttled = curr_cpu.get("throttled_usec")
 
-            pair_invalid = False
+            if dt_ns <= 0:
+                skipped_intervals += 1
+                if prev_usage != curr_usage or prev_throttled != curr_throttled:
+                    conflicting_duplicate_timestamps += 1
+                continue
+
+            usage_pair_invalid = False
             if prev_usage is None or curr_usage is None:
                 usage_valid = False
-                pair_invalid = True
+                usage_pair_invalid = True
+                usage_invalid_intervals += 1
             elif curr_usage < prev_usage:
                 cgroup_usage_reset = True
                 usage_valid = False
-                pair_invalid = True
-
-            if prev_throttled is None or curr_throttled is None:
-                throttled_valid = False
-                pair_invalid = True
-            elif curr_throttled < prev_throttled:
-                throttled_valid = False
-                pair_invalid = True
-
-            if pair_invalid:
-                invalid_intervals += 1
+                usage_pair_invalid = True
+                usage_invalid_intervals += 1
             else:
-                covered_ns += dt_ns
-                valid_interval_count += 1
+                usage_covered_ns += dt_ns
+                usage_valid_interval_count += 1
                 if dt_ns > max_gap_ns:
                     max_gap_ns = dt_ns
                 usage_delta_usec += curr_usage - prev_usage
+
+            throttled_pair_invalid = False
+            if prev_throttled is None or curr_throttled is None:
+                throttled_valid = False
+                throttled_pair_invalid = True
+                throttled_invalid_intervals += 1
+            elif curr_throttled < prev_throttled:
+                throttled_valid = False
+                throttled_pair_invalid = True
+                throttled_invalid_intervals += 1
+            else:
+                throttled_covered_ns += dt_ns
+                throttled_valid_interval_count += 1
                 throttled_delta_usec += curr_throttled - prev_throttled
 
-        if usage_valid and valid_interval_count > 0:
+            if usage_pair_invalid or throttled_pair_invalid:
+                invalid_intervals += 1
+
+        covered_ns = usage_covered_ns
+        if usage_valid and usage_valid_interval_count > 0:
             cgroup_usage_s_delta = usage_delta_usec / 1_000_000.0
-        if throttled_valid and valid_interval_count > 0:
+        if throttled_valid and throttled_valid_interval_count > 0:
             cgroup_throttled_s_delta = throttled_delta_usec / 1_000_000.0
 
     # Track each (pid, starttime) identity separately so PID reuse is never bridged.
@@ -464,7 +489,9 @@ def summarize_cgroup_processes(
         unobserved_or_short_lived_s = cgroup_usage_s_delta - observed_cpu_sum
         skew_s = unobserved_or_short_lived_s if unobserved_or_short_lived_s < 0.0 else 0.0
 
-    coverage_ratio = (covered_ns / window_ns) if window_ns > 0 else None
+    usage_coverage = (usage_covered_ns / window_ns) if window_ns > 0 else None
+    throttled_coverage = (throttled_covered_ns / window_ns) if window_ns > 0 else None
+    coverage_ratio = usage_coverage
 
     return {
         "window_ns": window_ns,
@@ -482,6 +509,13 @@ def summarize_cgroup_processes(
             "covered_ns": covered_ns,
             "window_ns": window_ns,
             "coverage_ratio": coverage_ratio,
+            "usage_covered_ns": usage_covered_ns,
+            "usage_coverage": usage_coverage,
+            "usage_invalid_intervals": usage_invalid_intervals,
+            "throttled_covered_ns": throttled_covered_ns,
+            "throttled_coverage": throttled_coverage,
+            "throttled_invalid_intervals": throttled_invalid_intervals,
+            "conflicting_duplicate_timestamps": conflicting_duplicate_timestamps,
             "skipped_intervals": skipped_intervals,
             "invalid_intervals": invalid_intervals,
             "max_gap_ns": max_gap_ns,

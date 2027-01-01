@@ -490,6 +490,79 @@ class TestCollectCgroupProcessCpu(unittest.TestCase):
             self.assertIsNone(summary["by_guest_name"]["no_rss"]["max_rss_mib"])
             self.assertEqual(summary["by_guest_name"]["zero_rss"]["max_rss_mib"], 0.0)
 
+    def test_summarize_independent_usage_and_throttled_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "independent.jsonl"
+            samples = [
+                {
+                    "ts_ns": 0,
+                    "cpu_stat": {"usage_usec": 0, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 1_000_000, "throttled_usec": None, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 2_000_000, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 3_000_000_000,
+                    "cpu_stat": {"usage_usec": 3_000_000, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+            ]
+            jsonl_path.write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n",
+                encoding="utf-8",
+            )
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertEqual(summary["window_ns"], 3_000_000_000)
+            self.assertAlmostEqual(summary["cgroup_usage_s_delta"], 3.0)
+            self.assertIsNone(summary["cgroup_throttled_s_delta"])
+            self.assertEqual(summary["covered_ns"], 3_000_000_000)
+            self.assertAlmostEqual(summary["coverage"]["coverage_ratio"], 1.0)
+            self.assertEqual(summary["coverage"]["usage_covered_ns"], 3_000_000_000)
+            self.assertAlmostEqual(summary["coverage"]["usage_coverage"], 1.0)
+            self.assertEqual(summary["coverage"]["usage_invalid_intervals"], 0)
+            self.assertEqual(summary["coverage"]["throttled_covered_ns"], 1_000_000_000)
+            self.assertAlmostEqual(summary["coverage"]["throttled_coverage"], 1.0 / 3.0)
+            self.assertEqual(summary["coverage"]["throttled_invalid_intervals"], 2)
+
+    def test_summarize_duplicate_timestamps_with_conflicting_counters(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jsonl_path = Path(tmp) / "dup_conflict.jsonl"
+            samples = [
+                {
+                    "ts_ns": 1_000_000_000,
+                    "cpu_stat": {"usage_usec": 1_000_000, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 2_000_000, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+                {
+                    "ts_ns": 2_000_000_000,
+                    "cpu_stat": {"usage_usec": 2_500_000, "throttled_usec": 0, "nr_throttled": 0},
+                    "processes": [],
+                },
+            ]
+            jsonl_path.write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n",
+                encoding="utf-8",
+            )
+            summary = collector.summarize_cgroup_processes(jsonl_path)
+            self.assertEqual(summary["duplicate_timestamps"], 1)
+            self.assertEqual(summary["coverage"]["skipped_intervals"], 1)
+            self.assertEqual(summary["coverage"]["conflicting_duplicate_timestamps"], 1)
+            self.assertEqual(summary["coverage"]["usage_covered_ns"], 1_000_000_000)
+            self.assertAlmostEqual(summary["cgroup_usage_s_delta"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
