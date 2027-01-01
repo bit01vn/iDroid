@@ -1,0 +1,154 @@
+diff --git a/include/qemu/plugin-event.h b/include/qemu/plugin-event.h
+index 1100dae..3afff9f 100644
+--- a/include/qemu/plugin-event.h
++++ b/include/qemu/plugin-event.h
+@@ -23,6 +23,7 @@ enum qemu_plugin_event {
+     QEMU_PLUGIN_EV_VCPU_INTERRUPT,
+     QEMU_PLUGIN_EV_VCPU_EXCEPTION,
+     QEMU_PLUGIN_EV_VCPU_HOSTCALL,
++    QEMU_PLUGIN_EV_VCPU_POSTFORK,
+     QEMU_PLUGIN_EV_MAX, /* total number of plugin events we support */
+ };
+ 
+diff --git a/include/qemu/plugin.h b/include/qemu/plugin.h
+index cea0a68..8190ce4 100644
+--- a/include/qemu/plugin.h
++++ b/include/qemu/plugin.h
+@@ -205,13 +205,13 @@ void qemu_plugin_user_exit(void);
+ void qemu_plugin_user_prefork_lock(void);
+ 
+ /**
+- * qemu_plugin_user_postfork(): reset the plugin lock
++ * qemu_plugin_user_postfork(): reset plugin fork state
+  * @is_child: is this thread the child
+  *
+  * This user-mode only helper resets the lock state after a fork so we
+  * can continue using the plugin interface.
+  */
+-void qemu_plugin_user_postfork(bool is_child);
++void qemu_plugin_user_postfork(bool is_child, CPUState *cpu);
+ 
+ enum qemu_plugin_cb_flags tcg_call_to_qemu_plugin_cb_flags(int flags);
+ 
+@@ -306,7 +306,7 @@ static inline void qemu_plugin_user_exit(void)
+ static inline void qemu_plugin_user_prefork_lock(void)
+ { }
+ 
+-static inline void qemu_plugin_user_postfork(bool is_child)
++static inline void qemu_plugin_user_postfork(bool is_child, CPUState *cpu)
+ { }
+ 
+ #endif /* !CONFIG_PLUGIN */
+diff --git a/include/qemu/qemu-plugin.h b/include/qemu/qemu-plugin.h
+index 60de4fd..12fd36e 100644
+--- a/include/qemu/qemu-plugin.h
++++ b/include/qemu/qemu-plugin.h
+@@ -72,11 +72,14 @@ typedef uint64_t qemu_plugin_id_t;
+  * - added qemu_plugin_write_memory_hwaddr
+  * - added qemu_plugin_write_register
+  * - added qemu_plugin_translate_vaddr
++ *
++ * version 6:
++ * - added qemu_plugin_register_vcpu_postfork_cb for child-side state reset
+  */
+ 
+ extern QEMU_PLUGIN_EXPORT int qemu_plugin_version;
+ 
+-#define QEMU_PLUGIN_VERSION 5
++#define QEMU_PLUGIN_VERSION 6
+ 
+ /**
+  * struct qemu_info_t - system information for plugins
+@@ -259,6 +262,21 @@ QEMU_PLUGIN_API
+ void qemu_plugin_register_vcpu_exit_cb(qemu_plugin_id_t id,
+                                        qemu_plugin_vcpu_simple_cb_t cb);
+ 
++/**
++ * qemu_plugin_register_vcpu_postfork_cb() - register a child fork reset callback
++ * @id: plugin ID
++ * @cb: callback function
++ *
++ * In linux-user, @cb is called in a fork child after QEMU has rebuilt its
++ * vCPU registry and before guest execution resumes. It is called only in the
++ * child, once for the surviving vCPU. It runs without QEMU's plugin lock held.
++ * Plugins may use it to reset child-private locks, counters, and process
++ * identity. Do not call QEMU plugin registration APIs from this callback.
++ */
++QEMU_PLUGIN_API
++void qemu_plugin_register_vcpu_postfork_cb(qemu_plugin_id_t id,
++                                           qemu_plugin_vcpu_simple_cb_t cb);
++
+ /**
+  * qemu_plugin_register_vcpu_idle_cb() - register a vCPU idle callback
+  * @id: plugin ID
+diff --git a/linux-user/main.c b/linux-user/main.c
+index db751c0..e52636b 100644
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -157,7 +157,7 @@ void fork_end(pid_t pid)
+     bool child = pid == 0;
+ 
+     fd_trans_postfork();
+-    qemu_plugin_user_postfork(child);
++    qemu_plugin_user_postfork(child, thread_cpu);
+     mmap_fork_end(child);
+     if (child) {
+         CPUState *cpu, *next_cpu;
+diff --git a/plugins/api.c b/plugins/api.c
+index eac04cc..190825a 100644
+--- a/plugins/api.c
++++ b/plugins/api.c
+@@ -79,6 +79,12 @@ void qemu_plugin_register_vcpu_exit_cb(qemu_plugin_id_t id,
+     plugin_register_cb(id, QEMU_PLUGIN_EV_VCPU_EXIT, cb);
+ }
+ 
++void qemu_plugin_register_vcpu_postfork_cb(qemu_plugin_id_t id,
++                                           qemu_plugin_vcpu_simple_cb_t cb)
++{
++    plugin_register_cb(id, QEMU_PLUGIN_EV_VCPU_POSTFORK, cb);
++}
++
+ static bool tb_is_mem_only(void)
+ {
+     return tb_cflags(tcg_ctx->gen_tb) & CF_MEMI_ONLY;
+diff --git a/plugins/core.c b/plugins/core.c
+index b4b7830..e863840 100644
+--- a/plugins/core.c
++++ b/plugins/core.c
+@@ -93,6 +93,7 @@ static void plugin_vcpu_cb__simple(CPUState *cpu, enum qemu_plugin_event ev)
+     case QEMU_PLUGIN_EV_VCPU_EXIT:
+     case QEMU_PLUGIN_EV_VCPU_IDLE:
+     case QEMU_PLUGIN_EV_VCPU_RESUME:
++    case QEMU_PLUGIN_EV_VCPU_POSTFORK:
+         /* iterate safely; plugins might uninstall themselves at any time */
+         QLIST_FOREACH_SAFE_RCU(cb, &plugin.cb_lists[ev], entry, next) {
+             qemu_plugin_vcpu_simple_cb_t func = cb->f.vcpu_simple;
+@@ -779,11 +780,26 @@ void qemu_plugin_user_prefork_lock(void)
+     qemu_rec_mutex_lock(&plugin.lock);
+ }
+ 
+-void qemu_plugin_user_postfork(bool is_child)
++void qemu_plugin_user_postfork(bool is_child, CPUState *cpu)
+ {
+     if (is_child) {
+-        /* should we just reset via plugin_init? */
++        /*
++         * linux-user keeps only the forking vCPU after fork. Other host
++         * threads and their CPUState objects vanished, but cpu_ht is copied
++         * with entries for all of them. A later child pthread can reuse one
++         * of those indices, so rebuild the registry around the surviving CPU.
++         * Scoreboards and plugin state remain inherited. The postfork event
++         * gives plugins a child-side point to reset process-local accounting.
++         */
+         qemu_rec_mutex_init(&plugin.lock);
++        g_hash_table_remove_all(plugin.cpu_ht);
++        if (cpu && cpu->cpu_index != UNASSIGNED_CPU_INDEX) {
++            bool success = g_hash_table_insert(plugin.cpu_ht,
++                                               &cpu->cpu_index,
++                                               &cpu->cpu_index);
++            g_assert(success);
++            plugin_vcpu_cb__simple(cpu, QEMU_PLUGIN_EV_VCPU_POSTFORK);
++        }
+     } else {
+         qemu_rec_mutex_unlock(&plugin.lock);
+     }
